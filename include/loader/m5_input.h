@@ -1,0 +1,104 @@
+#ifndef LOADER_M5_INPUT_H
+#define LOADER_M5_INPUT_H
+
+#include "loader/m2_runtime.h"
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Canonical Android InputDevice source bitmasks */
+#define M5_SOURCE_KEYBOARD        0x00000101
+#define M5_SOURCE_DPAD            0x00000201
+#define M5_SOURCE_GAMEPAD         0x00000401
+#define M5_SOURCE_TOUCHSCREEN     0x00001002
+#define M5_SOURCE_JOYSTICK        0x01000010
+#define M5_GAMEPAD_SOURCES        (M5_SOURCE_KEYBOARD | M5_SOURCE_DPAD | M5_SOURCE_GAMEPAD | M5_SOURCE_JOYSTICK)
+
+/* Android KeyEvent / MotionEvent actions */
+#define M5_ACTION_DOWN            0
+#define M5_ACTION_UP              1
+#define M5_ACTION_MOVE            2
+
+/* Canonical Android MotionEvent axes */
+#define M5_AXIS_X                 0
+#define M5_AXIS_Y                 1
+#define M5_AXIS_Z                 11
+#define M5_AXIS_RX                12
+#define M5_AXIS_RY                13
+#define M5_AXIS_RZ                14
+#define M5_AXIS_HAT_X             15
+#define M5_AXIS_HAT_Y             16
+#define M5_AXIS_LTRIGGER          17
+#define M5_AXIS_RTRIGGER          18
+#define M5_AXIS_GAS               22
+#define M5_AXIS_BRAKE             23
+
+/* Canonical Android KeyCodes for gamepad / RG351P controls */
+#define M5_KEYCODE_BACK           4
+#define M5_KEYCODE_DPAD_UP        19
+#define M5_KEYCODE_DPAD_DOWN      20
+#define M5_KEYCODE_DPAD_LEFT      21
+#define M5_KEYCODE_DPAD_RIGHT     22
+#define M5_KEYCODE_BUTTON_A       96
+#define M5_KEYCODE_BUTTON_B       97
+#define M5_KEYCODE_BUTTON_X       99
+#define M5_KEYCODE_BUTTON_Y       100
+#define M5_KEYCODE_BUTTON_L1      102
+#define M5_KEYCODE_BUTTON_R1      103
+#define M5_KEYCODE_BUTTON_L2      104
+#define M5_KEYCODE_BUTTON_R2      105
+#define M5_KEYCODE_BUTTON_THUMBL  106
+#define M5_KEYCODE_BUTTON_THUMBR  107
+#define M5_KEYCODE_BUTTON_START   108
+#define M5_KEYCODE_BUTTON_SELECT  109
+
+typedef struct {
+    int         width;              /* Display width for pointer/touch scaling (default 480) */
+    int         height;             /* Display height for pointer/touch scaling (default 320) */
+    float       stick_deadzone;     /* Normalized deadzone in [0, 0.5] (default 0.08) */
+    const char *controller_db_path; /* Optional path to gamecontrollerdb.txt */
+    int         enable_sdl;         /* 1 = initialize SDL_INIT_GAMECONTROLLER (default 1) */
+    int         virtual_gamepad;    /* 1 = report Xbox 360 profile even when 0 physical pads open */
+} m5_input_config_t;
+
+typedef struct {
+    uint32_t sdl_events_polled;
+    uint32_t key_events_queued;
+    uint32_t motion_events_queued;
+    uint32_t touch_events_queued;
+    uint32_t events_injected;
+    uint32_t controller_count;
+    uint32_t quit_requested;
+} m5_input_stats_t;
+
+int  m5_input_init(const m5_input_config_t *cfg);
+void m5_input_shutdown(void);
+int  m5_input_is_initialized(void);
+void m5_input_set_display_size(int width, int height);
+
+/* Poll SDL2 events, map to Android events, and check quit/hotkey/focus transitions. */
+void m5_input_poll_sdl_events(int *out_quit_requested);
+
+/* Callbacks compatible with m2_config_t */
+int         m5_input_pop_event(m2_input_event_t *out_ev);
+int         m5_input_pop_focus_event(int *out_has_focus);
+int         m5_input_is_gamepad_present(void);
+const char *m5_input_get_gamepad_name(int device_id);
+void        m5_input_notify_injected(void);
+
+/* Programmatic event injection for testing and virtual control binding */
+void m5_input_push_key(int device_id, int source, int action, int keycode, int meta);
+void m5_input_push_joy_axis(int device_id, int axis, float value);
+void m5_input_push_touch(int action, int pointer_id, float x, float y);
+
+int  m5_input_get_controller_count(void);
+void m5_input_get_stats(m5_input_stats_t *out_stats);
+void m5_input_reset_stats(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* LOADER_M5_INPUT_H */

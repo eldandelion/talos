@@ -1,0 +1,11 @@
+build*/
+Testing/
+runtime/
+savedata/
+*.obb
+*.apk
+*.zip
+inspection_output/
+__pycache__/
+*.pyc
+.DS_Store
