@@ -85,35 +85,38 @@ static void test_m5_unit_mapping_and_queue(void) {
     TEST_CHECK(m5_input_is_gamepad_present() == 1);
     TEST_CHECK(std::strcmp(m5_input_get_gamepad_name(1), "Microsoft X-Box 360 pad") == 0);
 
-    /* Direct key, analog axis, and touch queue checks */
+    /* Direct key, coalesced analog axes, and touch queue boundary checks */
     m5_input_push_key(1, M5_SOURCE_GAMEPAD, M5_ACTION_DOWN, M5_KEYCODE_BUTTON_A, 0);
     m5_input_push_joy_axis(1, M5_AXIS_X, 0.25f);
     m5_input_push_joy_axis(1, M5_AXIS_Z, 0.85f);
     m5_input_push_joy_axis(1, M5_AXIS_RTRIGGER, 0.90f);
     m5_input_push_touch(M5_ACTION_DOWN, 0, 240.0f, 160.0f);
+    m5_input_push_joy_axis(1, M5_AXIS_RX, -0.50f);
 
     m2_input_event_t ev{};
     TEST_CHECK(m5_input_pop_event(&ev) == 1);
     TEST_CHECK(ev.type == M2_INPUT_KEY);
     TEST_CHECK(ev.action == M5_ACTION_DOWN && ev.keycode == M5_KEYCODE_BUTTON_A);
 
+    /* Three consecutive joystick pushes must coalesce into 1 MotionEvent with all updated axes */
     TEST_CHECK(m5_input_pop_event(&ev) == 1);
     TEST_CHECK(ev.type == M2_INPUT_MOTION);
+    TEST_CHECK((ev.source & M5_SOURCE_JOYSTICK) != 0);
     TEST_CHECK(std::fabs(ev.axes[M5_AXIS_X] - 0.25f) < 1e-5f);
-
-    TEST_CHECK(m5_input_pop_event(&ev) == 1);
-    TEST_CHECK(ev.type == M2_INPUT_MOTION);
     TEST_CHECK(std::fabs(ev.axes[M5_AXIS_Z] - 0.85f) < 1e-5f);
-
-    TEST_CHECK(m5_input_pop_event(&ev) == 1);
-    TEST_CHECK(ev.type == M2_INPUT_MOTION);
     TEST_CHECK(std::fabs(ev.axes[M5_AXIS_RTRIGGER] - 0.90f) < 1e-5f);
 
+    /* Touch event separates joystick coalescing runs */
     TEST_CHECK(m5_input_pop_event(&ev) == 1);
     TEST_CHECK(ev.type == M2_INPUT_MOTION);
     TEST_CHECK((ev.source & M5_SOURCE_TOUCHSCREEN) != 0);
     TEST_CHECK(ev.action == M5_ACTION_DOWN && ev.pointer_count == 1);
     TEST_CHECK(std::fabs(ev.x[0] - 240.0f) < 1e-3f && std::fabs(ev.y[0] - 160.0f) < 1e-3f);
+
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_MOTION);
+    TEST_CHECK((ev.source & M5_SOURCE_JOYSTICK) != 0);
+    TEST_CHECK(std::fabs(ev.axes[M5_AXIS_RX] - (-0.50f)) < 1e-5f);
     TEST_CHECK(m5_input_pop_event(&ev) == 0);
 
     /* Queue overflow (>128) drops oldest and preserves newest 128 events */
@@ -131,9 +134,10 @@ static void test_m5_unit_mapping_and_queue(void) {
     TEST_CHECK(popped_keys == 128);
     TEST_CHECK(first_kc == 1007 && last_kc == 1134);
 
-    /* Reset axes to 0 and test deadzone dedup, negative rescaling, and L2 hysteresis */
+    /* Reset axes to 0 and test RIGHTX/RIGHTY mapping, coalescing, and deadzone dedup */
     m5_input_push_joy_axis(1, M5_AXIS_X, 0.0f);
-    m5_input_push_joy_axis(1, M5_AXIS_Z, 0.0f);
+    m5_input_push_joy_axis(1, M5_AXIS_RX, 0.0f);
+    m5_input_push_joy_axis(1, M5_AXIS_RY, 0.0f);
     m5_input_push_joy_axis(1, M5_AXIS_RTRIGGER, 0.0f);
     drain_events();
 
@@ -148,37 +152,49 @@ static void test_m5_unit_mapping_and_queue(void) {
     TEST_CHECK(quit == 0);
     TEST_CHECK(m5_input_pop_event(&ev) == 0);
 
-    /* Deflect LEFTX to +16384 (~0.5 -> rescaled ~0.4565), then negative RIGHTX, then return to 0 */
+    /* Simultaneous LEFTX, RIGHTX (-> AXIS_RX), and RIGHTY (-> AXIS_RY) coalesce into 1 MotionEvent */
     sdlev.caxis.axis = SDL_CONTROLLER_AXIS_LEFTX;
     sdlev.caxis.value = 16384;
     SDL_PushEvent(&sdlev);
     sdlev.caxis.axis = SDL_CONTROLLER_AXIS_RIGHTX;
     sdlev.caxis.value = -16384;
     SDL_PushEvent(&sdlev);
-    sdlev.caxis.axis = SDL_CONTROLLER_AXIS_LEFTX;
-    sdlev.caxis.value = 900; /* Back inside deadzone -> 1 event back to 0.0f */
-    SDL_PushEvent(&sdlev);
-    sdlev.caxis.axis = SDL_CONTROLLER_AXIS_LEFTX;
-    sdlev.caxis.value = -900; /* Still 0.0f -> deduped! */
+    sdlev.caxis.axis = SDL_CONTROLLER_AXIS_RIGHTY;
+    sdlev.caxis.value = 16384;
     SDL_PushEvent(&sdlev);
 
     m5_input_poll_sdl_events(&quit);
     int motion_cnt = 0;
     float seen_lx_pos = 0.0f;
     float seen_rx_neg = 0.0f;
-    float final_lx = 99.0f;
+    float seen_ry_pos = 0.0f;
     while (m5_input_pop_event(&ev) == 1) {
         if (ev.type == M2_INPUT_MOTION && (ev.source & M5_SOURCE_JOYSTICK)) {
             motion_cnt++;
-            if (ev.axes[M5_AXIS_X] > 0.3f) seen_lx_pos = ev.axes[M5_AXIS_X];
-            if (ev.axes[M5_AXIS_Z] < -0.3f) seen_rx_neg = ev.axes[M5_AXIS_Z];
-            final_lx = ev.axes[M5_AXIS_X];
+            seen_lx_pos = ev.axes[M5_AXIS_X];
+            seen_rx_neg = ev.axes[M5_AXIS_RX];
+            seen_ry_pos = ev.axes[M5_AXIS_RY];
         }
     }
-    TEST_CHECK(motion_cnt == 3);
+    TEST_CHECK(motion_cnt == 1);
     TEST_CHECK(std::fabs(seen_lx_pos - 0.4565f) < 0.02f);
     TEST_CHECK(std::fabs(seen_rx_neg - (-0.4565f)) < 0.02f);
-    TEST_CHECK(std::fabs(final_lx) < 1e-5f);
+    TEST_CHECK(std::fabs(seen_ry_pos - 0.4565f) < 0.02f);
+
+    /* Returning LEFTX inside deadzone emits 1 event back to 0.0f; opposite micro-jitter dedupes */
+    sdlev.caxis.axis = SDL_CONTROLLER_AXIS_LEFTX;
+    sdlev.caxis.value = 900;
+    SDL_PushEvent(&sdlev);
+    m5_input_poll_sdl_events(&quit);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_MOTION && std::fabs(ev.axes[M5_AXIS_X]) < 1e-5f);
+    TEST_CHECK(m5_input_pop_event(&ev) == 0);
+
+    sdlev.caxis.axis = SDL_CONTROLLER_AXIS_LEFTX;
+    sdlev.caxis.value = -900;
+    SDL_PushEvent(&sdlev);
+    m5_input_poll_sdl_events(&quit);
+    TEST_CHECK(m5_input_pop_event(&ev) == 0);
 
     /* L2 trigger hysteresis: >=0.5 DOWN, 0.35 stays DOWN, <0.3 UP */
     sdlev = SDL_Event{};
@@ -551,7 +567,31 @@ static void test_m5_jni_input_device_and_events(void) {
 
 static int g_boot_poll_count = 0;
 static int g_before_read_ok = 0;
+static int g_camera_axes_ok = 0;
 static std::vector<uint8_t> g_before_rgba;
+static so_module *g_live_il2cpp = nullptr;
+
+static void check_unity_camera_axes(void) {
+    if (!g_live_il2cpp) return;
+    typedef void *(*resolve_icall_t)(const char *);
+    typedef void *(*str_new_t)(const char *);
+    typedef uint32_t (ABI_SOFTFP *get_axis_t)(void *);
+    typedef uint32_t (ABI_SOFTFP *get_gpad_axis_t)(void *, int32_t);
+    auto resolve = (resolve_icall_t)so_symbol(g_live_il2cpp, "il2cpp_resolve_icall");
+    auto snew = (str_new_t)so_symbol(g_live_il2cpp, "il2cpp_string_new");
+    if (!resolve || !snew) return;
+    auto fn_axis = (get_axis_t)resolve("UnityEngine.Input::GetAxisRaw(System.String)");
+    auto fn_gpad = (get_gpad_axis_t)(g_live_il2cpp->load_base + 0x2569a8u);
+    auto u2f = [](uint32_t b) { float f = 0.0f; std::memcpy(&f, &b, 4); return f; };
+    if (!fn_axis) return;
+    float hv = u2f(fn_axis(snew("HorizontalView")));
+    float vv = u2f(fn_axis(snew("VerticalView")));
+    float g10 = u2f(fn_gpad(nullptr, 10));
+    float g11 = u2f(fn_gpad(nullptr, 11));
+    if (hv > 0.5f && vv < -0.5f && g10 > 0.5f && std::fabs(g11) > 0.5f) {
+        g_camera_axes_ok = 1;
+    }
+}
 
 static void m5_test_frame_poll(int *out_quit) {
     m5_input_poll_sdl_events(out_quit);
@@ -563,12 +603,20 @@ static void m5_test_frame_poll(int *out_quit) {
         g_before_read_ok =
             (m3_graphics_read_last_frame_rgba(g_before_rgba.data(), g_before_rgba.size(), &w, &h) == 0 &&
              w == 480 && h == 320) ? 1 : 0;
-        /* Deflect left & right sticks + triggers (5 events) */
-        m5_input_push_joy_axis(1, M5_AXIS_X, 0.85f);
-        m5_input_push_joy_axis(1, M5_AXIS_Y, -0.45f);
-        m5_input_push_joy_axis(1, M5_AXIS_Z, -0.75f);
-        m5_input_push_joy_axis(1, M5_AXIS_RZ, 0.35f);
-        m5_input_push_joy_axis(1, M5_AXIS_RTRIGGER, 0.90f);
+        /* Push right-stick camera look + left-stick move via SDL events (coalesced into 1 MotionEvent) */
+        SDL_Event ev{};
+        ev.type = SDL_CONTROLLERAXISMOTION;
+        ev.caxis.axis = SDL_CONTROLLER_AXIS_LEFTX;
+        ev.caxis.value = 16384;
+        SDL_PushEvent(&ev);
+        ev.caxis.axis = SDL_CONTROLLER_AXIS_RIGHTX;
+        ev.caxis.value = 24000;
+        SDL_PushEvent(&ev);
+        ev.caxis.axis = SDL_CONTROLLER_AXIS_RIGHTY;
+        ev.caxis.value = -24000;
+        SDL_PushEvent(&ev);
+    } else if (g_boot_poll_count == 16) {
+        check_unity_camera_axes();
     } else if (g_boot_poll_count == 18) {
         /* 1 event */
         m5_input_push_key(1, M5_SOURCE_GAMEPAD | M5_SOURCE_DPAD, M5_ACTION_DOWN, M5_KEYCODE_DPAD_RIGHT, 0);
@@ -577,18 +625,16 @@ static void m5_test_frame_poll(int *out_quit) {
         m5_input_push_key(1, M5_SOURCE_GAMEPAD | M5_SOURCE_DPAD, M5_ACTION_UP, M5_KEYCODE_DPAD_RIGHT, 0);
         m5_input_push_touch(M5_ACTION_DOWN, 0, 208.0f, 252.0f);
     } else if (g_boot_poll_count == 22) {
-        /* 6 events */
+        /* 2 events: TOUCH_UP + coalesced joystick reset */
         m5_input_push_touch(M5_ACTION_UP, 0, 208.0f, 252.0f);
         m5_input_push_joy_axis(1, M5_AXIS_X, 0.0f);
-        m5_input_push_joy_axis(1, M5_AXIS_Y, 0.0f);
-        m5_input_push_joy_axis(1, M5_AXIS_Z, 0.0f);
-        m5_input_push_joy_axis(1, M5_AXIS_RZ, 0.0f);
-        m5_input_push_joy_axis(1, M5_AXIS_RTRIGGER, 0.0f);
+        m5_input_push_joy_axis(1, M5_AXIS_RX, 0.0f);
+        m5_input_push_joy_axis(1, M5_AXIS_RY, 0.0f);
     } else if (g_boot_poll_count == 26) {
         /* 1 event */
         m5_input_push_key(1, M5_SOURCE_GAMEPAD, M5_ACTION_DOWN, M5_KEYCODE_BUTTON_B, 0);
     } else if (g_boot_poll_count == 28) {
-        /* 1 event (total = 16 events) */
+        /* 1 event (total = 8 events: 1+1+2+2+1+1) */
         m5_input_push_key(1, M5_SOURCE_GAMEPAD, M5_ACTION_UP, M5_KEYCODE_BUTTON_B, 0);
     }
 }
@@ -609,7 +655,7 @@ static void test_shadowgun_m5_live_boot_and_injection(void) {
     m3_graphics_config_t gcfg{};
     gcfg.width = 480;
     gcfg.height = 320;
-    gcfg.gles_major = 2;
+    gcfg.gles_major = 3;
     gcfg.vsync = 0;
     gcfg.fullscreen = 0;
     gcfg.backend = M3_BACKEND_MESA_SURFACELESS;
@@ -653,6 +699,7 @@ static void test_shadowgun_m5_live_boot_and_injection(void) {
 
     g_boot_poll_count = 0;
     g_before_read_ok = 0;
+    g_camera_axes_ok = 0;
     g_before_rgba.clear();
     TEST_CHECK(jni_m2_init(&cfg) == 0);
 
@@ -671,12 +718,14 @@ static void test_shadowgun_m5_live_boot_and_injection(void) {
     for (int i = 0; i < 3; i++) {
         so_initialize(&mods[i]);
     }
+    g_live_il2cpp = &mods[2];
 
     TEST_CHECK(jni_m2_boot_and_run(mods, &cfg) == 0);
     TEST_CHECK(jni_m2_get_rendered_frames() == 35);
     TEST_CHECK(m3_graphics_get_swap_count() >= 35);
     TEST_CHECK(m3_graphics_get_draw_count() > 200);
     TEST_CHECK(g_before_read_ok == 1);
+    TEST_CHECK(g_camera_axes_ok == 1);
 
     /* Verify live 480x320 framebuffer is non-black and changed after UI input */
     std::vector<uint8_t> after_rgba(480u * 320u * 4u, 0);
@@ -698,7 +747,7 @@ static void test_shadowgun_m5_live_boot_and_injection(void) {
 
     m5_input_stats_t ist{};
     m5_input_get_stats(&ist);
-    TEST_CHECK(ist.events_injected == 16);
+    TEST_CHECK(ist.events_injected == 8);
 
     m4_audio_stats_t ast{};
     m4_audio_get_stats(&ast);

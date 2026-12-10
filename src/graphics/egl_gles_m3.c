@@ -574,27 +574,38 @@ static int init_sdl2_backend(void) {
         {8, 8, 8, 0, 16},
         {5, 6, 5, 0, 16},
     };
-    for (size_t i = 0; i < sizeof(k_profiles) / sizeof(k_profiles[0]); i++) {
-        SDL_GL_ResetAttributes();
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, g_cfg.gles_major);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
-        SDL_GL_SetAttribute(SDL_GL_RED_SIZE, k_profiles[i][0]);
-        SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, k_profiles[i][1]);
-        SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, k_profiles[i][2]);
-        SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, k_profiles[i][3]);
-        SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, k_profiles[i][4]);
-        SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, k_profiles[i][4] == 24 ? 8 : 0);
-        SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    int try_vers[2] = {g_cfg.gles_major >= 3 ? 3 : 2, 2};
+    int n_vers = (try_vers[0] > 2) ? 2 : 1;
+    int selected_ver = try_vers[0];
+    for (int v = 0; v < n_vers && !g_sdl_ctx; v++) {
+        for (size_t i = 0; i < sizeof(k_profiles) / sizeof(k_profiles[0]); i++) {
+            SDL_GL_ResetAttributes();
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, try_vers[v]);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+            SDL_GL_SetAttribute(SDL_GL_RED_SIZE, k_profiles[i][0]);
+            SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, k_profiles[i][1]);
+            SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, k_profiles[i][2]);
+            SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, k_profiles[i][3]);
+            SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, k_profiles[i][4]);
+            SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, k_profiles[i][4] == 24 ? 8 : 0);
+            SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 
-        g_sdl_win = SDL_CreateWindow("Shadowgun",
-                                     SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
-                                     g_cfg.width, g_cfg.height, win_flags);
-        if (!g_sdl_win) continue;
-        g_sdl_ctx = SDL_GL_CreateContext(g_sdl_win);
-        if (g_sdl_ctx) break;
-        SDL_DestroyWindow(g_sdl_win);
-        g_sdl_win = NULL;
+            g_sdl_win = SDL_CreateWindow("Shadowgun",
+                                         SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
+                                         g_cfg.width, g_cfg.height, win_flags);
+            if (!g_sdl_win) continue;
+            g_sdl_ctx = SDL_GL_CreateContext(g_sdl_win);
+            if (g_sdl_ctx) {
+                selected_ver = try_vers[v];
+                break;
+            }
+            SDL_DestroyWindow(g_sdl_win);
+            g_sdl_win = NULL;
+        }
+    }
+    if (g_sdl_ctx && selected_ver < g_cfg.gles_major) {
+        g_cfg.gles_major = selected_ver;
     }
 
     if (!g_sdl_win || !g_sdl_ctx) {
@@ -718,6 +729,9 @@ static int init_mesa_surfaceless_backend(void) {
     if (g_mesa_ctx == M3_EGL_NO_CONTEXT && g_cfg.gles_major >= 3) {
         ctx_attrs[1] = 2;
         g_mesa_ctx = p_eglCreateContext(g_mesa_dpy, g_mesa_cfg, M3_EGL_NO_CONTEXT, ctx_attrs);
+        if (g_mesa_ctx != M3_EGL_NO_CONTEXT) {
+            g_cfg.gles_major = 2;
+        }
     }
     if (g_mesa_ctx == M3_EGL_NO_CONTEXT) {
         fprintf(stderr, "[M3] Mesa eglCreateContext failed (err=0x%x)\n",

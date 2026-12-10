@@ -7,8 +7,8 @@ set(CMAKE_CXX_STANDARD 14)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Configure libjnivm before adding subdirectory
-set(JNIVM_ENABLE_DEBUG ON CACHE BOOL "Enable jnivm codegen/debug" FORCE)
-set(JNIVM_ENABLE_TRACE ON CACHE BOOL "Enable jnivm trace logging" FORCE)
+option(JNIVM_ENABLE_DEBUG "Enable jnivm codegen/debug" ON)
+option(JNIVM_ENABLE_TRACE "Enable jnivm trace logging" OFF)
 set(JNIVM_ENABLE_GC ON CACHE BOOL "Enable jnivm local-frame GC" FORCE)
 set(JNIVM_ENABLE_RETURN_NON_ZERO ON CACHE BOOL "Synthesize stub objects for missing classes" FORCE)
 set(JNIVM_ENABLE_TESTS OFF CACHE BOOL "" FORCE)

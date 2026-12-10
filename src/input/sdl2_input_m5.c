@@ -89,6 +89,20 @@ static void push_key_locked(int32_t device_id, int32_t source, int32_t action,
 }
 
 static void push_joy_motion_locked(int32_t device_id) {
+    int64_t now = current_event_time_ms();
+    if (g_q_count > 0) {
+        size_t last_idx = (g_q_tail + M5_EVENT_QUEUE_CAP - 1u) % M5_EVENT_QUEUE_CAP;
+        m2_input_event_t *tail = &g_queue[last_idx];
+        if (tail->type == M2_INPUT_MOTION &&
+            tail->device_id == device_id &&
+            tail->source == M5_SOURCE_JOYSTICK &&
+            tail->action == M5_ACTION_MOVE) {
+            /* Coalesce consecutive joystick updates into one MotionEvent snapshot */
+            memcpy(tail->axes, g_axes, sizeof(tail->axes));
+            tail->event_time_ms = now;
+            return;
+        }
+    }
     m2_input_event_t ev;
     memset(&ev, 0, sizeof(ev));
     ev.type = M2_INPUT_MOTION;
@@ -96,7 +110,7 @@ static void push_joy_motion_locked(int32_t device_id) {
     ev.source = M5_SOURCE_JOYSTICK;
     ev.action = M5_ACTION_MOVE;
     ev.pointer_count = 1;
-    ev.event_time_ms = current_event_time_ms();
+    ev.event_time_ms = now;
     memcpy(ev.axes, g_axes, sizeof(ev.axes));
     enqueue_locked(&ev);
 }
@@ -322,16 +336,18 @@ static void handle_controller_axis(const SDL_ControllerAxisEvent *e) {
         }
         case SDL_CONTROLLER_AXIS_RIGHTX: {
             float v = apply_deadzone(raw, dz);
-            if (fabsf(v - g_axes[M5_AXIS_Z]) > 1e-5f) {
-                g_axes[M5_AXIS_Z] = v;
+            /* Unity 5.3.8 Android Axis 3 (HorizontalView) reads MotionEvent AXIS_RX (12) */
+            if (fabsf(v - g_axes[M5_AXIS_RX]) > 1e-5f) {
+                g_axes[M5_AXIS_RX] = v;
                 push_joy_motion_locked(1);
             }
             break;
         }
         case SDL_CONTROLLER_AXIS_RIGHTY: {
             float v = apply_deadzone(raw, dz);
-            if (fabsf(v - g_axes[M5_AXIS_RZ]) > 1e-5f) {
-                g_axes[M5_AXIS_RZ] = v;
+            /* Unity 5.3.8 Android Axis 4 (VerticalView) reads MotionEvent AXIS_RY (13) */
+            if (fabsf(v - g_axes[M5_AXIS_RY]) > 1e-5f) {
+                g_axes[M5_AXIS_RY] = v;
                 push_joy_motion_locked(1);
             }
             break;

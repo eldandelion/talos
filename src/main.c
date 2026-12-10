@@ -129,7 +129,7 @@ static void print_usage(const char *prog) {
             "  %s <dir-containing-armeabi-v7a-so-files>\n"
             "  %s --m2 [--apk <apk>] [--obb <obb>] [--data-dir <dir>] [--frames <N>] "
             "[--dump-jni <path>] <lib-dir>\n"
-            "  %s --m3|--m4|--m5 [--offscreen|--sdl2] [--fullscreen|--windowed] [--gles3] [--no-vsync]\n"
+            "  %s --m3|--m4|--m5 [--offscreen|--sdl2] [--fullscreen|--windowed] [--gles2|--gles3] [--no-vsync]\n"
             "          [--audio auto|live|dummy|none] [--no-audio] [--mute]\n"
             "          [--no-input] [--controller-db <path>] [--deadzone <float>]\n"
             "          [--dump-frames <dir>] [--apk <apk>] [--obb <obb>] [--data-dir <dir>]\n"
@@ -187,7 +187,7 @@ int main(int argc, char **argv) {
     memset(&m3_cfg, 0, sizeof(m3_cfg));
     m3_cfg.width = 480;
     m3_cfg.height = 320;
-    m3_cfg.gles_major = 2;
+    m3_cfg.gles_major = 3;
     m3_cfg.vsync = 1;
     m3_cfg.fullscreen = -1;
     m3_cfg.backend = M3_BACKEND_AUTO;
@@ -290,6 +290,8 @@ int main(int argc, char **argv) {
             m3_cfg.fullscreen = 1;
         } else if (strcmp(argv[i], "--windowed") == 0) {
             m3_cfg.fullscreen = 0;
+        } else if (strcmp(argv[i], "--gles2") == 0) {
+            m3_cfg.gles_major = 2;
         } else if (strcmp(argv[i], "--gles3") == 0) {
             m3_cfg.gles_major = 3;
         } else if (strcmp(argv[i], "--no-vsync") == 0) {
