@@ -130,7 +130,7 @@ static void print_usage(const char *prog) {
             "  %s --m2 [--apk <apk>] [--obb <obb>] [--data-dir <dir>] [--frames <N>] "
             "[--dump-jni <path>] <lib-dir>\n"
             "  %s --m3|--m4|--m5 [--offscreen|--sdl2] [--fullscreen|--windowed] [--gles2|--gles3] [--no-vsync]\n"
-            "          [--audio auto|live|dummy|none] [--no-audio] [--mute]\n"
+            "          [--occlusion-culling] [--audio auto|live|dummy|none] [--no-audio] [--mute]\n"
             "          [--no-input] [--controller-db <path>] [--deadzone <float>]\n"
             "          [--dump-frames <dir>] [--apk <apk>] [--obb <obb>] [--data-dir <dir>]\n"
             "          [--frames <N>] [--dump-jni <path>] <lib-dir>\n",
@@ -296,6 +296,8 @@ int main(int argc, char **argv) {
             m3_cfg.gles_major = 3;
         } else if (strcmp(argv[i], "--no-vsync") == 0) {
             m3_cfg.vsync = 0;
+        } else if (strcmp(argv[i], "--occlusion-culling") == 0) {
+            cfg.keep_occlusion_culling = 1;
         } else if (strcmp(argv[i], "--dump-frames") == 0 && i + 1 < argc) {
             m3_cfg.dump_frames_dir = argv[++i];
         } else if (strncmp(argv[i], "--dump-frames=", 14) == 0) {

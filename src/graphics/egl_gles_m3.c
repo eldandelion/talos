@@ -287,6 +287,18 @@ static int  g_es2_ext_count = 0;
 
 static volatile uint32_t g_swap_count = 0;
 static volatile uint32_t g_draw_count = 0;
+static int      g_gl_audit = 0;
+static int      g_audit_err_logs = 0;
+static uint32_t g_audit_tex_img = 0;
+static uint32_t g_audit_comp_tex_img = 0;
+static uint32_t g_audit_comp_tex_sub = 0;
+static uint32_t g_audit_tex_storage = 0;
+static uint32_t g_audit_gen_mip = 0;
+static uint32_t g_audit_tex_parami = 0;
+static uint32_t g_audit_shader_fail = 0;
+static uint32_t g_audit_prog_fail = 0;
+static uint32_t g_audit_gl_errors = 0;
+static uint32_t g_audit_prog_bin = 0;
 static char     g_dump_dir[512] = "";
 static uint8_t *g_last_rgba = NULL;
 static size_t   g_last_rgba_cap = 0;
@@ -641,6 +653,20 @@ static int init_sdl2_backend(void) {
     open_host_gles_dl();
     resolve_core_host_gl();
     cache_gl_caps_from_current_ctx();
+
+    if (g_gl_audit) {
+        int ar = -1, ag = -1, ab = -1, aa = -1, ad = -1, as = -1, amaj = -1, amin = -1;
+        SDL_GL_GetAttribute(SDL_GL_RED_SIZE, &ar);
+        SDL_GL_GetAttribute(SDL_GL_GREEN_SIZE, &ag);
+        SDL_GL_GetAttribute(SDL_GL_BLUE_SIZE, &ab);
+        SDL_GL_GetAttribute(SDL_GL_ALPHA_SIZE, &aa);
+        SDL_GL_GetAttribute(SDL_GL_DEPTH_SIZE, &ad);
+        SDL_GL_GetAttribute(SDL_GL_STENCIL_SIZE, &as);
+        SDL_GL_GetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, &amaj);
+        SDL_GL_GetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, &amin);
+        fprintf(stderr, "[M3-AUDIT] SDL GL attrs: RGBA=%d/%d/%d/%d D=%d S=%d ver=%d.%d host_ver=\"%s\"\n",
+                ar, ag, ab, aa, ad, as, amaj, amin, g_host_version_str);
+    }
 
     /* Release creator-thread ownership so UnityMain can bind cleanly on RG351P Mali GBM */
     SDL_GL_MakeCurrent(g_sdl_win, NULL);
@@ -1632,11 +1658,149 @@ static const so_default_dynlib k_m3_gl_overrides[] = {
     {"glPrimitiveBoundingBoxOES",   (uintptr_t)m3_glPrimitiveBoundingBoxOES},
 };
 
+static void audit_check_gl_err(const char *fn, GLenum a0, GLint a1, GLenum a2, GLsizei a3, GLsizei a4) {
+    if (!g_gl_audit) return;
+    typedef GLenum (*host_gl_get_error_t)(void);
+    host_gl_get_error_t fn_err = (host_gl_get_error_t)cached_host_gles_symbol("glGetError");
+    if (!fn_err) return;
+    GLenum err = fn_err();
+    if (err != 0) {
+        __atomic_add_fetch(&g_audit_gl_errors, 1u, __ATOMIC_RELAXED);
+        if (__atomic_add_fetch(&g_audit_err_logs, 1, __ATOMIC_RELAXED) <= 80) {
+            fprintf(stderr, "[M3-AUDIT] GL error 0x%x after %s(0x%x, %d, 0x%x, %dx%d)\n",
+                    err, fn, a0, a1, a2, a3, a4);
+        }
+    }
+}
+
+static ABI_SOFTFP void m3_audit_glTexImage2D(GLenum target, GLint level, GLint internalformat,
+                                             GLsizei width, GLsizei height, GLint border,
+                                             GLenum format, GLenum type, const void *pixels) {
+    typedef void (*fn_t)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *);
+    fn_t fn = (fn_t)cached_host_gles_symbol("glTexImage2D");
+    if (fn) fn(target, level, internalformat, width, height, border, format, type, pixels);
+    __atomic_add_fetch(&g_audit_tex_img, 1u, __ATOMIC_RELAXED);
+    audit_check_gl_err("glTexImage2D", target, level, (GLenum)internalformat, width, height);
+}
+
+static ABI_SOFTFP void m3_audit_glCompressedTexImage2D(GLenum target, GLint level, GLenum internalformat,
+                                                       GLsizei width, GLsizei height, GLint border,
+                                                       GLsizei imageSize, const void *data) {
+    typedef void (*fn_t)(GLenum, GLint, GLenum, GLsizei, GLsizei, GLint, GLsizei, const void *);
+    fn_t fn = (fn_t)cached_host_gles_symbol("glCompressedTexImage2D");
+    if (fn) fn(target, level, internalformat, width, height, border, imageSize, data);
+    __atomic_add_fetch(&g_audit_comp_tex_img, 1u, __ATOMIC_RELAXED);
+    audit_check_gl_err("glCompressedTexImage2D", target, level, internalformat, width, height);
+}
+
+static ABI_SOFTFP void m3_audit_glCompressedTexSubImage2D(GLenum target, GLint level, GLint xoff, GLint yoff,
+                                                          GLsizei width, GLsizei height, GLenum format,
+                                                          GLsizei imageSize, const void *data) {
+    typedef void (*fn_t)(GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLsizei, const void *);
+    fn_t fn = (fn_t)cached_host_gles_symbol("glCompressedTexSubImage2D");
+    if (fn) fn(target, level, xoff, yoff, width, height, format, imageSize, data);
+    __atomic_add_fetch(&g_audit_comp_tex_sub, 1u, __ATOMIC_RELAXED);
+    audit_check_gl_err("glCompressedTexSubImage2D", target, level, format, width, height);
+}
+
+static ABI_SOFTFP void m3_audit_glTexStorage2D(GLenum target, GLsizei levels, GLenum internalformat,
+                                               GLsizei width, GLsizei height) {
+    typedef void (*fn_t)(GLenum, GLsizei, GLenum, GLsizei, GLsizei);
+    fn_t fn = (fn_t)cached_host_gles_symbol("glTexStorage2D");
+    if (fn) fn(target, levels, internalformat, width, height);
+    __atomic_add_fetch(&g_audit_tex_storage, 1u, __ATOMIC_RELAXED);
+    audit_check_gl_err("glTexStorage2D", target, levels, internalformat, width, height);
+}
+
+static ABI_SOFTFP void m3_audit_glGenerateMipmap(GLenum target) {
+    typedef void (*fn_t)(GLenum);
+    fn_t fn = (fn_t)cached_host_gles_symbol("glGenerateMipmap");
+    if (fn) fn(target);
+    __atomic_add_fetch(&g_audit_gen_mip, 1u, __ATOMIC_RELAXED);
+    audit_check_gl_err("glGenerateMipmap", target, 0, 0, 0, 0);
+}
+
+static ABI_SOFTFP void m3_audit_glTexParameteri(GLenum target, GLenum pname, GLint param) {
+    typedef void (*fn_t)(GLenum, GLenum, GLint);
+    fn_t fn = (fn_t)cached_host_gles_symbol("glTexParameteri");
+    if (fn) fn(target, pname, param);
+    __atomic_add_fetch(&g_audit_tex_parami, 1u, __ATOMIC_RELAXED);
+    audit_check_gl_err("glTexParameteri", target, param, pname, 0, 0);
+}
+
+static ABI_SOFTFP void m3_audit_glCompileShader(GLuint shader) {
+    typedef void (*comp_t)(GLuint);
+    typedef void (*getiv_t)(GLuint, GLenum, GLint *);
+    typedef void (*getlog_t)(GLuint, GLsizei, GLsizei *, GLchar *);
+    comp_t fn = (comp_t)cached_host_gles_symbol("glCompileShader");
+    if (fn) fn(shader);
+    if (!g_gl_audit) return;
+    getiv_t giv = (getiv_t)cached_host_gles_symbol("glGetShaderiv");
+    getlog_t glog = (getlog_t)cached_host_gles_symbol("glGetShaderInfoLog");
+    GLint ok = 1;
+    if (giv) giv(shader, 0x8B81u /* GL_COMPILE_STATUS */, &ok);
+    if (!ok) {
+        __atomic_add_fetch(&g_audit_shader_fail, 1u, __ATOMIC_RELAXED);
+        char buf[512] = "";
+        if (glog) glog(shader, sizeof(buf) - 1, NULL, buf);
+        fprintf(stderr, "[M3-AUDIT] glCompileShader(%u) FAILED: %s\n", shader, buf);
+    }
+}
+
+static ABI_SOFTFP void m3_audit_glLinkProgram(GLuint prog) {
+    typedef void (*lnk_t)(GLuint);
+    typedef void (*getiv_t)(GLuint, GLenum, GLint *);
+    typedef void (*getlog_t)(GLuint, GLsizei, GLsizei *, GLchar *);
+    lnk_t fn = (lnk_t)cached_host_gles_symbol("glLinkProgram");
+    if (fn) fn(prog);
+    if (!g_gl_audit) return;
+    getiv_t giv = (getiv_t)cached_host_gles_symbol("glGetProgramiv");
+    getlog_t glog = (getlog_t)cached_host_gles_symbol("glGetProgramInfoLog");
+    GLint ok = 1;
+    if (giv) giv(prog, 0x8B82u /* GL_LINK_STATUS */, &ok);
+    if (!ok) {
+        __atomic_add_fetch(&g_audit_prog_fail, 1u, __ATOMIC_RELAXED);
+        char buf[512] = "";
+        if (glog) glog(prog, sizeof(buf) - 1, NULL, buf);
+        fprintf(stderr, "[M3-AUDIT] glLinkProgram(%u) FAILED: %s\n", prog, buf);
+    }
+}
+
+static ABI_SOFTFP void m3_audit_glProgramBinary(GLuint prog, GLenum binFmt, const void *bin, GLsizei len) {
+    typedef void (*pbin_t)(GLuint, GLenum, const void *, GLsizei);
+    pbin_t fn = (pbin_t)cached_host_gles_symbol("glProgramBinary");
+    if (!fn) fn = (pbin_t)cached_host_gles_symbol("glProgramBinaryOES");
+    if (fn) fn(prog, binFmt, bin, len);
+    __atomic_add_fetch(&g_audit_prog_bin, 1u, __ATOMIC_RELAXED);
+    audit_check_gl_err("glProgramBinary", prog, len, binFmt, 0, 0);
+}
+
+static const so_default_dynlib k_m3_audit_gl_overrides[] = {
+    {"glTexImage2D",              (uintptr_t)m3_audit_glTexImage2D},
+    {"glCompressedTexImage2D",    (uintptr_t)m3_audit_glCompressedTexImage2D},
+    {"glCompressedTexSubImage2D", (uintptr_t)m3_audit_glCompressedTexSubImage2D},
+    {"glTexStorage2D",            (uintptr_t)m3_audit_glTexStorage2D},
+    {"glTexStorage2DEXT",         (uintptr_t)m3_audit_glTexStorage2D},
+    {"glGenerateMipmap",          (uintptr_t)m3_audit_glGenerateMipmap},
+    {"glTexParameteri",           (uintptr_t)m3_audit_glTexParameteri},
+    {"glCompileShader",           (uintptr_t)m3_audit_glCompileShader},
+    {"glLinkProgram",             (uintptr_t)m3_audit_glLinkProgram},
+    {"glProgramBinary",           (uintptr_t)m3_audit_glProgramBinary},
+    {"glProgramBinaryOES",        (uintptr_t)m3_audit_glProgramBinary},
+};
+
 uintptr_t m3_graphics_lookup_proc(const char *name) {
     if (!name || !*name) return 0;
     for (size_t i = 0; i < sizeof(k_m3_egl_table) / sizeof(k_m3_egl_table[0]); i++) {
         if (strcmp(k_m3_egl_table[i].symbol, name) == 0) {
             return k_m3_egl_table[i].func;
+        }
+    }
+    if (g_gl_audit) {
+        for (size_t i = 0; i < sizeof(k_m3_audit_gl_overrides) / sizeof(k_m3_audit_gl_overrides[0]); i++) {
+            if (strcmp(k_m3_audit_gl_overrides[i].symbol, name) == 0) {
+                return k_m3_audit_gl_overrides[i].func;
+            }
         }
     }
     for (size_t i = 0; i < sizeof(k_m3_gl_overrides) / sizeof(k_m3_gl_overrides[0]); i++) {
@@ -1673,6 +1837,11 @@ int m3_graphics_init(const m3_graphics_config_t *cfg) {
     if (getenv("SHADOWGUN_OFFSCREEN") && g_cfg.backend == M3_BACKEND_AUTO) {
         g_cfg.backend = M3_BACKEND_MESA_SURFACELESS;
     }
+    g_gl_audit = (getenv("SHADOWGUN_GL_AUDIT") && atoi(getenv("SHADOWGUN_GL_AUDIT")) > 0) ? 1 : 0;
+    g_audit_err_logs = 0;
+    g_audit_tex_img = g_audit_comp_tex_img = g_audit_comp_tex_sub = 0;
+    g_audit_tex_storage = g_audit_gen_mip = g_audit_tex_parami = 0;
+    g_audit_shader_fail = g_audit_prog_fail = g_audit_gl_errors = g_audit_prog_bin = 0;
 
     if (g_cfg.dump_frames_dir && g_cfg.dump_frames_dir[0]) {
         abi_ensure_dir_recursive(g_cfg.dump_frames_dir);
@@ -1716,6 +1885,13 @@ int m3_graphics_init(const m3_graphics_config_t *cfg) {
 }
 
 void m3_graphics_shutdown(void) {
+    if (g_gl_audit) {
+        fprintf(stderr,
+                "[M3-AUDIT] Summary: texImg=%u compImg=%u compSub=%u storage2D=%u genMip=%u paramI=%u progBin=%u shaderFail=%u progFail=%u glErrs=%u\n",
+                g_audit_tex_img, g_audit_comp_tex_img, g_audit_comp_tex_sub,
+                g_audit_tex_storage, g_audit_gen_mip, g_audit_tex_parami,
+                g_audit_prog_bin, g_audit_shader_fail, g_audit_prog_fail, g_audit_gl_errors);
+    }
     abi_dlsym_set_gles_resolver(NULL);
 
     if (g_active_backend == M3_BACKEND_MESA_SURFACELESS && g_mesa_dpy != M3_EGL_NO_DISPLAY) {

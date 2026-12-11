@@ -568,6 +568,7 @@ static void test_m5_jni_input_device_and_events(void) {
 static int g_boot_poll_count = 0;
 static int g_before_read_ok = 0;
 static int g_camera_axes_ok = 0;
+static int g_camera_occ_off_ok = 0;
 static std::vector<uint8_t> g_before_rgba;
 static so_module *g_live_il2cpp = nullptr;
 
@@ -590,6 +591,14 @@ static void check_unity_camera_axes(void) {
     float g11 = u2f(fn_gpad(nullptr, 11));
     if (hv > 0.5f && vv < -0.5f && g10 > 0.5f && std::fabs(g11) > 0.5f) {
         g_camera_axes_ok = 1;
+    }
+    auto cam_main = (void *(ABI_SOFTFP *)(void))resolve("UnityEngine.Camera::get_main()");
+    auto cam_occ = (int (ABI_SOFTFP *)(void *))resolve("UnityEngine.Camera::get_useOcclusionCulling()");
+    if (cam_main && cam_occ) {
+        void *cm = cam_main();
+        if (cm && cam_occ(cm) == 0) {
+            g_camera_occ_off_ok = 1;
+        }
     }
 }
 
@@ -700,6 +709,7 @@ static void test_shadowgun_m5_live_boot_and_injection(void) {
     g_boot_poll_count = 0;
     g_before_read_ok = 0;
     g_camera_axes_ok = 0;
+    g_camera_occ_off_ok = 0;
     g_before_rgba.clear();
     TEST_CHECK(jni_m2_init(&cfg) == 0);
 
@@ -726,6 +736,7 @@ static void test_shadowgun_m5_live_boot_and_injection(void) {
     TEST_CHECK(m3_graphics_get_draw_count() > 200);
     TEST_CHECK(g_before_read_ok == 1);
     TEST_CHECK(g_camera_axes_ok == 1);
+    TEST_CHECK(g_camera_occ_off_ok == 1);
 
     /* Verify live 480x320 framebuffer is non-black and changed after UI input */
     std::vector<uint8_t> after_rgba(480u * 320u * 4u, 0);

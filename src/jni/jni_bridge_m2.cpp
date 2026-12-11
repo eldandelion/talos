@@ -174,6 +174,115 @@ static void clear_pending_jni_exception(JNIEnv *jenv, const char *step) {
     }
 }
 
+/* Helper disabling Umbra occlusion culling on active Unity cameras (breaks on ARMv7 RK3326). */
+struct CameraOcclusionGuard {
+    typedef void *(*res_icall_t)(const char *);
+    typedef void *(*dom_get_t)(void);
+    typedef void **(*dom_asms_t)(void *, size_t *);
+    typedef void *(*asm_img_t)(void *);
+    typedef void *(*cls_name_t)(void *, const char *, const char *);
+    typedef void *(*arr_new_t)(void *, uintptr_t);
+    typedef uint32_t (*gch_new_t)(void *, int);
+    typedef void *(*gch_get_t)(uint32_t);
+    typedef void (*gch_free_t)(uint32_t);
+    typedef int (ABI_SOFTFP *all_cnt_t)(void);
+    typedef int (ABI_SOFTFP *get_all_t)(void *);
+    typedef int (ABI_SOFTFP *get_occ_t)(void *);
+    typedef void (ABI_SOFTFP *set_occ_t)(void *, int);
+
+    bool        init_done = false;
+    bool        ready = false;
+    bool        logged = false;
+    so_module  *il2cpp = nullptr;
+    dom_get_t   fn_dom_get = nullptr;
+    dom_asms_t  fn_dom_asms = nullptr;
+    asm_img_t   fn_asm_img = nullptr;
+    cls_name_t  fn_cls_name = nullptr;
+    arr_new_t   fn_arr_new = nullptr;
+    gch_new_t   fn_gch_new = nullptr;
+    gch_get_t   fn_gch_get = nullptr;
+    gch_free_t  fn_gch_free = nullptr;
+    all_cnt_t   fn_all_cnt = nullptr;
+    get_all_t   fn_get_all = nullptr;
+    get_occ_t   fn_get_occ = nullptr;
+    set_occ_t   fn_set_occ = nullptr;
+    void       *cam_cls = nullptr;
+    uint32_t    cam_arr_gch = 0;
+
+    void set_module(so_module *mod) { il2cpp = mod; }
+
+    void ensure_init() {
+        if (init_done || !il2cpp || !gc_bridge_is_initialized()) return;
+        init_done = true;
+        auto resolve = (res_icall_t)so_symbol(il2cpp, "il2cpp_resolve_icall");
+        fn_dom_get   = (dom_get_t)so_symbol(il2cpp, "il2cpp_domain_get");
+        fn_dom_asms  = (dom_asms_t)so_symbol(il2cpp, "il2cpp_domain_get_assemblies");
+        fn_asm_img   = (asm_img_t)so_symbol(il2cpp, "il2cpp_assembly_get_image");
+        fn_cls_name  = (cls_name_t)so_symbol(il2cpp, "il2cpp_class_from_name");
+        fn_arr_new   = (arr_new_t)so_symbol(il2cpp, "il2cpp_array_new");
+        fn_gch_new   = (gch_new_t)so_symbol(il2cpp, "il2cpp_gchandle_new");
+        fn_gch_get   = (gch_get_t)so_symbol(il2cpp, "il2cpp_gchandle_get_target");
+        fn_gch_free  = (gch_free_t)so_symbol(il2cpp, "il2cpp_gchandle_free");
+        if (!resolve || !fn_dom_get || !fn_dom_asms || !fn_asm_img || !fn_cls_name ||
+            !fn_arr_new || !fn_gch_new || !fn_gch_get || !fn_gch_free) {
+            return;
+        }
+        fn_all_cnt = (all_cnt_t)resolve("UnityEngine.Camera::get_allCamerasCount()");
+        fn_get_all = (get_all_t)resolve("UnityEngine.Camera::GetAllCameras(UnityEngine.Camera[])");
+        fn_get_occ = (get_occ_t)resolve("UnityEngine.Camera::get_useOcclusionCulling()");
+        fn_set_occ = (set_occ_t)resolve("UnityEngine.Camera::set_useOcclusionCulling(System.Boolean)");
+        ready = (fn_all_cnt && fn_get_all && fn_get_occ && fn_set_occ);
+    }
+
+    void tick() {
+        if (!ready) {
+            ensure_init();
+            if (!ready) return;
+        }
+        int cnt = fn_all_cnt();
+        if (cnt <= 0) return;
+        if (!cam_cls) {
+            size_t n = 0;
+            void **asms = fn_dom_asms(fn_dom_get(), &n);
+            for (size_t i = 0; i < n && !cam_cls; i++) {
+                cam_cls = fn_cls_name(fn_asm_img(asms[i]), "UnityEngine", "Camera");
+            }
+            if (!cam_cls) return;
+        }
+        void *arr = cam_arr_gch ? fn_gch_get(cam_arr_gch) : nullptr;
+        int32_t arr_len = arr ? *(int32_t *)((uintptr_t)arr + 12) : 0;
+        if (!arr || cnt > arr_len) {
+            if (cam_arr_gch) {
+                fn_gch_free(cam_arr_gch);
+                cam_arr_gch = 0;
+            }
+            uintptr_t cap = (cnt > 8) ? (uintptr_t)cnt : 8u;
+            arr = fn_arr_new(cam_cls, cap);
+            if (!arr) return;
+            cam_arr_gch = fn_gch_new(arr, 1);
+        }
+        int got = fn_get_all(arr);
+        for (int i = 0; i < got; i++) {
+            void *cam = *(void **)((uintptr_t)arr + 16 + (uintptr_t)i * 4u);
+            if (cam && fn_get_occ(cam) != 0) {
+                fn_set_occ(cam, 0);
+                if (!logged) {
+                    logged = true;
+                    std::printf("[M3] Disabled Camera.useOcclusionCulling for ARMv7 visibility compatibility\n");
+                }
+            }
+        }
+    }
+
+    void release() {
+        if (cam_arr_gch && fn_gch_free) {
+            fn_gch_free(cam_arr_gch);
+            cam_arr_gch = 0;
+        }
+    }
+    ~CameraOcclusionGuard() { release(); }
+};
+
 int jni_m2_boot_and_run(so_module mods[3], const m2_config_t *cfg) {
     if (!g_m2_vm || !mods || !cfg) return -1;
 
@@ -284,6 +393,10 @@ int jni_m2_boot_and_run(so_module mods[3], const m2_config_t *cfg) {
         clear_pending_jni_exception(jenv, "nativeResume");
 
         /* Step 7: Enter nativeRender loop for N frames (0 = continuous until quit) */
+        CameraOcclusionGuard occ_guard;
+        if (!cfg->keep_occlusion_culling) {
+            occ_guard.set_module(&mods[2]);
+        }
         int target_frames = cfg->frames < 0 ? 5 : cfg->frames;
         int rendered = 0;
         g_m2_rendered_frames = 0;
@@ -329,6 +442,7 @@ int jni_m2_boot_and_run(so_module mods[3], const m2_config_t *cfg) {
                     jenv->PopLocalFrame(nullptr);
                 }
             }
+            occ_guard.tick();
             jenv->PushLocalFrame(64);
             jvalue cont{};
             try {
@@ -348,6 +462,7 @@ int jni_m2_boot_and_run(so_module mods[3], const m2_config_t *cfg) {
         }
         uint32_t swaps = cfg->get_swap_count ? cfg->get_swap_count() : egl_m2_get_swap_count();
         uint32_t draws = cfg->get_draw_count ? cfg->get_draw_count() : gl_m2_get_draw_count();
+        occ_guard.release();
         const char *mtag = cfg->pop_input_event ? "M5" : (cfg->use_external_egl ? "M3" : "M2");
         std::printf("[%s] Completed %d nativeRender() frame(s) (swaps=%u draws=%u gc_init=%d)\n",
                     mtag, rendered, swaps, draws, gc_bridge_is_initialized());
