@@ -1,3 +1,6 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "loader/abi_functions.h"
 
 #include <errno.h>
@@ -90,6 +93,25 @@ ABI_HIDDEN int abi_fseek(void *fp, long offset, int whence) {
 
 ABI_HIDDEN long abi_ftell(void *fp) {
     return ftell(translate_file(fp));
+}
+
+ABI_HIDDEN int abi_fseeko(void *fp, long offset, int whence) {
+    return fseeko(translate_file(fp), (off_t)offset, whence);
+}
+
+ABI_HIDDEN long abi_ftello(void *fp) {
+    return (long)ftello(translate_file(fp));
+}
+
+ABI_HIDDEN int abi_vasprintf(char **strp, const char *fmt, va_list ap) {
+    return vasprintf(strp, fmt, ap);
+}
+
+ABI_HIDDEN void abi___assert2(const char *file, int line, const char *func, const char *failedexpr) {
+    fprintf(stderr, "[TALOS][ASSERT] %s:%d: %s: assertion \"%s\" failed\n",
+            file ? file : "?", line, func ? func : "?", failedexpr ? failedexpr : "?");
+    fflush(stderr);
+    abort();
 }
 
 ABI_HIDDEN void abi_clearerr(void *fp) {

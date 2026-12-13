@@ -102,7 +102,8 @@ ABI_HIDDEN void *abi_dlopen(const char *filename, int flags) {
     const char *base = strrchr(filename, '/');
     base = base ? base + 1 : filename;
     if (strcmp(base, "libEGL.so") == 0) return HANDLE_LIBEGL;
-    if (strcmp(base, "libGLESv2.so") == 0 || strcmp(base, "libGLESv1_CM.so") == 0) {
+    if (strcmp(base, "libGLESv2.so") == 0 || strcmp(base, "libGLESv3.so") == 0 ||
+        strcmp(base, "libGLESv1_CM.so") == 0) {
         return HANDLE_LIBGLESV2;
     }
     if (strcmp(base, "libc.so") == 0 || strcmp(base, "libm.so") == 0 ||
@@ -124,6 +125,29 @@ ABI_HIDDEN void *abi_dlopen(const char *filename, int flags) {
     set_dlerror("dlopen target not loaded in so_util");
     fprintf(stderr, "[abi_dlopen] Unhandled dlopen(\"%s\", 0x%x)\n", filename, flags);
     return NULL;
+}
+
+ABI_HIDDEN uintptr_t abi_dlsym_lookup_external(const char *symbol) {
+    if (!symbol || !*symbol) return 0;
+    if (strncmp(symbol, "gl", 2) == 0 || strncmp(symbol, "egl", 3) == 0) {
+        pthread_mutex_lock(&g_interposer_mtx);
+        so_gles_resolver_fn gles_fn = g_gles_resolver;
+        pthread_mutex_unlock(&g_interposer_mtx);
+        if (gles_fn) {
+            uintptr_t fn = gles_fn(symbol);
+            if (fn) return apply_interposer(symbol, fn);
+        }
+    }
+    if (strncmp(symbol, "sl", 2) == 0 || strncmp(symbol, "SL_IID_", 7) == 0) {
+        pthread_mutex_lock(&g_interposer_mtx);
+        so_gles_resolver_fn osl_fn = g_opensl_resolver;
+        pthread_mutex_unlock(&g_interposer_mtx);
+        if (osl_fn) {
+            uintptr_t fn = osl_fn(symbol);
+            if (fn) return apply_interposer(symbol, fn);
+        }
+    }
+    return 0;
 }
 
 ABI_HIDDEN void *abi_dlsym(void *handle, const char *symbol) {

@@ -61,14 +61,21 @@ typedef struct {
     int         sdk_int;      /* <= 0 defaults to 23 */
 } m2_device_profile_t;
 
-typedef struct {
+typedef enum {
+    M2_RUNTIME_UNITY           = 0,
+    M2_RUNTIME_NATIVE_ACTIVITY = 1
+} m2_runtime_mode_t;
+
+typedef struct m2_config_s {
     const char *lib_dir;
     const char *apk_path;
     const char *obb_path;
     const char *data_dir;
+    const char *assets_dir;
     const char *dump_jni_path;
     int         frames; /* >0: N frames, 0: continuous until quit/kill, <0: default 5 */
     int         use_external_egl; /* 1 = caller registered M3 EGL/GLES backend */
+    m2_runtime_mode_t runtime_mode;
 
     /* Game-agnostic Android & Unity metadata */
     const char                *package_name;      /* Default "com.example.app" */
@@ -88,6 +95,9 @@ typedef struct {
     /* Game-specific hook extension callbacks */
     int       (*on_modules_loaded)(so_module *mods, size_t mod_count, void *user_data);
     void      (*on_register_jni)(void *jnivm_env, void *user_data);
+    int       (*on_boot_and_run)(so_module *mods, size_t mod_count, const struct m2_config_s *cfg,
+                                 void *jnivm_env, void *user_data);
+    void      (*on_filter_input)(m2_input_event_t *ev, void *user_data);
     void       *hook_user_data;
 
     void      (*on_frame_poll)(int *out_quit_requested);
@@ -118,6 +128,11 @@ void  jni_m2_shutdown(void);
 void *jni_m2_get_javavm_softfp(void);
 void *jni_m2_get_jnienv_softfp(void);
 int   jni_m2_boot_and_run(so_module *mods, size_t mod_count, const m2_config_t *cfg);
+int   talos_boot_native_activity(so_module *mods, size_t mod_count, const m2_config_t *cfg,
+                                 void *jnivm_env, void *user_data);
+int   talos_native_activity_did_exit(void);
+void  jni_m2_request_quit(void);
+int   jni_m2_is_quit_requested(void);
 int   jni_m2_get_rendered_frames(void);
 void  jni_m2_dump_classes(const char *out_path);
 int   jni_m2_get_denied_probe_count(void);

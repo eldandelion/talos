@@ -3,6 +3,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,6 +19,68 @@ static char g_package_name[256] = "com.example.app";
 static uint64_t g_obb_ops = 0;
 static uint64_t g_savedata_ops = 0;
 static uint64_t g_translated_hits = 0;
+
+static pthread_once_t g_cpuinfo_once = PTHREAD_ONCE_INIT;
+static char g_compat_cpuinfo_path[128] = "";
+
+static void cleanup_compat_cpuinfo(void) {
+    if (g_compat_cpuinfo_path[0] != '\0') {
+        unlink(g_compat_cpuinfo_path);
+    }
+}
+
+static void init_compat_cpuinfo(void) {
+    char raw[4096];
+    int fd = open("/proc/cpuinfo", O_RDONLY);
+    if (fd >= 0) {
+        ssize_t n = read(fd, raw, sizeof(raw) - 1);
+        close(fd);
+        if (n > 0) {
+            raw[n] = '\0';
+            if (strstr(raw, "vfp") != NULL && strstr(raw, "neon") != NULL) {
+                return;
+            }
+        }
+    }
+
+    long ncpus = sysconf(_SC_NPROCESSORS_ONLN);
+    if (ncpus < 1) ncpus = 4;
+    if (ncpus > 4) ncpus = 4;
+
+    char tmp[128];
+    snprintf(tmp, sizeof(tmp), "/tmp/talos_cpuinfo_%ld", (long)getpid());
+    int out_fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (out_fd < 0) return;
+
+    char body[2048];
+    size_t pos = 0;
+    for (long i = 0; i < ncpus && pos + 256 < sizeof(body); i++) {
+        int written = snprintf(
+            body + pos, sizeof(body) - pos,
+            "processor\t: %ld\n"
+            "model name\t: ARMv7 Processor rev 4 (v7l)\n"
+            "BogoMIPS\t: 48.00\n"
+            "Features\t: half thumb fastmult vfp edsp neon vfpv3 tls vfpv4 idiva idivt vfpd32 lpae evtstrm\n"
+            "CPU implementer\t: 0x41\n"
+            "CPU architecture: 7\n"
+            "CPU variant\t: 0x0\n"
+            "CPU part\t: 0xd04\n"
+            "CPU revision\t: 4\n\n",
+            i);
+        if (written > 0) pos += (size_t)written;
+    }
+    if (pos > 0) {
+        (void)write(out_fd, body, pos);
+    }
+    close(out_fd);
+    snprintf(g_compat_cpuinfo_path, sizeof(g_compat_cpuinfo_path), "%s", tmp);
+    atexit(cleanup_compat_cpuinfo);
+}
+
+static const char *get_compat_cpuinfo_path(void) {
+    pthread_once(&g_cpuinfo_once, init_compat_cpuinfo);
+    return g_compat_cpuinfo_path[0] ? g_compat_cpuinfo_path : NULL;
+}
 
 static void trim_trailing_slashes(char *buf) {
     size_t n = strlen(buf);
@@ -63,6 +126,11 @@ ABI_HIDDEN void abi_set_data_root(const char *path) {
         snprintf(g_data_root, sizeof(g_data_root), "%s", path);
         trim_trailing_slashes(g_data_root);
         (void)abi_ensure_dir_recursive(g_data_root);
+        char sdcard_dir[600];
+        int n = snprintf(sdcard_dir, sizeof(sdcard_dir), "%s/sdcard", g_data_root);
+        if (n > 0 && (size_t)n < sizeof(sdcard_dir)) {
+            (void)abi_ensure_dir_recursive(sdcard_dir);
+        }
     }
 }
 
@@ -119,6 +187,16 @@ ABI_HIDDEN const char *abi_translate_path(const char *path, char *buf, size_t bu
     if (!path || !buf || buf_sz == 0) {
         return path;
     }
+    if (strcmp(path, "/proc/cpuinfo") == 0) {
+        const char *compat = get_compat_cpuinfo_path();
+        if (compat) {
+            int n = snprintf(buf, buf_sz, "%s", compat);
+            if (n > 0 && (size_t)n < buf_sz) {
+                return buf;
+            }
+        }
+        return path;
+    }
     static const char *const k_data_bases[] = {
         "/data/data/",
         "/data/user/0/",
@@ -144,6 +222,28 @@ ABI_HIDDEN const char *abi_translate_path(const char *path, char *buf, size_t bu
     if (hit) {
         __atomic_add_fetch(&g_translated_hits, 1u, __ATOMIC_RELAXED);
         return hit;
+    }
+
+    static const char *const k_ext_bases[] = {
+        "/sdcard",
+        "/storage/emulated/0",
+        "/mnt/sdcard",
+    };
+    for (size_t i = 0; i < sizeof(k_ext_bases) / sizeof(k_ext_bases[0]); i++) {
+        size_t blen = strlen(k_ext_bases[i]);
+        if (strncmp(path, k_ext_bases[i], blen) == 0 &&
+            (path[blen] == '\0' || path[blen] == '/')) {
+            const char *rest = path + blen;
+            while (*rest == '/') rest++;
+            int n = *rest
+                        ? snprintf(buf, buf_sz, "%s/sdcard/%s", g_data_root, rest)
+                        : snprintf(buf, buf_sz, "%s/sdcard", g_data_root);
+            if (n > 0 && (size_t)n < buf_sz) {
+                __atomic_add_fetch(&g_translated_hits, 1u, __ATOMIC_RELAXED);
+                return buf;
+            }
+            return path;
+        }
     }
     return path;
 }
@@ -382,4 +482,14 @@ ABI_HIDDEN int abi_truncate(const char *path, long length) {
 ABI_HIDDEN int abi_utime(const char *filename, const void *times) {
     char buf[1024];
     return utime(abi_translate_path(filename, buf, sizeof(buf)), (const struct utimbuf *)times);
+}
+
+ABI_HIDDEN int abi_remove(const char *pathname) {
+    char buf[1024];
+    return remove(abi_translate_path(pathname, buf, sizeof(buf)));
+}
+
+ABI_HIDDEN int abi_chown(const char *pathname, uint32_t owner, uint32_t group) {
+    char buf[1024];
+    return chown(abi_translate_path(pathname, buf, sizeof(buf)), (uid_t)owner, (gid_t)group);
 }

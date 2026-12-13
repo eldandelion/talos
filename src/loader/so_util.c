@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include "loader/abi_functions.h"
 #include "loader/so_util.h"
 
 #include <dlfcn.h>
@@ -402,17 +403,33 @@ static int apply_rel_table(so_module *mod, const Elf32_Rel *rels, size_t count,
             resolved = mod->load_base + sym->st_value;
             found = 1;
         } else {
-            for (size_t j = 0; j < num_dynlib; j++) {
-                if (strcmp(dynlib[j].symbol, sym_name) == 0) {
-                    resolved = dynlib[j].func;
-                    found = 1;
-                    break;
+            if (strcmp(sym_name, "__exidx_start") == 0 && mod->exidx_start != 0) {
+                resolved = mod->exidx_start;
+                found = 1;
+            } else if (strcmp(sym_name, "__exidx_end") == 0 && mod->exidx_start != 0) {
+                resolved = mod->exidx_start + (uintptr_t)mod->exidx_count * 8u;
+                found = 1;
+            }
+            if (!found) {
+                for (size_t j = 0; j < num_dynlib; j++) {
+                    if (strcmp(dynlib[j].symbol, sym_name) == 0) {
+                        resolved = dynlib[j].func;
+                        found = 1;
+                        break;
+                    }
                 }
             }
             if (!found) {
                 uintptr_t guest_sym = so_symbol_global(sym_name);
                 if (guest_sym != 0) {
                     resolved = guest_sym;
+                    found = 1;
+                }
+            }
+            if (!found) {
+                uintptr_t ext_sym = abi_dlsym_lookup_external(sym_name);
+                if (ext_sym != 0) {
+                    resolved = ext_sym;
                     found = 1;
                 }
             }

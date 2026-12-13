@@ -28,6 +28,7 @@
 #include <sys/time.h>
 #include <sys/uio.h>
 #include <sys/utsname.h>
+#include <zlib.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -113,10 +114,12 @@ static const so_default_dynlib k_talos_dynlib[] = {
     {"__android_log_print",                     (uintptr_t)abi___android_log_print},
     {"__android_log_vprint",                    (uintptr_t)abi___android_log_vprint},
     {"__android_log_write",                     (uintptr_t)abi___android_log_write},
+    {"__assert2",                               (uintptr_t)abi___assert2},
     {"__cxa_atexit",                            (uintptr_t)abi___cxa_atexit},
     {"__cxa_begin_cleanup",                     (uintptr_t)__cxa_begin_cleanup},
     {"__cxa_call_unexpected",                   (uintptr_t)__cxa_call_unexpected},
     {"__cxa_finalize",                          (uintptr_t)abi___cxa_finalize},
+    {"__cxa_pure_virtual",                      (uintptr_t)abi___cxa_pure_virtual},
     {"__cxa_type_match",                        (uintptr_t)__cxa_type_match},
     {"__data_start",                            (uintptr_t)&g_dummy_data_start},
     {"__errno",                                 (uintptr_t)abi___errno},
@@ -146,6 +149,7 @@ static const so_default_dynlib k_talos_dynlib[] = {
     {"_Unwind_Resume_or_Rethrow",               (uintptr_t)_Unwind_Resume_or_Rethrow},
     {"_Unwind_VRS_Get",                         (uintptr_t)_Unwind_VRS_Get},
     {"_Unwind_VRS_Set",                         (uintptr_t)_Unwind_VRS_Set},
+    {"_ZdlPv",                                  (uintptr_t)abi_operator_delete},
     {"data_start",                              (uintptr_t)&g_dummy_data_start},
 
     /* Pthread, semaphores, signals, setjmp */
@@ -201,6 +205,8 @@ static const so_default_dynlib k_talos_dynlib[] = {
     {"sem_getvalue",                            (uintptr_t)abi_sem_getvalue},
     {"sem_init",                                (uintptr_t)abi_sem_init},
     {"sem_post",                                (uintptr_t)abi_sem_post},
+    {"sem_timedwait",                           (uintptr_t)abi_sem_timedwait},
+    {"sem_trywait",                             (uintptr_t)abi_sem_trywait},
     {"sem_wait",                                (uintptr_t)abi_sem_wait},
 #if defined(__arm__)
     {"setjmp",                                  (uintptr_t)abi_setjmp},
@@ -228,6 +234,7 @@ static const so_default_dynlib k_talos_dynlib[] = {
     {"calloc",                                  (uintptr_t)calloc},
     {"chdir",                                   (uintptr_t)abi_chdir},
     {"chmod",                                   (uintptr_t)abi_chmod},
+    {"chown",                                   (uintptr_t)abi_chown},
     {"clearerr",                                (uintptr_t)abi_clearerr},
     {"clock",                                   (uintptr_t)clock},
     {"clock_getres",                            (uintptr_t)clock_getres},
@@ -261,9 +268,11 @@ static const so_default_dynlib k_talos_dynlib[] = {
     {"freeaddrinfo",                            (uintptr_t)abi_freeaddrinfo},
     {"fscanf",                                  (uintptr_t)abi_fscanf},
     {"fseek",                                   (uintptr_t)abi_fseek},
+    {"fseeko",                                  (uintptr_t)abi_fseeko},
     {"fstat",                                   (uintptr_t)abi_fstat},
     {"fsync",                                   (uintptr_t)fsync},
     {"ftell",                                   (uintptr_t)abi_ftell},
+    {"ftello",                                  (uintptr_t)abi_ftello},
     {"ftruncate",                               (uintptr_t)ftruncate},
     {"fwrite",                                  (uintptr_t)abi_fwrite},
     {"gai_strerror",                            (uintptr_t)abi_gai_strerror},
@@ -294,6 +303,7 @@ static const so_default_dynlib k_talos_dynlib[] = {
     {"kill",                                    (uintptr_t)kill},
     {"listen",                                  (uintptr_t)listen},
     {"localtime",                               (uintptr_t)localtime},
+    {"localtime_r",                             (uintptr_t)abi_localtime_r},
     {"lrand48",                                 (uintptr_t)lrand48},
     {"lseek",                                   (uintptr_t)lseek},
     {"lstat",                                   (uintptr_t)abi_lstat},
@@ -335,6 +345,7 @@ static const so_default_dynlib k_talos_dynlib[] = {
     {"recv",                                    (uintptr_t)recv},
     {"recvfrom",                                (uintptr_t)recvfrom},
     {"recvmsg",                                 (uintptr_t)recvmsg},
+    {"remove",                                  (uintptr_t)abi_remove},
     {"rename",                                  (uintptr_t)abi_rename},
     {"rmdir",                                   (uintptr_t)abi_rmdir},
     {"select",                                  (uintptr_t)select},
@@ -394,6 +405,7 @@ static const so_default_dynlib k_talos_dynlib[] = {
     {"unsetenv",                                (uintptr_t)unsetenv},
     {"usleep",                                  (uintptr_t)usleep},
     {"utime",                                   (uintptr_t)abi_utime},
+    {"vasprintf",                               (uintptr_t)abi_vasprintf},
     {"vprintf",                                 (uintptr_t)vprintf},
     {"vsnprintf",                               (uintptr_t)vsnprintf},
     {"vsprintf",                                (uintptr_t)vsprintf},
@@ -420,9 +432,24 @@ static const so_default_dynlib k_talos_dynlib[] = {
     {"wprintf",                                 (uintptr_t)wprintf},
     {"write",                                   (uintptr_t)write},
     {"writev",                                  (uintptr_t)writev},
+
+    /* zlib */
+    {"adler32",                                 (uintptr_t)adler32},
+    {"compress",                                (uintptr_t)compress},
+    {"crc32",                                   (uintptr_t)crc32},
+    {"deflate",                                 (uintptr_t)deflate},
+    {"deflateEnd",                              (uintptr_t)deflateEnd},
+    {"deflateInit2_",                           (uintptr_t)deflateInit2_},
+    {"deflateInit_",                            (uintptr_t)deflateInit_},
+    {"inflate",                                 (uintptr_t)inflate},
+    {"inflateEnd",                              (uintptr_t)inflateEnd},
+    {"inflateInit2_",                           (uintptr_t)inflateInit2_},
+    {"inflateInit_",                            (uintptr_t)inflateInit_},
+    {"inflateReset",                            (uintptr_t)inflateReset},
+    {"uncompress",                              (uintptr_t)uncompress},
 };
 
-static so_default_dynlib g_combined_dynlib[1024];
+static so_default_dynlib g_combined_dynlib[1536];
 static size_t g_combined_count = 0;
 static pthread_once_t g_combined_once = PTHREAD_ONCE_INIT;
 static pthread_mutex_t g_dynlib_mtx = PTHREAD_MUTEX_INITIALIZER;

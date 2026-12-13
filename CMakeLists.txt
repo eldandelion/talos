@@ -83,6 +83,7 @@ add_library(talos_runtime STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src/loader/gc_bridge.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/android_classes_m2.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/jni_bridge_m2.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/native_activity_m2.cpp
 )
 target_compile_options(talos_runtime PRIVATE
     ${TALOS_ARM_TARGET_FLAGS}
@@ -243,4 +244,16 @@ if(TALOS_BUILD_TESTS)
         )
     endif()
     add_test(NAME talos_input_tests COMMAND talos_input_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+    add_executable(talos_ndk_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ndk_runtime.cpp)
+    target_compile_options(talos_ndk_tests PRIVATE ${TALOS_ARM_TARGET_FLAGS} -Wall -Wextra -Wno-unused-parameter)
+    target_link_libraries(talos_ndk_tests PRIVATE talos_runtime)
+    if(UNIX AND NOT APPLE)
+        target_link_options(talos_ndk_tests PRIVATE
+            -Wl,--dynamic-list=${TALOS_EXPORTS_LIST}
+            -static-libstdc++
+            -static-libgcc
+        )
+    endif()
+    add_test(NAME talos_ndk_tests COMMAND talos_ndk_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 endif()

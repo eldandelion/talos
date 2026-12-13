@@ -10,6 +10,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 
 /* --------------------------------------------------------------------------
@@ -380,4 +381,23 @@ ABI_HIDDEN int abi_ptrace(int request, ...) {
     (void)request;
     errno = EPERM;
     return -1;
+}
+
+ABI_HIDDEN struct tm *abi_localtime_r(const int32_t *timep, struct tm *result) {
+    if (!timep || !result) {
+        errno = EINVAL;
+        return NULL;
+    }
+    time_t t = (time_t)(*timep);
+    return localtime_r(&t, result);
+}
+
+ABI_HIDDEN void abi___cxa_pure_virtual(void) {
+    fprintf(stderr, "[TALOS][ABI] Pure virtual function called in guest library\n");
+    fflush(stderr);
+    abort();
+}
+
+ABI_HIDDEN void abi_operator_delete(void *ptr) {
+    free(ptr);
 }

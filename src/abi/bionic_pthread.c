@@ -679,6 +679,21 @@ ABI_HIDDEN int abi_sem_wait(bionic_sem_t *sem) {
     return sem_wait(hs);
 }
 
+ABI_HIDDEN int abi_sem_trywait(bionic_sem_t *sem) {
+    sem_t *hs = get_host_sem(sem);
+    if (!hs) { errno = EINVAL; return -1; }
+    return sem_trywait(hs);
+}
+
+ABI_HIDDEN int abi_sem_timedwait(bionic_sem_t *sem, const bionic_timespec *abstime) {
+    sem_t *hs = get_host_sem(sem);
+    if (!hs || !abstime) { errno = EINVAL; return -1; }
+    struct timespec ts;
+    ts.tv_sec = (time_t)abstime->tv_sec;
+    ts.tv_nsec = (long)abstime->tv_nsec;
+    return sem_timedwait(hs, &ts);
+}
+
 ABI_HIDDEN int abi_sem_post(bionic_sem_t *sem) {
     sem_t *hs = get_host_sem(sem);
     if (!hs) { errno = EINVAL; return -1; }

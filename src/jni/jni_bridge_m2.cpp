@@ -2,6 +2,7 @@
 #include "jni/jni_softfp_hooks.h"
 #include "loader/abi_bionic.h"
 #include "loader/m2_runtime.h"
+#include "loader/ndk_runtime.h"
 
 #include <jnivm.h>
 #include <climits>
@@ -85,6 +86,8 @@ int jni_m2_init(const m2_config_t *cfg) {
     s.apk_path = to_absolute_path(cfg->apk_path);
     s.obb_path = to_absolute_path(cfg->obb_path);
     s.data_dir = to_absolute_path((cfg->data_dir && *cfg->data_dir) ? cfg->data_dir : "./savedata");
+    s.assets_dir = to_absolute_path(cfg->assets_dir);
+    s.runtime_mode = cfg->runtime_mode;
     abi_ensure_dir_recursive(s.data_dir.c_str());
     s.data_dir = to_absolute_path(s.data_dir.c_str());
     s.files_dir = s.data_dir + "/files";
@@ -163,6 +166,9 @@ int jni_m2_init(const m2_config_t *cfg) {
 
     abi_set_package_name(s.package_name.c_str());
     abi_set_device_props(s.device_model.c_str(), s.device_mfr.c_str(), s.device_hw.c_str());
+    ndk_asset_manager_set_sources(s.assets_dir.empty() ? nullptr : s.assets_dir.c_str(),
+                                  s.apk_path.empty() ? nullptr : s.apk_path.c_str());
+    ndk_native_window_set_size(s.display_width, s.display_height);
 
     /* Upgrade EGL/GLESv2 symbols to headless M2 implementation unless M3 already registered them. */
     if (!cfg || !cfg->use_external_egl) {
@@ -210,6 +216,18 @@ int jni_m2_get_denied_probe_count(void) {
 
 int jni_m2_get_rendered_frames(void) {
     return g_m2_rendered_frames;
+}
+
+void m2_set_rendered_frames(int count) {
+    g_m2_rendered_frames = count;
+}
+
+void jni_m2_request_quit(void) {
+    m2_runtime_state().quit_requested.store(true);
+}
+
+int jni_m2_is_quit_requested(void) {
+    return m2_runtime_state().quit_requested.load() ? 1 : 0;
 }
 
 void jni_m2_dump_classes(const char *out_path) {
@@ -281,6 +299,13 @@ int jni_m2_boot_and_run(so_module *mods, size_t mod_count, const m2_config_t *cf
     }
 
     auto env = g_m2_vm->GetEnv();
+    if (cfg->on_boot_and_run) {
+        return cfg->on_boot_and_run(mods, mod_count, cfg, env.get(), cfg->hook_user_data);
+    }
+    if (cfg->runtime_mode == M2_RUNTIME_NATIVE_ACTIVITY) {
+        return talos_boot_native_activity(mods, mod_count, cfg, env.get(), cfg->hook_user_data);
+    }
+
     JNIEnv *jenv = env->GetJNIEnv();
     void *jvm = jni_m2_get_javavm_softfp();
     M2RuntimeState &s = m2_runtime_state();

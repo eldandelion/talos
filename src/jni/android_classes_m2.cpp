@@ -225,6 +225,7 @@ void m2_runtime_reset_state(void) {
     s.orientation.store(0);
     s.activity.reset();
     s.unity_player.reset();
+    s.native_activity.reset();
     s.pop_input_event = nullptr;
     s.pop_focus_event = nullptr;
     s.is_gamepad_present = nullptr;
@@ -1281,6 +1282,9 @@ struct JavaUnityPlayerActivity : jnivm::Extends<JavaActivity> {
     std::shared_ptr<JavaUnityPlayer> mUnityPlayer;
 };
 
+struct JavaNativeActivity : jnivm::Extends<JavaActivity> {
+};
+
 struct JavaUnityPlayer : jnivm::Extends<JavaView> {
     std::shared_ptr<JavaBundle> settings;
 
@@ -1548,6 +1552,7 @@ void register_phase1_types(jnivm::ENV *env) {
     env->GetClass<JavaLog>("android/util/Log");
     env->GetClass<JavaContext>("android/content/Context");
     env->GetClass<JavaActivity>("android/app/Activity");
+    env->GetClass<JavaNativeActivity>("android/app/NativeActivity");
     env->GetClass<JavaApplicationErrorReport>("android/app/ApplicationErrorReport");
     env->GetClass<JavaUnityPlayer>("com/unity3d/player/UnityPlayer");
     env->GetClass<JavaUnityPlayerActivity>("com/unity3d/player/UnityPlayerActivity");
@@ -2427,8 +2432,33 @@ void m2_register_all_classes(jnivm::ENV *env) {
     hook_android_framework(env);
     hook_unity_core(env);
 
-    /* Instantiate singleton Activity + UnityPlayer */
+    /* Instantiate singleton Activity (+ UnityPlayer in Unity mode) */
     M2RuntimeState &s = m2_runtime_state();
+    if (s.runtime_mode == M2_RUNTIME_NATIVE_ACTIVITY) {
+        std::string act_cls = s.activity_class.empty()
+                                  ? std::string("android/app/NativeActivity")
+                                  : s.activity_class;
+        auto act_obj = make_jobj<JavaNativeActivity>(env, act_cls.c_str());
+        if (act_cls != "android/app/NativeActivity") {
+            auto act_cl = env->GetClass(act_cls.c_str());
+            if (!act_cl->baseclasses) {
+                act_cl->baseclasses = [](jnivm::ENV *e) -> std::vector<std::shared_ptr<jnivm::Class>> {
+                    return {e->GetClass("android/app/NativeActivity")};
+                };
+            }
+            if (!act_cl->Instantiate) {
+                act_cl->Instantiate = [](jnivm::ENV *) -> std::shared_ptr<jnivm::Object> {
+                    return std::make_shared<JavaNativeActivity>();
+                };
+            }
+        }
+        s.native_activity = act_obj;
+        s.activity.reset();
+        s.unity_player.reset();
+        g_unity_current_activity = act_obj;
+        return;
+    }
+
     std::string act_cls = s.activity_class.empty()
                               ? std::string("com/unity3d/player/UnityPlayerActivity")
                               : s.activity_class;
@@ -2447,6 +2477,7 @@ void m2_register_all_classes(jnivm::ENV *env) {
         }
     }
     s.activity = act_obj;
+    s.native_activity.reset();
     s.unity_player = make_jobj<JavaUnityPlayer>(
         env, "com/unity3d/player/UnityPlayer");
     s.activity->mUnityPlayer = s.unity_player;
@@ -2466,7 +2497,16 @@ void m2_register_all_classes(jnivm::ENV *env) {
 }
 
 std::shared_ptr<jnivm::Object> m2_get_activity_obj(void) {
-    return m2_runtime_state().activity;
+    M2RuntimeState &s = m2_runtime_state();
+    if (s.native_activity) return s.native_activity;
+    return std::static_pointer_cast<jnivm::Object>(s.activity);
+}
+
+jobject m2_get_activity_global_ref(JNIEnv *jenv) {
+    if (!jenv) return nullptr;
+    auto obj = m2_get_activity_obj();
+    if (!obj) return nullptr;
+    return jenv->NewGlobalRef(reinterpret_cast<jobject>(obj.get()));
 }
 
 std::shared_ptr<jnivm::Object> m2_get_unity_player_obj(void) {

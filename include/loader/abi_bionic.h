@@ -161,6 +161,15 @@ typedef struct {
 } bionic_sem_t;
 
 typedef struct {
+    int32_t tv_sec;
+    int32_t tv_nsec;
+} bionic_timespec;
+
+#if defined(__arm__)
+ABI_STATIC_ASSERT(sizeof(bionic_timespec) == 8, "bionic_timespec must be 8 bytes");
+#endif
+
+typedef struct {
     uint32_t flags;
     void    *stack_base;
     uint32_t stack_size;

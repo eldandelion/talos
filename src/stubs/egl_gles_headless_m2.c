@@ -739,6 +739,7 @@ static ABI_SOFTFP GLenum m2_glClientWaitSync(GLsync sync, GLbitfield flags, GLui
     return GL_ALREADY_SIGNALED;
 }
 
+static ABI_SOFTFP void m2_glUniform1f(GLint loc, GLfloat v) { (void)loc; (void)v; }
 static ABI_SOFTFP void m2_glNoop(void) {}
 
 static const so_default_dynlib k_egl_gles_m2[] = {
@@ -1002,6 +1003,7 @@ static const so_default_dynlib k_egl_gles_m2[] = {
     {"glTexSubImage3D",                        (uintptr_t)m2_glNoop},
     {"glTexSubImage3DOES",                     (uintptr_t)m2_glNoop},
     {"glTransformFeedbackVaryings",            (uintptr_t)m2_glNoop},
+    {"glUniform1f",                            (uintptr_t)m2_glUniform1f},
     {"glUniform1fv",                           (uintptr_t)m2_glNoop},
     {"glUniform1i",                            (uintptr_t)m2_glNoop},
     {"glUniform1iv",                           (uintptr_t)m2_glNoop},
@@ -1012,6 +1014,7 @@ static const so_default_dynlib k_egl_gles_m2[] = {
     {"glUniform4fv",                           (uintptr_t)m2_glNoop},
     {"glUniform4iv",                           (uintptr_t)m2_glNoop},
     {"glUniformBlockBinding",                  (uintptr_t)m2_glNoop},
+    {"glUniformMatrix2fv",                     (uintptr_t)m2_glNoop},
     {"glUniformMatrix3fv",                     (uintptr_t)m2_glNoop},
     {"glUniformMatrix4fv",                     (uintptr_t)m2_glNoop},
     {"glUnmapBuffer",                          (uintptr_t)m2_glUnmapBuffer},

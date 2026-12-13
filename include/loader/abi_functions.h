@@ -5,6 +5,7 @@
 
 #include <stdarg.h>
 #include <sys/types.h>
+#include <time.h>
 #include <wchar.h>
 
 #ifdef __cplusplus
@@ -33,6 +34,10 @@ ABI_HIDDEN int abi_ungetc(int c, void *fp);
 ABI_HIDDEN int abi_fflush(void *fp);
 ABI_HIDDEN int abi_fseek(void *fp, long offset, int whence);
 ABI_HIDDEN long abi_ftell(void *fp);
+ABI_HIDDEN int abi_fseeko(void *fp, long offset, int whence);
+ABI_HIDDEN long abi_ftello(void *fp);
+ABI_HIDDEN int abi_vasprintf(char **strp, const char *fmt, va_list ap);
+ABI_HIDDEN void abi___assert2(const char *file, int line, const char *func, const char *failedexpr) __attribute__((noreturn));
 ABI_HIDDEN void abi_clearerr(void *fp);
 ABI_HIDDEN int abi_ferror(void *fp);
 ABI_HIDDEN int abi_setvbuf(void *fp, char *buf, int mode, size_t size);
@@ -58,6 +63,8 @@ ABI_HIDDEN int abi_access(const char *pathname, int mode);
 ABI_HIDDEN int abi_mkdir(const char *pathname, unsigned int mode);
 ABI_HIDDEN int abi_rmdir(const char *pathname);
 ABI_HIDDEN int abi_unlink(const char *pathname);
+ABI_HIDDEN int abi_remove(const char *pathname);
+ABI_HIDDEN int abi_chown(const char *pathname, uint32_t owner, uint32_t group);
 ABI_HIDDEN int abi_rename(const char *oldpath, const char *newpath);
 ABI_HIDDEN int abi_chdir(const char *path);
 ABI_HIDDEN int abi_chmod(const char *pathname, unsigned int mode);
@@ -114,6 +121,8 @@ ABI_HIDDEN void abi___pthread_cleanup_pop(bionic_pthread_cleanup_t *c, int execu
 ABI_HIDDEN int abi_sem_init(bionic_sem_t *sem, int pshared, unsigned int value);
 ABI_HIDDEN int abi_sem_destroy(bionic_sem_t *sem);
 ABI_HIDDEN int abi_sem_wait(bionic_sem_t *sem);
+ABI_HIDDEN int abi_sem_trywait(bionic_sem_t *sem);
+ABI_HIDDEN int abi_sem_timedwait(bionic_sem_t *sem, const bionic_timespec *abstime);
 ABI_HIDDEN int abi_sem_post(bionic_sem_t *sem);
 ABI_HIDDEN int abi_sem_getvalue(bionic_sem_t *sem, int *sval);
 ABI_HIDDEN int abi_tkill(int tid, int sig);
@@ -132,6 +141,7 @@ ABI_HIDDEN void abi_siglongjmp(bionic_jmp_buf env, int val) __attribute__((noret
 /* Dynamic linker, unwind, sysconf, cxa */
 ABI_HIDDEN void *abi_dlopen(const char *filename, int flags);
 ABI_HIDDEN void *abi_dlsym(void *handle, const char *symbol);
+ABI_HIDDEN uintptr_t abi_dlsym_lookup_external(const char *symbol);
 ABI_HIDDEN int abi_dlclose(void *handle);
 ABI_HIDDEN const char *abi_dlerror(void);
 ABI_HIDDEN uintptr_t abi___gnu_Unwind_Find_exidx(uintptr_t pc, int *pcount);
@@ -139,6 +149,8 @@ ABI_HIDDEN long abi_sysconf(int name);
 ABI_HIDDEN int abi___cxa_atexit(void (*func)(void *), void *arg, void *dso_handle);
 ABI_HIDDEN void abi___cxa_finalize(void *dso_handle);
 ABI_HIDDEN int abi___aeabi_atexit(void *arg, void (*func)(void *), void *dso_handle);
+ABI_HIDDEN void abi___cxa_pure_virtual(void) __attribute__((noreturn));
+ABI_HIDDEN void abi_operator_delete(void *ptr);
 
 /* Networking, SHA1, logging, properties, misc */
 ABI_HIDDEN int abi_getaddrinfo(const char *node, const char *service,
@@ -163,6 +175,7 @@ ABI_HIDDEN long abi_syscall(long number, ...);
 ABI_HIDDEN int abi_fork(void);
 ABI_HIDDEN int abi_execl(const char *path, const char *arg, ...);
 ABI_HIDDEN int abi_ptrace(int request, ...);
+ABI_HIDDEN struct tm *abi_localtime_r(const int32_t *timep, struct tm *result);
 
 #ifdef __cplusplus
 }

@@ -28,6 +28,9 @@ typedef struct {
     const char                *default_lib_dir;           /* Optional fallback lib dir when positional arg omitted */
     const char                *default_apk_path;          /* Optional fallback APK path */
     const char                *default_obb_path;          /* Optional fallback OBB path */
+    const char                *default_assets_dir;        /* Optional fallback APK assets/ dir */
+    m2_runtime_mode_t          runtime_mode;              /* UnityPlayer vs ANativeActivity boot mode */
+    int                        default_gles_major;        /* <= 0 defaults to 3 */
     const char                *il2cpp_lib_name;           /* Optional IL2CPP lib name for GC bridge */
     const char                *gamepad_name;              /* Reported Android InputDevice name */
     m5_right_stick_mode_t      right_stick_mode;          /* Right-stick axis mapping */
@@ -39,6 +42,9 @@ typedef struct {
 
     int  (*on_modules_loaded)(so_module *mods, size_t mod_count, void *user_data);
     void (*on_register_jni)(void *jnivm_env, void *user_data);
+    int  (*on_boot_and_run)(so_module *mods, size_t mod_count, const m2_config_t *cfg,
+                            void *jnivm_env, void *user_data);
+    void (*on_filter_input)(m2_input_event_t *ev, void *user_data);
     /* Return >0 = argv entries consumed, 0 = unrecognized, <0 = invalid/error. */
     int  (*on_parse_arg)(int argc, char **argv, int index, void *user_data);
     void (*print_extra_usage)(FILE *out, const char *prog, void *user_data);

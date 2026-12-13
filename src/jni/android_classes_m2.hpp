@@ -34,10 +34,13 @@ struct M2RuntimeState {
     std::string apk_path;
     std::string obb_path;
     std::string data_dir;
+    std::string assets_dir;
     std::string files_dir;
     std::string cache_dir;
     std::string ext_files_dir;
     std::string ext_cache_dir;
+
+    m2_runtime_mode_t runtime_mode = M2_RUNTIME_UNITY;
 
     std::string package_name = "com.example.app";
     std::string activity_class = "com/unity3d/player/UnityPlayerActivity";
@@ -68,6 +71,7 @@ struct M2RuntimeState {
 
     std::shared_ptr<JavaUnityPlayerActivity> activity;
     std::shared_ptr<JavaUnityPlayer>           unity_player;
+    std::shared_ptr<jnivm::Object>           native_activity;
 
     std::mutex prefs_mtx;
     std::mutex prefs_io_mtx;
@@ -88,6 +92,8 @@ void m2_register_all_classes(jnivm::ENV *env);
 
 /* Safe accessors returning polymorphic jnivm::Object references with exact derived .clazz. */
 std::shared_ptr<jnivm::Object> m2_get_activity_obj(void);
+jobject m2_get_activity_global_ref(JNIEnv *jenv);
+void m2_set_rendered_frames(int count);
 std::shared_ptr<jnivm::Object> m2_get_unity_player_obj(void);
 std::shared_ptr<jnivm::Object> m2_create_surface_obj(jnivm::ENV *env);
 

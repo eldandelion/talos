@@ -1,6 +1,7 @@
 #include "loader/talos_app.h"
 #include "loader/abi_bionic.h"
 #include "loader/jni_and_stubs.h"
+#include "loader/ndk_runtime.h"
 #include "loader/so_util.h"
 
 #include <fcntl.h>
@@ -106,6 +107,18 @@ static void alarm_diag_handler(int sig, siginfo_t *info, void *uctx) {
 }
 
 static void cleanup_all(so_module *mods, int count, int use_m2, int use_m3, int use_m4, int use_m5) {
+    if (use_m2 && !talos_native_activity_did_exit()) {
+        if (use_m5) {
+            m5_input_shutdown();
+        }
+        if (use_m4) {
+            m4_audio_shutdown();
+        }
+        if (use_m3) {
+            m3_graphics_shutdown();
+        }
+        return;
+    }
     if (use_m2) {
         jni_m2_shutdown();
     } else {
@@ -163,6 +176,8 @@ static void print_usage(const char *prog, const talos_game_profile_t *profile) {
             "  --lib <so-name>       Add library to load (repeatable, overrides default list)\n"
             "  --apk <apk>           Path to APK archive\n"
             "  --obb <obb>           Path to main OBB archive\n"
+            "  --assets-dir <dir>    Extracted APK assets/ directory\n"
+            "  --native-activity     Boot via ANativeActivity_onCreate instead of UnityPlayer\n"
             "  --data-dir <dir>      Writable save/cache root (default ./savedata)\n"
             "  --package <name>      Android package name\n"
             "  --activity <class>    Launch Activity class name\n"
@@ -185,6 +200,11 @@ static int run_m1_verification(so_module *mods, size_t mod_count) {
     int checked_onload = 0;
 
     for (size_t i = 0; i < mod_count; i++) {
+        uintptr_t na_addr = so_symbol(&mods[i], "ANativeActivity_onCreate");
+        if (na_addr != 0) {
+            printf("[M1] %s ANativeActivity_onCreate=0x%lx\n", mods[i].name, (unsigned long)na_addr);
+            checked_onload++;
+        }
         jni_onload_fn fn = (jni_onload_fn)so_symbol(&mods[i], "JNI_OnLoad");
         if (fn) {
             int ver = fn(jvm, NULL);
@@ -209,11 +229,11 @@ static int run_m1_verification(so_module *mods, size_t mod_count) {
     }
 
     if (mod_count == 0 || checked_onload == 0) {
-        fprintf(stderr, "[M1] FAIL: no JNI_OnLoad entrypoint found across %zu module(s)\n", mod_count);
+        fprintf(stderr, "[M1] FAIL: no JNI_OnLoad or ANativeActivity_onCreate entrypoint found across %zu module(s)\n", mod_count);
         return 3;
     }
 
-    printf("[M1] PASS: All %zu ELF32 ARM library(ies) loaded, relocated, resolved (0 UND gaps), and passed JNI_OnLoad!\n",
+    printf("[M1] PASS: All %zu ELF32 ARM library(ies) loaded, relocated, resolved (0 UND gaps), and verified!\n",
            mod_count);
     return 0;
 }
@@ -260,8 +280,12 @@ int talos_run_cli(int argc, char **argv, const talos_game_profile_t *profile) {
         cfg.extra_setting_count = profile->extra_setting_count;
         cfg.denied_class_prefixes = profile->denied_class_prefixes;
         cfg.denied_class_prefix_count = profile->denied_class_prefix_count;
+        cfg.runtime_mode = profile->runtime_mode;
+        cfg.assets_dir = profile->default_assets_dir;
         cfg.on_modules_loaded = profile->on_modules_loaded;
         cfg.on_register_jni = profile->on_register_jni;
+        cfg.on_boot_and_run = profile->on_boot_and_run;
+        cfg.on_filter_input = profile->on_filter_input;
         cfg.hook_user_data = profile->user_data;
     }
     cfg.device_profile = &dev_prof;
@@ -270,7 +294,7 @@ int talos_run_cli(int argc, char **argv, const talos_game_profile_t *profile) {
     memset(&m3_cfg, 0, sizeof(m3_cfg));
     m3_cfg.width = (profile && profile->default_width > 0) ? profile->default_width : 480;
     m3_cfg.height = (profile && profile->default_height > 0) ? profile->default_height : 320;
-    m3_cfg.gles_major = 3;
+    m3_cfg.gles_major = (profile && profile->default_gles_major > 0) ? profile->default_gles_major : 3;
     m3_cfg.vsync = 1;
     m3_cfg.fullscreen = -1;
     m3_cfg.backend = M3_BACKEND_AUTO;
@@ -418,6 +442,10 @@ int talos_run_cli(int argc, char **argv, const talos_game_profile_t *profile) {
             cfg.apk_path = argv[++i];
         } else if (strcmp(argv[i], "--obb") == 0 && i + 1 < argc) {
             cfg.obb_path = argv[++i];
+        } else if (strcmp(argv[i], "--assets-dir") == 0 && i + 1 < argc) {
+            cfg.assets_dir = argv[++i];
+        } else if (strcmp(argv[i], "--native-activity") == 0) {
+            cfg.runtime_mode = M2_RUNTIME_NATIVE_ACTIVITY;
         } else if (strcmp(argv[i], "--data-dir") == 0 && i + 1 < argc) {
             cfg.data_dir = argv[++i];
         } else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
@@ -506,6 +534,7 @@ int talos_run_cli(int argc, char **argv, const talos_game_profile_t *profile) {
         cfg.on_frame_poll = m3_graphics_poll_events;
         cfg.get_swap_count = m3_graphics_get_swap_count;
         cfg.get_draw_count = m3_graphics_get_draw_count;
+        ndk_native_window_set_size(m3_cfg.width, m3_cfg.height);
         printf("[M3] Graphics ready: backend=%s renderer=\"%s\" version=\"%s\" (%dx%d)\n",
                m3_graphics_get_backend_name(), m3_graphics_get_renderer_string(),
                m3_graphics_get_version_string(), m3_cfg.width, m3_cfg.height);
@@ -552,6 +581,12 @@ int talos_run_cli(int argc, char **argv, const talos_game_profile_t *profile) {
         if (use_m4) m4_audio_shutdown();
         if (use_m3) m3_graphics_shutdown();
         return 1;
+    }
+
+    if (!use_m2) {
+        size_t n_egl = 0;
+        const so_default_dynlib *m2_egl = egl_gles_m2_get_entries(&n_egl);
+        (void)talos_dynlib_register(m2_egl, n_egl);
     }
 
     size_t total_n = 0;
@@ -632,9 +667,10 @@ int talos_run_cli(int argc, char **argv, const talos_game_profile_t *profile) {
                        ist.motion_events_queued, ist.touch_events_queued, ist.events_injected);
             }
             if (use_m3) {
-                printf("[%s] PASS: UnityPlayer boot + %d live GLES frame(s) succeeded "
+                printf("[%s] PASS: %s boot + %d live GLES frame(s) succeeded "
                        "(backend=%s, renderer=\"%s\", swaps=%u, draws=%u)!\n",
                        use_m5 ? "M5" : (use_m4 ? "M4" : "M3"),
+                       cfg.runtime_mode == M2_RUNTIME_NATIVE_ACTIVITY ? "NativeActivity" : "UnityPlayer",
                        rendered, m3_graphics_get_backend_name(),
                        m3_graphics_get_renderer_string(),
                        m3_graphics_get_swap_count(), m3_graphics_get_draw_count());
@@ -651,5 +687,10 @@ int talos_run_cli(int argc, char **argv, const talos_game_profile_t *profile) {
         alarm(0);
     }
     cleanup_all(mods, (int)lib_count, use_m2, use_m3, use_m4, use_m5);
+    if (use_m2 && !talos_native_activity_did_exit()) {
+        fflush(stdout);
+        fflush(stderr);
+        _exit(rc);
+    }
     return rc;
 }
