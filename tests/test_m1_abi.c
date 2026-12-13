@@ -312,12 +312,12 @@ static void test_jnivm_and_dynlib_completeness(void) {
     assert(jni_bridge_init() == 0);
     assert(jni_bridge_get_javavm_softfp() != NULL);
     assert(jni_bridge_get_jnienv_softfp() != NULL);
-    assert(shadowgun_lookup_dynlib("__sF") == (uintptr_t)abi_bionic_sF);
-    assert(shadowgun_lookup_dynlib("sinf") != 0);
-    assert(shadowgun_lookup_dynlib("eglSwapBuffers") != 0);
-    assert(shadowgun_lookup_dynlib("ANativeWindow_getWidth") != 0);
-    assert(shadowgun_lookup_dynlib("mbrtowc") == (uintptr_t)abi_mbrtowc);
-    assert(shadowgun_lookup_dynlib("getnameinfo") == (uintptr_t)abi_getnameinfo);
+    assert(talos_lookup_dynlib("__sF") == (uintptr_t)abi_bionic_sF);
+    assert(talos_lookup_dynlib("sinf") != 0);
+    assert(talos_lookup_dynlib("eglSwapBuffers") != 0);
+    assert(talos_lookup_dynlib("ANativeWindow_getWidth") != 0);
+    assert(talos_lookup_dynlib("mbrtowc") == (uintptr_t)abi_mbrtowc);
+    assert(talos_lookup_dynlib("getnameinfo") == (uintptr_t)abi_getnameinfo);
 
     /* Verify dlerror() clears after being read and invalid handle returns NULL */
     assert(abi_dlerror() == NULL);

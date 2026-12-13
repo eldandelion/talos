@@ -305,15 +305,25 @@ ABI_HIDDEN size_t abi_strlcpy(char *dst, const char *src, size_t size) {
     return slen;
 }
 
+static char g_prop_model[128] = "ARM Linux";
+static char g_prop_mfr[128]   = "Talos";
+static char g_prop_hw[128]    = "armhf";
+
+ABI_HIDDEN void abi_set_device_props(const char *model, const char *manufacturer, const char *hardware) {
+    if (model && *model) abi_strlcpy(g_prop_model, model, sizeof(g_prop_model));
+    if (manufacturer && *manufacturer) abi_strlcpy(g_prop_mfr, manufacturer, sizeof(g_prop_mfr));
+    if (hardware && *hardware) abi_strlcpy(g_prop_hw, hardware, sizeof(g_prop_hw));
+}
+
 ABI_HIDDEN int abi___system_property_get(const char *name, char *value) {
     if (!name || !value) return 0;
     const char *v = "";
     if (strcmp(name, "ro.build.version.sdk") == 0) v = "23";
     else if (strcmp(name, "ro.build.version.release") == 0) v = "6.0";
     else if (strcmp(name, "ro.product.cpu.abi") == 0) v = "armeabi-v7a";
-    else if (strcmp(name, "ro.product.model") == 0) v = "RG351P";
-    else if (strcmp(name, "ro.product.manufacturer") == 0) v = "Anbernic";
-    else if (strcmp(name, "ro.hardware") == 0) v = "rk3326";
+    else if (strcmp(name, "ro.product.model") == 0) v = g_prop_model;
+    else if (strcmp(name, "ro.product.manufacturer") == 0) v = g_prop_mfr;
+    else if (strcmp(name, "ro.hardware") == 0) v = g_prop_hw;
     size_t len = strlen(v);
     memcpy(value, v, len + 1);
     return (int)len;

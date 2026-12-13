@@ -97,7 +97,7 @@ static void abi_exit(int status) {
     exit(status);
 }
 
-static const so_default_dynlib k_shadowgun_dynlib[] = {
+static const so_default_dynlib k_talos_dynlib[] = {
     /* Bionic internals & linker */
     {"__aeabi_atexit",                          (uintptr_t)abi___aeabi_atexit},
     {"__aeabi_idiv0",                           (uintptr_t)abi___aeabi_idiv0},
@@ -440,13 +440,13 @@ static void init_combined_dynlib(void) {
     const so_default_dynlib *egl_e = egl_m1_get_entries(&n_egl);
     const so_default_dynlib *ndk_e = ndk_m1_get_entries(&n_ndk);
 
-    append_entries(k_shadowgun_dynlib, sizeof(k_shadowgun_dynlib) / sizeof(k_shadowgun_dynlib[0]));
+    append_entries(k_talos_dynlib, sizeof(k_talos_dynlib) / sizeof(k_talos_dynlib[0]));
     append_entries(math_e, n_math);
     append_entries(egl_e, n_egl);
     append_entries(ndk_e, n_ndk);
 }
 
-int shadowgun_dynlib_register(const so_default_dynlib *entries, size_t count) {
+int talos_dynlib_register(const so_default_dynlib *entries, size_t count) {
     if (!entries && count > 0) return -1;
     pthread_once(&g_combined_once, init_combined_dynlib);
     pthread_mutex_lock(&g_dynlib_mtx);
@@ -475,7 +475,7 @@ int shadowgun_dynlib_register(const so_default_dynlib *entries, size_t count) {
     return 0;
 }
 
-const so_default_dynlib *shadowgun_get_dynlib(size_t *out_count) {
+const so_default_dynlib *talos_get_dynlib(size_t *out_count) {
     pthread_once(&g_combined_once, init_combined_dynlib);
     pthread_mutex_lock(&g_dynlib_mtx);
     if (out_count) {
@@ -485,7 +485,7 @@ const so_default_dynlib *shadowgun_get_dynlib(size_t *out_count) {
     return g_combined_dynlib;
 }
 
-uintptr_t shadowgun_lookup_dynlib(const char *name) {
+uintptr_t talos_lookup_dynlib(const char *name) {
     if (!name) return 0;
     pthread_once(&g_combined_once, init_combined_dynlib);
     pthread_mutex_lock(&g_dynlib_mtx);

@@ -270,7 +270,7 @@ def scan_arm_tls_and_strings(data: bytes, sections: list[dict[str, Any]]) -> dic
                 mrc_thumb_hits.append(vaddr + i)
 
     jni_re = re.compile(
-        rb"(?:com/(?:unity3d|madfingergames|android|google|sonyericsson|bda|immersion)/[A-Za-z0-9_/$]+|"
+        rb"(?:com/(?:unity3d|android|google|sonyericsson|bda|immersion)/[A-Za-z0-9_/$]+|"
         rb"org/fmod/[A-Za-z0-9_/$]+|"
         rb"android/(?:app|content|media|os|view|opengl|provider)/[A-Za-z0-9_/$]+|"
         rb"\([\[ZBCSIJFDLV;A-Za-z0-9_/$]*\)(?:V|Z|B|C|S|I|J|F|D|L[A-Za-z0-9_/$]+;|\[+[ZBCSIJFDL][A-Za-z0-9_/$;]*))"

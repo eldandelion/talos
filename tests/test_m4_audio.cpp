@@ -318,7 +318,7 @@ void test_opensl_abi_and_sdl2_streaming(void) {
 }
 
 void test_storage_redirection_and_shared_prefs_persistence(void) {
-    char root_tpl[] = "/tmp/sg_m4_store_XXXXXX";
+    char root_tpl[] = "/tmp/talos_m4_store_XXXXXX";
     char *mk = mkdtemp(root_tpl);
     TEST_CHECK(mk != nullptr);
     const std::string root(mk);
@@ -327,6 +327,7 @@ void test_storage_redirection_and_shared_prefs_persistence(void) {
 
     abi_ensure_dir_recursive(data_dir.c_str());
     abi_ensure_dir_recursive(obb_dir.c_str());
+    abi_set_package_name("com.example.testapp");
     abi_set_data_root(data_dir.c_str());
     abi_set_obb_root(obb_dir.c_str());
     abi_reset_storage_stats();
@@ -335,18 +336,18 @@ void test_storage_redirection_and_shared_prefs_persistence(void) {
     const std::string dummy_obb = obb_dir + "/main.test.obb";
     FILE *obbfp = std::fopen(dummy_obb.c_str(), "wb");
     TEST_CHECK(obbfp != nullptr);
-    const char *magic = "SHADOWGUN-OBB-TEST";
+    const char *magic = "TALOS-OBB-TEST";
     std::fwrite(magic, 1, std::strlen(magic), obbfp);
     std::fclose(obbfp);
 
-    int obbfd = abi_open("/sdcard/Android/obb/com.madfingergames.shadowgun/main.test.obb", O_RDONLY);
+    int obbfd = abi_open("/sdcard/Android/obb/com.example.testapp/main.test.obb", O_RDONLY);
     TEST_CHECK(obbfd >= 0);
     char rbuf[32]{};
     TEST_CHECK(read(obbfd, rbuf, std::strlen(magic)) == (ssize_t)std::strlen(magic));
     close(obbfd);
     TEST_CHECK(std::strcmp(rbuf, magic) == 0);
 
-    void *savefp = abi_fopen("/data/data/com.madfingergames.shadowgun/profile.dat", "wb");
+    void *savefp = abi_fopen("/data/data/com.example.testapp/profile.dat", "wb");
     TEST_CHECK(savefp != nullptr);
     const char *smsg = "player=john";
     TEST_CHECK(abi_fwrite(smsg, 1, std::strlen(smsg), savefp) == std::strlen(smsg));
@@ -363,6 +364,8 @@ void test_storage_redirection_and_shared_prefs_persistence(void) {
     /* SharedPreferences write -> commit -> shutdown -> re-init -> read back from disk */
     m2_config_t cfg{};
     cfg.data_dir = data_dir.c_str();
+    cfg.package_name = "com.example.testapp";
+    cfg.activity_class = "com/example/testapp/TestActivity";
     TEST_CHECK(jni_m2_init(&cfg) == 0);
 
     void *jenv_raw = jni_m2_get_jnienv_softfp();
@@ -396,7 +399,7 @@ void test_storage_redirection_and_shared_prefs_persistence(void) {
     TEST_CHECK(jenv->CallStaticIntMethod(cls_asys, m_sr) == 44100);
     TEST_CHECK(jenv->CallStaticIntMethod(cls_asys, m_fc) == 512);
 
-    jclass cls_act = jenv->FindClass("com/madfingergames/unityplayer/MFUnityPlayerActivity");
+    jclass cls_act = jenv->FindClass("com/example/testapp/TestActivity");
     jmethodID m_getpm = jenv->GetMethodID(cls_act, "getPackageManager", "()Landroid/content/pm/PackageManager;");
     jmethodID m_getprefs = jenv->GetMethodID(cls_act, "getSharedPreferences", "(Ljava/lang/String;I)Landroid/content/SharedPreferences;");
     TEST_CHECK(m_getpm && m_getprefs);
@@ -413,9 +416,15 @@ void test_storage_redirection_and_shared_prefs_persistence(void) {
     TEST_CHECK(jenv->CallBooleanMethod(pm_obj, m_hasfeat, jenv->NewStringUTF("android.hardware.audio.low_latency")) == JNI_TRUE);
     m4_audio_shutdown();
 
-    jstring pname = jenv->NewStringUTF("com.madfingergames.shadowgun");
+    jstring pname = jenv->NewStringUTF("com.example.testapp.v2.playerprefs");
     jobject prefs = jenv->CallObjectMethod(act_obj, m_getprefs, pname, 0);
     TEST_CHECK(prefs != nullptr);
+
+    jobject cust_prefs = jenv->CallObjectMethod(act_obj, m_getprefs, jenv->NewStringUTF("custom_prefs"), 0);
+    TEST_CHECK(cust_prefs != nullptr);
+    jobject cust_ed = jenv->CallObjectMethod(cust_prefs, m_edit);
+    jenv->CallObjectMethod(cust_ed, m_puti, jenv->NewStringUTF("slot"), (jint)7);
+    TEST_CHECK(jenv->CallBooleanMethod(cust_ed, m_commit) == JNI_TRUE);
 
     jobject ed = jenv->CallObjectMethod(prefs, m_edit);
     jstring k_bool = jenv->NewStringUTF("m4_invert_y");
@@ -436,7 +445,7 @@ void test_storage_redirection_and_shared_prefs_persistence(void) {
     TEST_CHECK(jni_m2_init(&cfg) == 0);
 
     jenv = (JNIEnv *)jni_m2_get_jnienv_softfp();
-    cls_act = jenv->FindClass("com/madfingergames/unityplayer/MFUnityPlayerActivity");
+    cls_act = jenv->FindClass("com/example/testapp/TestActivity");
     m_getprefs = jenv->GetMethodID(cls_act, "getSharedPreferences", "(Ljava/lang/String;I)Landroid/content/SharedPreferences;");
     cls_prefs = jenv->FindClass("android/content/SharedPreferences");
     cls_ed = jenv->FindClass("android/content/SharedPreferences$Editor");
@@ -449,15 +458,20 @@ void test_storage_redirection_and_shared_prefs_persistence(void) {
     m_gets = jenv->GetMethodID(cls_prefs, "getString", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
 
     act_obj = (jobject)m2_get_activity_obj().get();
-    prefs = jenv->CallObjectMethod(act_obj, m_getprefs, jenv->NewStringUTF("com.madfingergames.shadowgun"), 0);
+    prefs = jenv->CallObjectMethod(act_obj, m_getprefs, jenv->NewStringUTF("com.example.testapp.v2.playerprefs"), 0);
     TEST_CHECK(jenv->CallBooleanMethod(prefs, m_getb, jenv->NewStringUTF("m4_invert_y"), JNI_FALSE) == JNI_TRUE);
     TEST_CHECK(jenv->CallIntMethod(prefs, m_geti, jenv->NewStringUTF("m4_quality"), -1) == 42);
     TEST_CHECK(jenv->CallIntMethod(prefs, m_geti, jenv->NewStringUTF("m4_ephemeral"), -1) == -1);
+    TEST_CHECK(jenv->CallIntMethod(prefs, m_geti, jenv->NewStringUTF("slot"), -1) == -1);
     TEST_CHECK(std::fabs(jenv->CallFloatMethod(prefs, m_getf, jenv->NewStringUTF("m4_sens"), 0.0f) - 0.75f) < 1e-4f);
     auto rstr = (jstring)jenv->CallObjectMethod(prefs, m_gets, jenv->NewStringUTF("m4_profile"), jenv->NewStringUTF(""));
     const char *utf = rstr ? jenv->GetStringUTFChars(rstr, nullptr) : nullptr;
     TEST_CHECK(utf != nullptr && std::strcmp(utf, "line1\nline2\t\\ok") == 0);
     if (utf) jenv->ReleaseStringUTFChars(rstr, utf);
+
+    cust_prefs = jenv->CallObjectMethod(act_obj, m_getprefs, jenv->NewStringUTF("custom_prefs"), 0);
+    TEST_CHECK(jenv->CallIntMethod(cust_prefs, m_geti, jenv->NewStringUTF("slot"), -1) == 7);
+    TEST_CHECK(jenv->CallIntMethod(cust_prefs, m_geti, jenv->NewStringUTF("m4_quality"), -1) == -1);
 
     /* Verify clear() + apply() removes persisted values across restart */
     ed = jenv->CallObjectMethod(prefs, m_edit);
@@ -466,11 +480,11 @@ void test_storage_redirection_and_shared_prefs_persistence(void) {
     jni_m2_shutdown();
     TEST_CHECK(jni_m2_init(&cfg) == 0);
     jenv = (JNIEnv *)jni_m2_get_jnienv_softfp();
-    cls_act = jenv->FindClass("com/madfingergames/unityplayer/MFUnityPlayerActivity");
+    cls_act = jenv->FindClass("com/example/testapp/TestActivity");
     m_getprefs = jenv->GetMethodID(cls_act, "getSharedPreferences", "(Ljava/lang/String;I)Landroid/content/SharedPreferences;");
     cls_prefs = jenv->FindClass("android/content/SharedPreferences");
     m_geti = jenv->GetMethodID(cls_prefs, "getInt", "(Ljava/lang/String;I)I");
-    prefs = jenv->CallObjectMethod((jobject)m2_get_activity_obj().get(), m_getprefs, jenv->NewStringUTF("com.madfingergames.shadowgun"), 0);
+    prefs = jenv->CallObjectMethod((jobject)m2_get_activity_obj().get(), m_getprefs, jenv->NewStringUTF("com.example.testapp.v2.playerprefs"), 0);
     TEST_CHECK(jenv->CallIntMethod(prefs, m_geti, jenv->NewStringUTF("m4_quality"), -1) == -1);
 
     jni_m2_shutdown();
@@ -478,113 +492,11 @@ void test_storage_redirection_and_shared_prefs_persistence(void) {
     std::printf("[PASS] test_storage_redirection_and_shared_prefs_persistence\n");
 }
 
-void test_m4_full_shadowgun_opensl_obb_and_rss(void) {
-    const char *lib_dir = "./inspection_output/extracted/lib/armeabi-v7a";
-    if (access("./inspection_output/extracted/lib/armeabi-v7a/libunity.so", R_OK) != 0) {
-        std::printf("[SKIP] test_m4_full_shadowgun_opensl_obb_and_rss (libs absent)\n");
-        return;
-    }
-    char data_tpl[] = "/tmp/sg_m4_live_XXXXXX";
-    char *mk = mkdtemp(data_tpl);
-    TEST_CHECK(mk != nullptr);
-    const std::string tmp_data(mk);
-
-    m3_graphics_config_t m3{};
-    m3.width = 480;
-    m3.height = 320;
-    m3.gles_major = 2;
-    m3.vsync = 0;
-    m3.backend = M3_BACKEND_MESA_SURFACELESS;
-    TEST_CHECK(m3_graphics_init(&m3) == 0);
-
-    size_t n_egl = 0;
-    const so_default_dynlib *m3_egl = m3_graphics_get_dynlib_entries(&n_egl);
-    TEST_CHECK(shadowgun_dynlib_register(m3_egl, n_egl) == 0);
-
-    m4_audio_config_t acfg{};
-    acfg.backend = M4_AUDIO_SDL2_DUMMY;
-    acfg.sample_rate_hz = 44100;
-    acfg.channels = 2;
-    acfg.buffer_frames = 512;
-    TEST_CHECK(m4_audio_init(&acfg) == 0);
-
-    m2_config_t cfg{};
-    cfg.lib_dir = lib_dir;
-    cfg.apk_path = "./SHADOWGUN-v1+7+0+Mali.apk";
-    cfg.obb_path = "./runtime/obb/main.170000014.com.madfingergames.shadowgun.obb";
-    cfg.data_dir = tmp_data.c_str();
-    cfg.frames = 12;
-    cfg.use_external_egl = 1;
-    cfg.on_frame_poll = m3_graphics_poll_events;
-    cfg.get_swap_count = m3_graphics_get_swap_count;
-    cfg.get_draw_count = m3_graphics_get_draw_count;
-
-    abi_reset_storage_stats();
-    TEST_CHECK(jni_m2_init(&cfg) == 0);
-
-    size_t total_n = 0;
-    const so_default_dynlib *table = shadowgun_get_dynlib(&total_n);
-    so_module mods[3]{};
-    const char *names[3] = {"libmain.so", "libunity.so", "libil2cpp.so"};
-    for (int i = 0; i < 3; i++) {
-        char p[512];
-        std::snprintf(p, sizeof(p), "%s/%s", lib_dir, names[i]);
-        TEST_CHECK(so_load(&mods[i], p, 0) == 0);
-        TEST_CHECK(so_relocate(&mods[i]) == 0);
-        TEST_CHECK(so_resolve(&mods[i], table, total_n, 1) == 0);
-        TEST_CHECK(so_finalize_protections(&mods[i]) == 0);
-    }
-    for (int i = 0; i < 3; i++) {
-        so_initialize(&mods[i]);
-    }
-
-    TEST_CHECK(jni_m2_boot_and_run(mods, &cfg) == 0);
-    TEST_CHECK(m3_graphics_get_swap_count() >= 12);
-    TEST_CHECK(m3_graphics_get_draw_count() >= 40);
-
-    m4_audio_stats_t ast{};
-    m4_audio_get_stats(&ast);
-    TEST_CHECK(ast.enqueue_count > 0);
-    TEST_CHECK(ast.callback_count > 0);
-    TEST_CHECK(ast.bytes_played > 0);
-    TEST_CHECK(ast.peak_abs_sample > 0);
-    TEST_CHECK(ast.underrun_count == 0);
-
-    uint64_t obb_ops = 0, data_ops = 0, xlat = 0;
-    abi_get_storage_stats(&obb_ops, &data_ops, &xlat);
-    TEST_CHECK(obb_ops > 0);
-    TEST_CHECK(data_ops > 0);
-    TEST_CHECK(xlat > 0);
-
-    struct stat st{};
-    std::string prefs_file = tmp_data + "/shared_prefs/playerprefs.tsv";
-    TEST_CHECK(stat(prefs_file.c_str(), &st) == 0 && st.st_size > 0);
-
-    uint64_t vm_rss_kb = 0, vm_hwm_kb = 0;
-    m4_read_process_memory_kb(&vm_rss_kb, &vm_hwm_kb);
-    /* ArkOS on RG351P has ~800 MB RAM budget */
-    TEST_CHECK(vm_hwm_kb > 0 && vm_hwm_kb < 800u * 1024u);
-
-    jni_m2_shutdown();
-    m4_audio_shutdown();
-    m3_graphics_shutdown();
-    for (int i = 2; i >= 0; i--) {
-        so_unload(&mods[i]);
-    }
-    rm_rf_dir(tmp_data.c_str());
-
-    std::printf("[PASS] test_m4_full_shadowgun_opensl_obb_and_rss "
-                "(enq=%u cbs=%u played=%lluB peak=%d obb_ops=%llu hwm=%.1fMB)\n",
-                ast.enqueue_count, ast.callback_count, (unsigned long long)ast.bytes_played,
-                ast.peak_abs_sample, (unsigned long long)obb_ops, (double)vm_hwm_kb / 1024.0);
-}
-
 } /* namespace */
 
 int main(void) {
     test_opensl_abi_and_sdl2_streaming();
     test_storage_redirection_and_shared_prefs_persistence();
-    test_m4_full_shadowgun_opensl_obb_and_rss();
-    std::printf("ALL M4 AUDIO & STREAMING TESTS PASSED\n");
+    std::printf("ALL TALOS AUDIO & STREAMING TESTS PASSED\n");
     return 0;
 }

@@ -19,7 +19,6 @@ int jni_bridge_init(void) {
     env->GetClass("com/unity3d/player/NativeLoader");
     env->GetClass("com/unity3d/player/UnityPlayer");
     env->GetClass("com/unity3d/player/ReflectionHelper");
-    env->GetClass("com/madfingergames/unityplayer/MFUnityPlayerActivity");
     env->GetClass("bitter/jnibridge/JNIBridge");
     env->GetClass("org/fmod/FMODAudioDevice");
     return 0;

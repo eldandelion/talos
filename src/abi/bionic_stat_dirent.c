@@ -14,6 +14,7 @@
 
 static char g_data_root[512] = "./savedata";
 static char g_obb_root[512]  = "./runtime/obb";
+static char g_package_name[256] = "com.example.app";
 static uint64_t g_obb_ops = 0;
 static uint64_t g_savedata_ops = 0;
 static uint64_t g_translated_hits = 0;
@@ -80,12 +81,27 @@ ABI_HIDDEN const char *abi_get_obb_root(void) {
     return g_obb_root;
 }
 
-static const char *match_prefix_table(const char *path, const char *const *prefixes, size_t count,
-                                      const char *target_root, char *buf, size_t buf_sz) {
+ABI_HIDDEN void abi_set_package_name(const char *pkg) {
+    if (pkg && *pkg) {
+        snprintf(g_package_name, sizeof(g_package_name), "%s", pkg);
+    }
+}
+
+ABI_HIDDEN const char *abi_get_package_name(void) {
+    return g_package_name;
+}
+
+static const char *match_pkg_prefix_table(const char *path, const char *const *bases, size_t count,
+                                          const char *pkg, const char *target_root,
+                                          char *buf, size_t buf_sz) {
+    size_t pkg_len = strlen(pkg);
+    if (pkg_len == 0) return NULL;
     for (size_t i = 0; i < count; i++) {
-        size_t len = strlen(prefixes[i]);
-        if (strncmp(path, prefixes[i], len) == 0 && (path[len] == '\0' || path[len] == '/')) {
-            const char *rest = path + len;
+        size_t blen = strlen(bases[i]);
+        if (strncmp(path, bases[i], blen) == 0 &&
+            strncmp(path + blen, pkg, pkg_len) == 0 &&
+            (path[blen + pkg_len] == '\0' || path[blen + pkg_len] == '/')) {
+            const char *rest = path + blen + pkg_len;
             while (*rest == '/') rest++;
             int n = *rest
                         ? snprintf(buf, buf_sz, "%s/%s", target_root, rest)
@@ -103,28 +119,28 @@ ABI_HIDDEN const char *abi_translate_path(const char *path, char *buf, size_t bu
     if (!path || !buf || buf_sz == 0) {
         return path;
     }
-    static const char *const k_data_prefixes[] = {
-        "/data/data/com.madfingergames.shadowgun",
-        "/data/user/0/com.madfingergames.shadowgun",
-        "/sdcard/Android/data/com.madfingergames.shadowgun",
-        "/storage/emulated/0/Android/data/com.madfingergames.shadowgun",
-        "/mnt/sdcard/Android/data/com.madfingergames.shadowgun",
+    static const char *const k_data_bases[] = {
+        "/data/data/",
+        "/data/user/0/",
+        "/sdcard/Android/data/",
+        "/storage/emulated/0/Android/data/",
+        "/mnt/sdcard/Android/data/",
     };
-    static const char *const k_obb_prefixes[] = {
-        "/sdcard/Android/obb/com.madfingergames.shadowgun",
-        "/storage/emulated/0/Android/obb/com.madfingergames.shadowgun",
-        "/mnt/sdcard/Android/obb/com.madfingergames.shadowgun",
+    static const char *const k_obb_bases[] = {
+        "/sdcard/Android/obb/",
+        "/storage/emulated/0/Android/obb/",
+        "/mnt/sdcard/Android/obb/",
     };
-    const char *hit = match_prefix_table(path, k_obb_prefixes,
-                                         sizeof(k_obb_prefixes) / sizeof(k_obb_prefixes[0]),
-                                         g_obb_root, buf, buf_sz);
+    const char *hit = match_pkg_prefix_table(path, k_obb_bases,
+                                             sizeof(k_obb_bases) / sizeof(k_obb_bases[0]),
+                                             g_package_name, g_obb_root, buf, buf_sz);
     if (hit) {
         __atomic_add_fetch(&g_translated_hits, 1u, __ATOMIC_RELAXED);
         return hit;
     }
-    hit = match_prefix_table(path, k_data_prefixes,
-                             sizeof(k_data_prefixes) / sizeof(k_data_prefixes[0]),
-                             g_data_root, buf, buf_sz);
+    hit = match_pkg_prefix_table(path, k_data_bases,
+                                 sizeof(k_data_bases) / sizeof(k_data_bases[0]),
+                                 g_package_name, g_data_root, buf, buf_sz);
     if (hit) {
         __atomic_add_fetch(&g_translated_hits, 1u, __ATOMIC_RELAXED);
         return hit;

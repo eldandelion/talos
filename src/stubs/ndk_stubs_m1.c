@@ -97,7 +97,7 @@ static int stub_ASensorEventQueue_setEventRate(void *q, const void *s, int32_t u
 static int stub_ASensorEventQueue_hasEvents(void *q) { (void)q; return 0; }
 static ssize_t stub_ASensorEventQueue_getEvents(void *q, void *events, size_t count) { (void)q; (void)events; (void)count; return 0; }
 static const char *stub_ASensor_getName(const void *s) { (void)s; return "StubSensor"; }
-static const char *stub_ASensor_getVendor(const void *s) { (void)s; return "ArkOS"; }
+static const char *stub_ASensor_getVendor(const void *s) { (void)s; return "Talos"; }
 static int stub_ASensor_getType(const void *s) { (void)s; return 0; }
 static ABI_SOFTFP float stub_ASensor_getResolution(const void *s) { (void)s; return 0.01f; }
 static int stub_ASensor_getMinDelay(const void *s) { (void)s; return 10000; }

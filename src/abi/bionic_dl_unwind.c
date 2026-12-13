@@ -150,7 +150,7 @@ ABI_HIDDEN void *abi_dlsym(void *handle, const char *symbol) {
                 if (fn) return (void *)apply_interposer(symbol, fn);
             }
         }
-        uintptr_t fn = shadowgun_lookup_dynlib(symbol);
+        uintptr_t fn = talos_lookup_dynlib(symbol);
         if (fn) return (void *)apply_interposer(symbol, fn);
         fn = so_symbol_global(symbol);
         if (fn) return (void *)apply_interposer(symbol, fn);
@@ -161,7 +161,7 @@ ABI_HIDDEN void *abi_dlsym(void *handle, const char *symbol) {
     if (handle == BIONIC_RTLD_NEXT) {
         uintptr_t fn = so_symbol_global(symbol);
         if (fn) return (void *)apply_interposer(symbol, fn);
-        fn = shadowgun_lookup_dynlib(symbol);
+        fn = talos_lookup_dynlib(symbol);
         if (fn) return (void *)apply_interposer(symbol, fn);
         set_dlerror("symbol not found in RTLD_NEXT");
         return NULL;
@@ -169,7 +169,7 @@ ABI_HIDDEN void *abi_dlsym(void *handle, const char *symbol) {
 
     if (handle == HANDLE_LIBEGL) {
         if (strncmp(symbol, "egl", 3) == 0) {
-            uintptr_t fn = shadowgun_lookup_dynlib(symbol);
+            uintptr_t fn = talos_lookup_dynlib(symbol);
             if (fn) return (void *)fn;
         }
         set_dlerror("symbol not found in virtualized libEGL");
@@ -181,7 +181,7 @@ ABI_HIDDEN void *abi_dlsym(void *handle, const char *symbol) {
             pthread_mutex_lock(&g_interposer_mtx);
             so_gles_resolver_fn gles_fn = g_gles_resolver;
             pthread_mutex_unlock(&g_interposer_mtx);
-            uintptr_t fn = gles_fn ? gles_fn(symbol) : shadowgun_lookup_dynlib(symbol);
+            uintptr_t fn = gles_fn ? gles_fn(symbol) : talos_lookup_dynlib(symbol);
             if (fn) return (void *)fn;
         }
         set_dlerror("symbol not found in virtualized libGLESv2");
@@ -199,7 +199,7 @@ ABI_HIDDEN void *abi_dlsym(void *handle, const char *symbol) {
     }
 
     if (handle == HANDLE_LIBSYSTEM) {
-        uintptr_t fn = shadowgun_lookup_dynlib(symbol);
+        uintptr_t fn = talos_lookup_dynlib(symbol);
         if (fn) return (void *)fn;
         set_dlerror("symbol not found in virtualized system handle");
         return NULL;

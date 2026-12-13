@@ -108,6 +108,7 @@ static void *worker_render_thread(void *arg) {
     EGLDisplay dpy = fn_getDisp(nullptr);
     EGLint maj = 0, min = 0;
     TEST_CHECK(fn_init(dpy, &maj, &min) == 1 && maj == 1 && min == 4);
+    TEST_CHECK(fn_qstr(dpy, 0x3054) != nullptr && std::strcmp(fn_qstr(dpy, 0x3054), "1.4 Talos") == 0);
     TEST_CHECK(fn_qstr(dpy, 0x3055) != nullptr && std::strstr(fn_qstr(dpy, 0x3055), "EGL_KHR_image_base") == nullptr);
 
     /* ES3-only probe should return 0 configs in ES2 mode */
@@ -320,12 +321,14 @@ static void test_m3_egl_and_softfp_shader_render(void) {
     gfx.vsync = 0;
     gfx.backend = M3_BACKEND_MESA_SURFACELESS;
     gfx.capture_last_rgba = 1;
+    gfx.window_title = "Talos Test";
 
     TEST_CHECK(m3_graphics_init(&gfx) == 0);
     TEST_CHECK(m3_graphics_get_active_backend() == M3_BACKEND_MESA_SURFACELESS);
+    TEST_CHECK(m3_graphics_get_version_string() != nullptr && m3_graphics_get_version_string()[0] != '\0');
 
     size_t n_egl = 0;
-    TEST_CHECK(shadowgun_dynlib_register(m3_graphics_get_dynlib_entries(&n_egl), n_egl) == 0);
+    TEST_CHECK(talos_dynlib_register(m3_graphics_get_dynlib_entries(&n_egl), n_egl) == 0);
     TEST_CHECK(n_egl == 19);
 
     worker_thread_args args{};
@@ -361,103 +364,8 @@ static void test_m3_egl_and_softfp_shader_render(void) {
                 m3_graphics_get_renderer_string());
 }
 
-static void test_m3_full_shadowgun_real_gles_render(void) {
-    const char *lib_dir = "./inspection_output/extracted/lib/armeabi-v7a";
-    const char *apk = "./SHADOWGUN-v1+7+0+Mali.apk";
-    const char *obb = "./runtime/obb/main.170000014.com.madfingergames.shadowgun.obb";
-    if (access("./inspection_output/extracted/lib/armeabi-v7a/libunity.so", R_OK) != 0 ||
-        access(apk, R_OK) != 0 ||
-        access(obb, R_OK) != 0) {
-        std::printf("[SKIP] test_m3_full_shadowgun_real_gles_render (runtime assets not prepared)\n");
-        return;
-    }
-
-    std::string tmp_root = make_temp_dir("sg_m3_int");
-    std::string data_dir = tmp_root + "/data";
-    std::string dump_dir = tmp_root + "/frames";
-
-    m3_graphics_config_t gfx{};
-    gfx.width = 480;
-    gfx.height = 320;
-    gfx.gles_major = 2;
-    gfx.vsync = 0;
-    gfx.backend = M3_BACKEND_MESA_SURFACELESS;
-    gfx.dump_frames_dir = dump_dir.c_str();
-    gfx.max_dump_frames = 2;
-    gfx.capture_last_rgba = 1;
-
-    TEST_CHECK(m3_graphics_init(&gfx) == 0);
-    size_t n_egl = 0;
-    TEST_CHECK(shadowgun_dynlib_register(m3_graphics_get_dynlib_entries(&n_egl), n_egl) == 0);
-
-    m2_config_t cfg{};
-    cfg.lib_dir = lib_dir;
-    cfg.apk_path = apk;
-    cfg.obb_path = obb;
-    cfg.data_dir = data_dir.c_str();
-    cfg.frames = 10;
-    cfg.use_external_egl = 1;
-    cfg.on_frame_poll = m3_graphics_poll_events;
-    cfg.get_swap_count = m3_graphics_get_swap_count;
-    cfg.get_draw_count = m3_graphics_get_draw_count;
-
-    TEST_CHECK(jni_m2_init(&cfg) == 0);
-
-    size_t total_n = 0;
-    const so_default_dynlib *table = shadowgun_get_dynlib(&total_n);
-    so_module mods[3]{};
-    const char *names[3] = {"libmain.so", "libunity.so", "libil2cpp.so"};
-    for (int i = 0; i < 3; i++) {
-        char p[512];
-        std::snprintf(p, sizeof(p), "%s/%s", lib_dir, names[i]);
-        TEST_CHECK(so_load(&mods[i], p, 0) == 0);
-        TEST_CHECK(so_relocate(&mods[i]) == 0);
-        TEST_CHECK(so_resolve(&mods[i], table, total_n, 1) == 0);
-        TEST_CHECK(so_finalize_protections(&mods[i]) == 0);
-    }
-    for (int i = 0; i < 3; i++) {
-        so_initialize(&mods[i]);
-    }
-
-    TEST_CHECK(jni_m2_boot_and_run(mods, &cfg) == 0);
-    TEST_CHECK(gc_bridge_is_initialized() == 1);
-    TEST_CHECK(m3_graphics_get_swap_count() == 10);
-    TEST_CHECK(m3_graphics_get_draw_count() >= 25);
-
-    /* Inspect dumped frame_00001.ppm (first Shadowgun rendered frame) for non-trivial content */
-    std::string ppm1 = dump_dir + "/frame_00001.ppm";
-    FILE *fp = std::fopen(ppm1.c_str(), "rb");
-    TEST_CHECK(fp != nullptr);
-    char hdr[64]{};
-    size_t hn = std::fread(hdr, 1, 15, fp);
-    TEST_CHECK(hn == 15 && std::memcmp(hdr, "P6\n480 320\n255\n", 15) == 0);
-    std::vector<uint8_t> rgb(480u * 320u * 3u);
-    TEST_CHECK(std::fread(rgb.data(), 1, rgb.size(), fp) == rgb.size());
-    std::fclose(fp);
-
-    int nonblack = 0;
-    for (size_t i = 0; i < rgb.size(); i += 3u) {
-        if (rgb[i] || rgb[i + 1] || rgb[i + 2]) nonblack++;
-    }
-    TEST_CHECK(nonblack > 20000);
-
-    std::vector<uint8_t> rgba(480u * 320u * 4u);
-    int rw = 0, rh = 0;
-    TEST_CHECK(m3_graphics_read_last_frame_rgba(rgba.data(), rgba.size(), &rw, &rh) == 0);
-    TEST_CHECK(rw == 480 && rh == 320);
-
-    for (int i = 2; i >= 0; i--) {
-        so_unload(&mods[i]);
-    }
-    jni_m2_shutdown();
-    m3_graphics_shutdown();
-    rm_rf_dir(tmp_root.c_str());
-    std::printf("[PASS] test_m3_full_shadowgun_real_gles_render (frame1_nonblack=%d)\n", nonblack);
-}
-
 int main(void) {
     test_m3_egl_and_softfp_shader_render();
-    test_m3_full_shadowgun_real_gles_render();
-    std::printf("ALL M3 GRAPHICS TESTS PASSED\n");
+    std::printf("ALL TALOS GRAPHICS TESTS PASSED\n");
     return 0;
 }

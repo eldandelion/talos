@@ -496,7 +496,7 @@ static int probe_open_audio_driver(const char *driver, int sample_rate, int chan
 
 static int init_sdl_audio_subsystem(void) {
     const char *env_drv = getenv("SDL_AUDIODRIVER");
-    const char *env_dummy = getenv("SHADOWGUN_AUDIO_DUMMY");
+    const char *env_dummy = getenv("TALOS_AUDIO_DUMMY");
     char saved_env[64] = "";
     int had_env = (env_drv && *env_drv);
     if (had_env) {

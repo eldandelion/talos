@@ -1,7 +1,9 @@
 #include "jni/android_classes_m2.hpp"
 #include "loader/abi_bionic.h"
 #include "loader/abi_functions.h"
+#include "loader/talos_jni_ext.hpp"
 
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -15,9 +17,32 @@
 namespace {
 void reset_m2_class_globals(void);
 
-std::string prefs_file_path(const M2RuntimeState &s) {
+std::string normalize_prefs_key(const std::string &name) {
+    if (name.empty()) return "playerprefs";
+    std::string lower;
+    lower.reserve(name.size());
+    for (unsigned char c : name) {
+        lower.push_back((char)std::tolower(c));
+    }
+    if (lower.find("playerprefs") != std::string::npos) {
+        return "playerprefs";
+    }
+    std::string out;
+    out.reserve(name.size());
+    for (unsigned char c : name) {
+        if (std::isalnum(c) || c == '.' || c == '_' || c == '-') {
+            out.push_back((char)c);
+        } else {
+            out.push_back('_');
+        }
+    }
+    return out.empty() ? "playerprefs" : out;
+}
+
+std::string prefs_file_path(const M2RuntimeState &s, const std::string &prefs_key) {
     if (s.data_dir.empty()) return "";
-    return s.data_dir + "/shared_prefs/playerprefs.tsv";
+    std::string key = prefs_key.empty() ? "playerprefs" : prefs_key;
+    return s.data_dir + "/shared_prefs/" + key + ".tsv";
 }
 
 std::string escape_pref_field(const std::string &in) {
@@ -51,9 +76,10 @@ std::string unescape_pref_field(const std::string &in) {
     return out;
 }
 
-bool save_shared_prefs_to_disk(M2RuntimeState &s) {
+bool save_shared_prefs_to_disk(M2RuntimeState &s, const std::string &prefs_key) {
+    std::string key = prefs_key.empty() ? "playerprefs" : prefs_key;
     std::lock_guard<std::mutex> io_lock(s.prefs_io_mtx);
-    std::string dst = prefs_file_path(s);
+    std::string dst = prefs_file_path(s, key);
     if (dst.empty()) return false;
     std::string dir = s.data_dir + "/shared_prefs";
     if (abi_ensure_dir_recursive(dir.c_str()) != 0) return false;
@@ -72,10 +98,11 @@ bool save_shared_prefs_to_disk(M2RuntimeState &s) {
     std::unordered_map<std::string, std::string> strings_snap;
     {
         std::lock_guard<std::mutex> lock(s.prefs_mtx);
-        bools_snap = s.pref_bools;
-        ints_snap = s.pref_ints;
-        floats_snap = s.pref_floats;
-        strings_snap = s.pref_strings;
+        const auto &b = s.prefs_buckets[key];
+        bools_snap = b.bools;
+        ints_snap = b.ints;
+        floats_snap = b.floats;
+        strings_snap = b.strings;
     }
 
     bool ok = true;
@@ -124,14 +151,25 @@ bool save_shared_prefs_to_disk(M2RuntimeState &s) {
     return true;
 }
 
-void load_shared_prefs_from_disk(M2RuntimeState &s) {
+void ensure_shared_prefs_loaded(M2RuntimeState &s, const std::string &prefs_key) {
+    std::string key = prefs_key.empty() ? "playerprefs" : prefs_key;
     std::lock_guard<std::mutex> io_lock(s.prefs_io_mtx);
-    std::string src = prefs_file_path(s);
-    if (src.empty()) return;
+    {
+        std::lock_guard<std::mutex> lock(s.prefs_mtx);
+        if (s.prefs_buckets[key].loaded_from_disk) return;
+    }
+    std::string src = prefs_file_path(s, key);
+    if (src.empty()) {
+        std::lock_guard<std::mutex> lock(s.prefs_mtx);
+        s.prefs_buckets[key].loaded_from_disk = true;
+        return;
+    }
     std::ifstream ifs(src, std::ios::binary);
+    std::lock_guard<std::mutex> lock(s.prefs_mtx);
+    M2SharedPrefsBucket &bucket = s.prefs_buckets[key];
+    bucket.loaded_from_disk = true;
     if (!ifs.is_open()) return;
     std::string rec;
-    std::lock_guard<std::mutex> lock(s.prefs_mtx);
     while (std::getline(ifs, rec)) {
         if (!rec.empty() && rec.back() == '\r') rec.pop_back();
         size_t t1 = rec.find('\t');
@@ -139,16 +177,16 @@ void load_shared_prefs_from_disk(M2RuntimeState &s) {
         size_t t2 = rec.find('\t', t1 + 1);
         if (t2 == std::string::npos) continue;
         char kind = rec[0];
-        std::string key = unescape_pref_field(rec.substr(t1 + 1, t2 - (t1 + 1)));
+        std::string k = unescape_pref_field(rec.substr(t1 + 1, t2 - (t1 + 1)));
         std::string val = unescape_pref_field(rec.substr(t2 + 1));
         if (kind == 'B') {
-            s.pref_bools[key] = (std::atoi(val.c_str()) != 0);
+            bucket.bools[k] = (std::atoi(val.c_str()) != 0);
         } else if (kind == 'I') {
-            s.pref_ints[key] = (int32_t)std::strtol(val.c_str(), nullptr, 10);
+            bucket.ints[k] = (int32_t)std::strtol(val.c_str(), nullptr, 10);
         } else if (kind == 'F') {
-            s.pref_floats[key] = std::strtof(val.c_str(), nullptr);
+            bucket.floats[k] = std::strtof(val.c_str(), nullptr);
         } else if (kind == 'S') {
-            s.pref_strings[key] = val;
+            bucket.strings[k] = val;
         }
     }
 }
@@ -161,6 +199,26 @@ M2RuntimeState &m2_runtime_state(void) {
 
 void m2_runtime_reset_state(void) {
     M2RuntimeState &s = m2_runtime_state();
+    s.package_name = "com.example.app";
+    s.activity_class = "com/unity3d/player/UnityPlayerActivity";
+    s.version_code = 1;
+    s.version_name = "1.0";
+    s.display_width = 480;
+    s.display_height = 320;
+    s.display_dpi = 160;
+    s.default_gamepad_name = "Generic Gamepad";
+    s.device_model = "ARM Linux";
+    s.device_mfr = "Talos";
+    s.device_name = "armhf";
+    s.device_hw = "armhf";
+    s.device_abi = "armeabi-v7a";
+    s.build_id = "MRA58K";
+    s.build_release = "6.0";
+    s.build_incremental = "1.0";
+    s.build_sdk_int = 23;
+    s.extra_settings.clear();
+    s.extra_denied_prefixes.clear();
+
     s.quit_requested.store(false);
     s.finishing.store(false);
     s.denied_probe_count.store(0);
@@ -174,10 +232,7 @@ void m2_runtime_reset_state(void) {
     s.on_input_injected = nullptr;
     reset_m2_class_globals();
     std::lock_guard<std::mutex> lock(s.prefs_mtx);
-    s.pref_bools.clear();
-    s.pref_ints.clear();
-    s.pref_floats.clear();
-    s.pref_strings.clear();
+    s.prefs_buckets.clear();
 }
 
 bool m2_is_denied_class_probe(const char *name) {
@@ -197,6 +252,12 @@ bool m2_is_denied_class_probe(const char *name) {
     for (size_t i = 0; i < sizeof(k_denied_prefixes) / sizeof(k_denied_prefixes[0]); i++) {
         size_t plen = std::strlen(k_denied_prefixes[i]);
         if (std::strncmp(name, k_denied_prefixes[i], plen) == 0) {
+            return true;
+        }
+    }
+    const M2RuntimeState &s = m2_runtime_state();
+    for (const std::string &pref : s.extra_denied_prefixes) {
+        if (!pref.empty() && std::strncmp(name, pref.c_str(), pref.size()) == 0) {
             return true;
         }
     }
@@ -543,10 +604,16 @@ struct JavaBundle : jnivm::Extends<jnivm::Object> {
 };
 
 struct JavaComponentName : jnivm::Extends<jnivm::Object> {
-    std::string pkg = "com.madfingergames.shadowgun";
-    std::string cls = "com.madfingergames.unityplayer.MFUnityPlayerActivity";
-    std::shared_ptr<jnivm::String> getPackageName(jnivm::ENV *env) { return make_jstr(env, pkg); }
-    std::shared_ptr<jnivm::String> getClassName(jnivm::ENV *env) { return make_jstr(env, cls); }
+    std::shared_ptr<jnivm::String> getPackageName(jnivm::ENV *env) {
+        return make_jstr(env, m2_runtime_state().package_name);
+    }
+    std::shared_ptr<jnivm::String> getClassName(jnivm::ENV *env) {
+        std::string cls = m2_runtime_state().activity_class;
+        for (char &ch : cls) {
+            if (ch == '/') ch = '.';
+        }
+        return make_jstr(env, cls);
+    }
 };
 
 struct JavaUri : jnivm::Extends<jnivm::Object> {
@@ -577,117 +644,144 @@ struct JavaIntent : jnivm::Extends<jnivm::Object> {
 struct JavaContentResolver : jnivm::Extends<jnivm::Object> {};
 
 struct JavaSharedPreferencesEditor : jnivm::Extends<jnivm::Object> {
+    std::string prefs_key = "playerprefs";
+
+    std::shared_ptr<JavaSharedPreferencesEditor> make_next(jnivm::ENV *env) const {
+        auto ed = make_jobj<JavaSharedPreferencesEditor>(env, "android/content/SharedPreferences$Editor");
+        ed->prefs_key = prefs_key;
+        return ed;
+    }
     std::shared_ptr<JavaSharedPreferencesEditor> remove(jnivm::ENV *env, std::shared_ptr<jnivm::String> k) {
         if (k) {
             M2RuntimeState &s = m2_runtime_state();
             std::lock_guard<std::mutex> lock(s.prefs_mtx);
-            s.pref_bools.erase(*k);
-            s.pref_ints.erase(*k);
-            s.pref_floats.erase(*k);
-            s.pref_strings.erase(*k);
+            auto &b = s.prefs_buckets[prefs_key];
+            b.bools.erase(*k);
+            b.ints.erase(*k);
+            b.floats.erase(*k);
+            b.strings.erase(*k);
         }
-        return make_jobj<JavaSharedPreferencesEditor>(env, "android/content/SharedPreferences$Editor");
+        return make_next(env);
     }
     std::shared_ptr<JavaSharedPreferencesEditor> putBoolean(jnivm::ENV *env, std::shared_ptr<jnivm::String> k, jboolean v) {
         if (k) {
             M2RuntimeState &s = m2_runtime_state();
             std::lock_guard<std::mutex> lock(s.prefs_mtx);
-            s.pref_bools[*k] = (v != JNI_FALSE);
+            s.prefs_buckets[prefs_key].bools[*k] = (v != JNI_FALSE);
         }
-        return make_jobj<JavaSharedPreferencesEditor>(env, "android/content/SharedPreferences$Editor");
+        return make_next(env);
     }
     std::shared_ptr<JavaSharedPreferencesEditor> putInt(jnivm::ENV *env, std::shared_ptr<jnivm::String> k, jint v) {
         if (k) {
             M2RuntimeState &s = m2_runtime_state();
             std::lock_guard<std::mutex> lock(s.prefs_mtx);
-            s.pref_ints[*k] = v;
+            s.prefs_buckets[prefs_key].ints[*k] = v;
         }
-        return make_jobj<JavaSharedPreferencesEditor>(env, "android/content/SharedPreferences$Editor");
+        return make_next(env);
     }
     std::shared_ptr<JavaSharedPreferencesEditor> putFloat(jnivm::ENV *env, std::shared_ptr<jnivm::String> k, jfloat v) {
         if (k) {
             M2RuntimeState &s = m2_runtime_state();
             std::lock_guard<std::mutex> lock(s.prefs_mtx);
-            s.pref_floats[*k] = v;
+            s.prefs_buckets[prefs_key].floats[*k] = v;
         }
-        return make_jobj<JavaSharedPreferencesEditor>(env, "android/content/SharedPreferences$Editor");
+        return make_next(env);
     }
     std::shared_ptr<JavaSharedPreferencesEditor> putString(jnivm::ENV *env, std::shared_ptr<jnivm::String> k,
                                                            std::shared_ptr<jnivm::String> v) {
         if (k && v) {
             M2RuntimeState &s = m2_runtime_state();
             std::lock_guard<std::mutex> lock(s.prefs_mtx);
-            s.pref_strings[*k] = *v;
+            s.prefs_buckets[prefs_key].strings[*k] = *v;
         }
-        return make_jobj<JavaSharedPreferencesEditor>(env, "android/content/SharedPreferences$Editor");
+        return make_next(env);
     }
     std::shared_ptr<JavaSharedPreferencesEditor> clear(jnivm::ENV *env) {
         M2RuntimeState &s = m2_runtime_state();
         std::lock_guard<std::mutex> lock(s.prefs_mtx);
-        s.pref_bools.clear();
-        s.pref_ints.clear();
-        s.pref_floats.clear();
-        s.pref_strings.clear();
-        return make_jobj<JavaSharedPreferencesEditor>(env, "android/content/SharedPreferences$Editor");
+        auto &b = s.prefs_buckets[prefs_key];
+        b.bools.clear();
+        b.ints.clear();
+        b.floats.clear();
+        b.strings.clear();
+        return make_next(env);
     }
     void apply() {
-        (void)save_shared_prefs_to_disk(m2_runtime_state());
+        (void)save_shared_prefs_to_disk(m2_runtime_state(), prefs_key);
     }
     jboolean commit() const {
-        return save_shared_prefs_to_disk(m2_runtime_state()) ? JNI_TRUE : JNI_FALSE;
+        return save_shared_prefs_to_disk(m2_runtime_state(), prefs_key) ? JNI_TRUE : JNI_FALSE;
     }
 };
 
 struct JavaSharedPreferences : jnivm::Extends<jnivm::Object> {
+    std::string prefs_key = "playerprefs";
+
     jboolean contains(std::shared_ptr<jnivm::String> k) const {
         if (!k) return JNI_FALSE;
         M2RuntimeState &s = m2_runtime_state();
         std::lock_guard<std::mutex> lock(s.prefs_mtx);
-        return (s.pref_bools.count(*k) || s.pref_ints.count(*k) ||
-                s.pref_floats.count(*k) || s.pref_strings.count(*k))
+        auto it = s.prefs_buckets.find(prefs_key);
+        if (it == s.prefs_buckets.end()) return JNI_FALSE;
+        const auto &b = it->second;
+        return (b.bools.count(*k) || b.ints.count(*k) ||
+                b.floats.count(*k) || b.strings.count(*k))
                    ? JNI_TRUE : JNI_FALSE;
     }
     jboolean getBoolean(std::shared_ptr<jnivm::String> k, jboolean def) const {
         if (!k) return def;
         M2RuntimeState &s = m2_runtime_state();
         std::lock_guard<std::mutex> lock(s.prefs_mtx);
-        auto it = s.pref_bools.find(*k);
-        return it != s.pref_bools.end() ? (it->second ? JNI_TRUE : JNI_FALSE) : def;
+        auto bit = s.prefs_buckets.find(prefs_key);
+        if (bit == s.prefs_buckets.end()) return def;
+        auto it = bit->second.bools.find(*k);
+        return it != bit->second.bools.end() ? (it->second ? JNI_TRUE : JNI_FALSE) : def;
     }
     jint getInt(std::shared_ptr<jnivm::String> k, jint def) const {
         if (!k) return def;
         M2RuntimeState &s = m2_runtime_state();
         std::lock_guard<std::mutex> lock(s.prefs_mtx);
-        auto it = s.pref_ints.find(*k);
-        return it != s.pref_ints.end() ? it->second : def;
+        auto bit = s.prefs_buckets.find(prefs_key);
+        if (bit == s.prefs_buckets.end()) return def;
+        auto it = bit->second.ints.find(*k);
+        return it != bit->second.ints.end() ? it->second : def;
     }
     jfloat getFloat(std::shared_ptr<jnivm::String> k, jfloat def) const {
         if (!k) return def;
         M2RuntimeState &s = m2_runtime_state();
         std::lock_guard<std::mutex> lock(s.prefs_mtx);
-        auto it = s.pref_floats.find(*k);
-        return it != s.pref_floats.end() ? it->second : def;
+        auto bit = s.prefs_buckets.find(prefs_key);
+        if (bit == s.prefs_buckets.end()) return def;
+        auto it = bit->second.floats.find(*k);
+        return it != bit->second.floats.end() ? it->second : def;
     }
     std::shared_ptr<jnivm::String> getString(jnivm::ENV *env, std::shared_ptr<jnivm::String> k,
                                              std::shared_ptr<jnivm::String> def) const {
         if (!k) return def;
         M2RuntimeState &s = m2_runtime_state();
         std::lock_guard<std::mutex> lock(s.prefs_mtx);
-        auto it = s.pref_strings.find(*k);
-        return it != s.pref_strings.end() ? make_jstr(env, it->second) : def;
+        auto bit = s.prefs_buckets.find(prefs_key);
+        if (bit == s.prefs_buckets.end()) return def;
+        auto it = bit->second.strings.find(*k);
+        return it != bit->second.strings.end() ? make_jstr(env, it->second) : def;
     }
     std::shared_ptr<JavaMap> getAll(jnivm::ENV *env) const {
         auto m = make_jobj<JavaHashMap>(env, "java/util/HashMap");
         M2RuntimeState &s = m2_runtime_state();
         std::lock_guard<std::mutex> lock(s.prefs_mtx);
-        for (const auto &p : s.pref_strings) m->kv[p.first] = make_jstr(env, p.second);
-        for (const auto &p : s.pref_ints)    m->kv[p.first] = make_jobj<JavaInteger>(env, "java/lang/Integer", p.second);
-        for (const auto &p : s.pref_bools)   m->kv[p.first] = make_jobj<JavaBoolean>(env, "java/lang/Boolean", p.second ? JNI_TRUE : JNI_FALSE);
-        for (const auto &p : s.pref_floats)  m->kv[p.first] = make_jobj<JavaFloat>(env, "java/lang/Float", p.second);
+        auto bit = s.prefs_buckets.find(prefs_key);
+        if (bit == s.prefs_buckets.end()) return m;
+        const auto &b = bit->second;
+        for (const auto &p : b.strings) m->kv[p.first] = make_jstr(env, p.second);
+        for (const auto &p : b.ints)    m->kv[p.first] = make_jobj<JavaInteger>(env, "java/lang/Integer", p.second);
+        for (const auto &p : b.bools)   m->kv[p.first] = make_jobj<JavaBoolean>(env, "java/lang/Boolean", p.second ? JNI_TRUE : JNI_FALSE);
+        for (const auto &p : b.floats)  m->kv[p.first] = make_jobj<JavaFloat>(env, "java/lang/Float", p.second);
         return m;
     }
     std::shared_ptr<JavaSharedPreferencesEditor> edit(jnivm::ENV *env) const {
-        return make_jobj<JavaSharedPreferencesEditor>(env, "android/content/SharedPreferences$Editor");
+        auto ed = make_jobj<JavaSharedPreferencesEditor>(env, "android/content/SharedPreferences$Editor");
+        ed->prefs_key = prefs_key;
+        return ed;
     }
 };
 
@@ -733,10 +827,11 @@ struct JavaPackageManager : jnivm::Extends<jnivm::Object> {
     }
     std::shared_ptr<JavaPackageInfo> getPackageInfo(jnivm::ENV *env,
                                                       std::shared_ptr<jnivm::String> pkg, jint flags) {
+        const M2RuntimeState &s = m2_runtime_state();
         auto pi = make_jobj<JavaPackageInfo>(env, "android/content/pm/PackageInfo");
-        pi->packageName = make_jstr(env, "com.madfingergames.shadowgun");
-        pi->versionCode = 170000014;
-        pi->versionName = make_jstr(env, "1.7.0");
+        pi->packageName = make_jstr(env, s.package_name);
+        pi->versionCode = (jint)s.version_code;
+        pi->versionName = make_jstr(env, s.version_name);
         pi->applicationInfo = getApplicationInfo(env, std::move(pkg), flags);
         return pi;
     }
@@ -789,21 +884,24 @@ struct JavaDisplayMetrics : jnivm::Extends<jnivm::Object> {
 
 struct JavaDisplay : jnivm::Extends<jnivm::Object> {
     jint   getDisplayId() const { return 0; }
-    jint   getWidth() const { return 480; }
-    jint   getHeight() const { return 320; }
-    jint   getRawWidth() const { return 480; }
-    jint   getRawHeight() const { return 320; }
+    jint   getWidth() const { return (jint)m2_runtime_state().display_width; }
+    jint   getHeight() const { return (jint)m2_runtime_state().display_height; }
+    jint   getRawWidth() const { return (jint)m2_runtime_state().display_width; }
+    jint   getRawHeight() const { return (jint)m2_runtime_state().display_height; }
     jint   getRotation() const { return 0; }
     jfloat getRefreshRate() const { return 60.0f; }
     void   fillMetrics(std::shared_ptr<JavaDisplayMetrics> dm) const {
         if (!dm) return;
-        dm->widthPixels = 480;
-        dm->heightPixels = 320;
-        dm->density = 1.0f;
-        dm->densityDpi = 160;
-        dm->scaledDensity = 1.0f;
-        dm->xdpi = 160.0f;
-        dm->ydpi = 160.0f;
+        const M2RuntimeState &s = m2_runtime_state();
+        jfloat dens = (s.display_dpi > 0) ? ((jfloat)s.display_dpi / 160.0f) : 1.0f;
+        jfloat dpi_f = (s.display_dpi > 0) ? (jfloat)s.display_dpi : 160.0f;
+        dm->widthPixels = (jint)s.display_width;
+        dm->heightPixels = (jint)s.display_height;
+        dm->density = dens;
+        dm->densityDpi = (jint)(s.display_dpi > 0 ? s.display_dpi : 160);
+        dm->scaledDensity = dens;
+        dm->xdpi = dpi_f;
+        dm->ydpi = dpi_f;
     }
 };
 
@@ -929,8 +1027,8 @@ static const AxisRangeSpec k_gamepad_axis_ranges[] = {
 struct JavaInputDevice : jnivm::Extends<jnivm::Object> {
     jint        device_id = 1;
     jint        sources = 0x01000711; /* KEYBOARD | DPAD | GAMEPAD | JOYSTICK */
-    std::string dev_name = "Microsoft X-Box 360 pad";
-    std::string dev_desc = "rg351p-x360-gamepad";
+    std::string dev_name = "Generic Gamepad";
+    std::string dev_desc = "talos-gamepad";
 
     jint getId() const { return device_id; }
     std::shared_ptr<jnivm::String> getName(jnivm::ENV *env) { return make_jstr(env, dev_name); }
@@ -1060,7 +1158,7 @@ struct JavaMimeTypeMap : jnivm::Extends<jnivm::Object> {};
 
 struct JavaContext : jnivm::Extends<jnivm::Object> {
     std::shared_ptr<jnivm::String> getPackageName(jnivm::ENV *env) {
-        return make_jstr(env, "com.madfingergames.shadowgun");
+        return make_jstr(env, m2_runtime_state().package_name);
     }
     std::shared_ptr<jnivm::String> getPackageCodePath(jnivm::ENV *env) {
         return make_jstr(env, m2_runtime_state().apk_path);
@@ -1106,8 +1204,12 @@ struct JavaContext : jnivm::Extends<jnivm::Object> {
         return std::dynamic_pointer_cast<JavaContext>(shared_from_this());
     }
     std::shared_ptr<JavaSharedPreferences> getSharedPreferences(jnivm::ENV *env,
-                                                                std::shared_ptr<jnivm::String>, jint) {
-        return make_jobj<JavaSharedPreferences>(env, "android/content/SharedPreferences");
+                                                                std::shared_ptr<jnivm::String> name, jint) {
+        std::string key = normalize_prefs_key(str_or(name));
+        ensure_shared_prefs_loaded(m2_runtime_state(), key);
+        auto sp = make_jobj<JavaSharedPreferences>(env, "android/content/SharedPreferences");
+        sp->prefs_key = std::move(key);
+        return sp;
     }
     std::shared_ptr<jnivm::Object> getSystemService(jnivm::ENV *env, std::shared_ptr<jnivm::String> name) {
         if (!name) return nullptr;
@@ -1142,7 +1244,10 @@ struct JavaActivity : jnivm::Extends<JavaContext> {
         return make_jobj<JavaComponentName>(env, "android/content/ComponentName");
     }
     std::shared_ptr<JavaSharedPreferences> getPreferences(jnivm::ENV *env, jint) {
-        return make_jobj<JavaSharedPreferences>(env, "android/content/SharedPreferences");
+        ensure_shared_prefs_loaded(m2_runtime_state(), "playerprefs");
+        auto sp = make_jobj<JavaSharedPreferences>(env, "android/content/SharedPreferences");
+        sp->prefs_key = "playerprefs";
+        return sp;
     }
     void setRequestedOrientation(jint o) { m2_runtime_state().orientation.store(o); }
     jint getRequestedOrientation() const { return m2_runtime_state().orientation.load(); }
@@ -1170,23 +1275,31 @@ struct JavaActivity : jnivm::Extends<JavaContext> {
 
 struct JavaApplicationErrorReport : jnivm::Extends<jnivm::Object> {};
 
+} /* namespace */
+
 struct JavaUnityPlayerActivity : jnivm::Extends<JavaActivity> {
     std::shared_ptr<JavaUnityPlayer> mUnityPlayer;
 };
-
-} /* namespace */
-
-struct JavaMFUnityPlayerActivity : jnivm::Extends<JavaUnityPlayerActivity> {};
 
 struct JavaUnityPlayer : jnivm::Extends<JavaView> {
     std::shared_ptr<JavaBundle> settings;
 
     std::shared_ptr<JavaBundle> getSettings(jnivm::ENV *env) {
         if (!settings) {
+            const M2RuntimeState &s = m2_runtime_state();
             settings = make_jobj<JavaBundle>(env, "android/os/Bundle");
             settings->ints["splash_mode"] = 1;
-            settings->bools["useObb"] = !m2_runtime_state().obb_path.empty();
-            settings->bools["1a322dc26c4c0d0ff018c6bbde9cf173"] = true;
+            settings->bools["useObb"] = !s.obb_path.empty();
+            for (const auto &es : s.extra_settings) {
+                if (es.key.empty()) continue;
+                if (es.type == M2_SETTING_BOOL) {
+                    settings->bools[es.key] = es.bool_val;
+                } else if (es.type == M2_SETTING_INT) {
+                    settings->ints[es.key] = es.int_val;
+                } else if (es.type == M2_SETTING_STRING) {
+                    settings->strings[es.key] = es.str_val;
+                }
+            }
         }
         return settings;
     }
@@ -1252,15 +1365,6 @@ struct JavaFMODAudioDevice : jnivm::Extends<jnivm::Object> {
     void stopAudioRecord() {}
 };
 
-struct JavaPermissionsActivity : jnivm::Extends<jnivm::Object> {};
-struct JavaCrashReporter : jnivm::Extends<jnivm::Object> {};
-struct JavaGPGAPI : jnivm::Extends<jnivm::Object> {};
-struct JavaGPGPlayer : jnivm::Extends<jnivm::Object> {};
-struct JavaGPGGoogle : jnivm::Extends<jnivm::Object> {};
-struct JavaGPGAchievements : jnivm::Extends<jnivm::Object> {};
-struct JavaGPGUnityCallbacks : jnivm::Extends<jnivm::Object> {};
-struct JavaGPGActivityProxy : jnivm::Extends<jnivm::Object> {};
-
 /* Global static field storage for Android constants */
 static jint g_context_mode_private = 0;
 static jint g_context_bind_auto_create = 1;
@@ -1318,10 +1422,9 @@ static std::shared_ptr<jnivm::String> g_perm_vibrate;
 static std::shared_ptr<jnivm::String> g_intent_action_view;
 static std::shared_ptr<JavaActivity>  g_unity_current_activity;
 
-static std::string g_perm_game_object;
-static std::string g_gpg_cb_object;
-
 void init_static_strings(jnivm::ENV *env) {
+    const M2RuntimeState &s = m2_runtime_state();
+    g_build_sdk_int     = (jint)s.build_sdk_int;
     g_ctx_window_svc    = make_jstr(env, "window");
     g_ctx_vibrator_svc  = make_jstr(env, "vibrator");
     g_ctx_conn_svc      = make_jstr(env, "connectivity");
@@ -1332,15 +1435,15 @@ void init_static_strings(jnivm::ENV *env) {
     g_pm_feat_low_latency = make_jstr(env, "android.hardware.audio.low_latency");
     g_am_prop_sample_rate = make_jstr(env, "android.media.property.OUTPUT_SAMPLE_RATE");
     g_am_prop_frames    = make_jstr(env, "android.media.property.OUTPUT_FRAMES_PER_BUFFER");
-    g_build_inc         = make_jstr(env, "1.0");
-    g_build_rel         = make_jstr(env, "6.0");
-    g_build_id          = make_jstr(env, "MRA58K");
-    g_build_device      = make_jstr(env, "rk3326");
-    g_build_mfr         = make_jstr(env, "Anbernic");
-    g_build_model       = make_jstr(env, "RG351P");
+    g_build_inc         = make_jstr(env, s.build_incremental);
+    g_build_rel         = make_jstr(env, s.build_release);
+    g_build_id          = make_jstr(env, s.build_id);
+    g_build_device      = make_jstr(env, s.device_name);
+    g_build_mfr         = make_jstr(env, s.device_mfr);
+    g_build_model       = make_jstr(env, s.device_model);
     g_build_tags        = make_jstr(env, "release-keys");
-    g_build_hw          = make_jstr(env, "rk3326");
-    g_build_abi         = make_jstr(env, "armeabi-v7a");
+    g_build_hw          = make_jstr(env, s.device_hw);
+    g_build_abi         = make_jstr(env, s.device_abi);
     g_env_media_mounted = make_jstr(env, "mounted");
     g_set_android_id    = make_jstr(env, "android_id");
     g_set_screen_off    = make_jstr(env, "screen_off_timeout");
@@ -1376,8 +1479,6 @@ void reset_m2_class_globals(void) {
     g_perm_vibrate.reset();
     g_intent_action_view.reset();
     g_unity_current_activity.reset();
-    g_perm_game_object.clear();
-    g_gpg_cb_object.clear();
 }
 
 void register_phase1_types(jnivm::ENV *env) {
@@ -1450,7 +1551,6 @@ void register_phase1_types(jnivm::ENV *env) {
     env->GetClass<JavaApplicationErrorReport>("android/app/ApplicationErrorReport");
     env->GetClass<JavaUnityPlayer>("com/unity3d/player/UnityPlayer");
     env->GetClass<JavaUnityPlayerActivity>("com/unity3d/player/UnityPlayerActivity");
-    env->GetClass<JavaMFUnityPlayerActivity>("com/madfingergames/unityplayer/MFUnityPlayerActivity");
 
     env->GetClass<JavaNativeLoader>("com/unity3d/player/NativeLoader");
     env->GetClass<JavaReflectionHelper>("com/unity3d/player/ReflectionHelper");
@@ -1458,15 +1558,6 @@ void register_phase1_types(jnivm::ENV *env) {
     env->GetClass<JavaWWW>("com/unity3d/player/WWW");
     env->GetClass<JavaUnityWebRequest>("com/unity3d/player/UnityWebRequest");
     env->GetClass<JavaFMODAudioDevice>("org/fmod/FMODAudioDevice");
-
-    env->GetClass<JavaPermissionsActivity>("com/madfingergames/androidpermissions/PermissionsActivity");
-    env->GetClass<JavaCrashReporter>("com/madfingergames/crashreporter/CrashReporter");
-    env->GetClass<JavaGPGAPI>("com/madfingergames/googleplaygames/API");
-    env->GetClass<JavaGPGPlayer>("com/madfingergames/googleplaygames/Player");
-    env->GetClass<JavaGPGGoogle>("com/madfingergames/googleplaygames/Google");
-    env->GetClass<JavaGPGAchievements>("com/madfingergames/googleplaygames/Achievements");
-    env->GetClass<JavaGPGUnityCallbacks>("com/madfingergames/googleplaygames/UnityCallbacks");
-    env->GetClass<JavaGPGActivityProxy>("com/madfingergames/googleplaygames/UnityPlayerActivityProxy");
 }
 
 void hook_java_lang_and_util(jnivm::ENV *env) {
@@ -1870,7 +1961,11 @@ void hook_android_framework(jnivm::ENV *env) {
     pm_cl->Hook(env, "checkPermission", &JavaPackageManager::checkPermission);
 
     auto dm_cl = env->GetClass("android/util/DisplayMetrics");
-    dm_cl->Hook(env, "<init>", +[](jnivm::ENV *e) { return make_jobj<JavaDisplayMetrics>(e, "android/util/DisplayMetrics"); });
+    dm_cl->Hook(env, "<init>", +[](jnivm::ENV *e) {
+        auto dm = make_jobj<JavaDisplayMetrics>(e, "android/util/DisplayMetrics");
+        JavaDisplay{}.fillMetrics(dm);
+        return dm;
+    });
     dm_cl->Hook(env, "widthPixels", &JavaDisplayMetrics::widthPixels);
     dm_cl->Hook(env, "heightPixels", &JavaDisplayMetrics::heightPixels);
     dm_cl->Hook(env, "density", &JavaDisplayMetrics::density);
@@ -2196,7 +2291,7 @@ static std::shared_ptr<jnivm::Field> find_field_relaxed(jnivm::ENV *e,
     return nullptr;
 }
 
-void hook_unity_and_shadowgun(jnivm::ENV *env) {
+void hook_unity_core(jnivm::ENV *env) {
     auto up_cl = env->GetClass("com/unity3d/player/UnityPlayer");
     up_cl->Hook(env, "currentActivity", &g_unity_current_activity);
     up_cl->Hook(env, "getSettings", &JavaUnityPlayer::getSettings);
@@ -2320,80 +2415,6 @@ void hook_unity_and_shadowgun(jnivm::ENV *env) {
     fmod_cl->Hook(env, "isRunning", &JavaFMODAudioDevice::isRunning);
     fmod_cl->Hook(env, "startAudioRecord", &JavaFMODAudioDevice::startAudioRecord);
     fmod_cl->Hook(env, "stopAudioRecord", &JavaFMODAudioDevice::stopAudioRecord);
-
-    /* Shadowgun C# Managed Android Plugin Bridges */
-    auto perm_cl = env->GetClass("com/madfingergames/androidpermissions/PermissionsActivity");
-    perm_cl->Hook(env, "init", +[](std::shared_ptr<jnivm::String> go) {
-        g_perm_game_object = str_or(go);
-    });
-    perm_cl->Hook(env, "checkPermissions", +[](jnivm::ENV *e, jint,
-                                                std::shared_ptr<jnivm::Array<jnivm::String>> perms) -> std::shared_ptr<jnivm::Array<jint>> {
-        jsize n = perms ? perms->getSize() : 0;
-        auto arr = std::make_shared<jnivm::Array<jint>>(n);
-        if (n > 0 && arr->getArray()) std::memset(arr->getArray(), 0, (size_t)n * sizeof(jint));
-        arr->clazz = e->GetClass("[I");
-        return arr;
-    });
-    perm_cl->Hook(env, "requestPermissions", +[](jnivm::ENV *e, jint req_id,
-                                                  std::shared_ptr<jnivm::Array<jnivm::String>>) {
-        if (!g_perm_game_object.empty()) {
-            char buf[32];
-            std::snprintf(buf, sizeof(buf), "%d", (int)req_id);
-            m2_send_unity_message(e, g_perm_game_object.c_str(), "OnPermissionsResult", buf);
-        }
-    });
-    perm_cl->Hook(env, "isRequestReady", +[](jint) -> jboolean { return JNI_TRUE; });
-    perm_cl->Hook(env, "getGrantedResults", +[](jnivm::ENV *e, jint) -> std::shared_ptr<jnivm::Array<jint>> {
-        auto arr = std::make_shared<jnivm::Array<jint>>(4);
-        if (arr->getArray()) std::memset(arr->getArray(), 0, 4 * sizeof(jint));
-        arr->clazz = e->GetClass("[I");
-        return arr;
-    });
-
-    auto cr_cl = env->GetClass("com/madfingergames/crashreporter/CrashReporter");
-    cr_cl->Hook(env, "Init", +[](std::shared_ptr<jnivm::String>) {});
-
-    auto cb_cl = env->GetClass("com/madfingergames/googleplaygames/UnityCallbacks");
-    cb_cl->Hook(env, "init", +[](std::shared_ptr<jnivm::String> go) {
-        g_gpg_cb_object = str_or(go);
-    });
-
-    auto gpg_cl = env->GetClass("com/madfingergames/googleplaygames/API");
-    gpg_cl->Hook(env, "isPlayServicesAvailable", +[]() -> jboolean { return JNI_FALSE; });
-    gpg_cl->Hook(env, "isConnecting", +[]() -> jboolean { return JNI_FALSE; });
-    gpg_cl->Hook(env, "isConnected", +[]() -> jboolean { return JNI_FALSE; });
-    gpg_cl->Hook(env, "connect", +[](jnivm::ENV *e) {
-        if (!g_gpg_cb_object.empty()) {
-            m2_send_unity_message(e, g_gpg_cb_object.c_str(), "_OnConnect", "false");
-        }
-    });
-    gpg_cl->Hook(env, "disconnect", +[]() {});
-    gpg_cl->Hook(env, "resolvePlayServicesAvailabilityError", +[](jnivm::ENV *e) {
-        if (!g_gpg_cb_object.empty()) {
-            m2_send_unity_message(e, g_gpg_cb_object.c_str(), "_OnResolvePlayServicesAvailability", "false");
-        }
-    });
-
-    auto gp_cl = env->GetClass("com/madfingergames/googleplaygames/Player");
-    gp_cl->Hook(env, "getPlayerId", +[](jnivm::ENV *e) { return make_jstr(e, ""); });
-    gp_cl->Hook(env, "getName", +[](jnivm::ENV *e) { return make_jstr(e, ""); });
-    gp_cl->Hook(env, "getTitle", +[](jnivm::ENV *e) { return make_jstr(e, ""); });
-    gp_cl->Hook(env, "getDisplayName", +[](jnivm::ENV *e) { return make_jstr(e, ""); });
-    gp_cl->Hook(env, "getHiResImgUri", +[](jnivm::ENV *e) { return make_jstr(e, ""); });
-    gp_cl->Hook(env, "getIconUri", +[](jnivm::ENV *e) { return make_jstr(e, ""); });
-
-    auto gg_cl = env->GetClass("com/madfingergames/googleplaygames/Google");
-    gg_cl->Hook(env, "getAccountId", +[](jnivm::ENV *e) { return make_jstr(e, ""); });
-    gg_cl->Hook(env, "getAccessToken", +[](jnivm::ENV *e) { return make_jstr(e, ""); });
-    gg_cl->Hook(env, "getServerAuthCode", +[](jnivm::ENV *e) { return make_jstr(e, ""); });
-
-    auto ga_cl = env->GetClass("com/madfingergames/googleplaygames/Achievements");
-    ga_cl->Hook(env, "load", +[]() {});
-    ga_cl->Hook(env, "unlock", +[](std::shared_ptr<jnivm::String>) {});
-    ga_cl->Hook(env, "reveal", +[](std::shared_ptr<jnivm::String>) {});
-    ga_cl->Hook(env, "set", +[](std::shared_ptr<jnivm::String>, jint) {});
-    ga_cl->Hook(env, "increment", +[](std::shared_ptr<jnivm::String>, jint) {});
-    ga_cl->Hook(env, "showUI", +[]() {});
 }
 
 } /* namespace */
@@ -2404,27 +2425,44 @@ void m2_register_all_classes(jnivm::ENV *env) {
     register_phase1_types(env);
     hook_java_lang_and_util(env);
     hook_android_framework(env);
-    hook_unity_and_shadowgun(env);
+    hook_unity_core(env);
 
     /* Instantiate singleton Activity + UnityPlayer */
     M2RuntimeState &s = m2_runtime_state();
-    s.activity = make_jobj<JavaMFUnityPlayerActivity>(
-        env, "com/madfingergames/unityplayer/MFUnityPlayerActivity");
+    std::string act_cls = s.activity_class.empty()
+                              ? std::string("com/unity3d/player/UnityPlayerActivity")
+                              : s.activity_class;
+    auto act_obj = make_jobj<JavaUnityPlayerActivity>(env, act_cls.c_str());
+    if (act_cls != "com/unity3d/player/UnityPlayerActivity") {
+        auto act_cl = env->GetClass(act_cls.c_str());
+        if (!act_cl->baseclasses) {
+            act_cl->baseclasses = [](jnivm::ENV *e) -> std::vector<std::shared_ptr<jnivm::Class>> {
+                return {e->GetClass("com/unity3d/player/UnityPlayerActivity")};
+            };
+        }
+        if (!act_cl->Instantiate) {
+            act_cl->Instantiate = [](jnivm::ENV *) -> std::shared_ptr<jnivm::Object> {
+                return std::make_shared<JavaUnityPlayerActivity>();
+            };
+        }
+    }
+    s.activity = act_obj;
     s.unity_player = make_jobj<JavaUnityPlayer>(
         env, "com/unity3d/player/UnityPlayer");
     s.activity->mUnityPlayer = s.unity_player;
     g_unity_current_activity = s.activity;
 
+    ensure_shared_prefs_loaded(s, "playerprefs");
     {
         std::lock_guard<std::mutex> lock(s.prefs_mtx);
-        s.pref_ints["Screenmanager%20Resolution%20Width"] = 480;
-        s.pref_ints["Screenmanager%20Resolution%20Height"] = 320;
-        s.pref_ints["Screenmanager%20Is%20Fullscreen%20mode"] = 0;
-        s.pref_ints["Screenmanager Resolution Width"] = 480;
-        s.pref_ints["Screenmanager Resolution Height"] = 320;
-        s.pref_ints["Screenmanager Is Fullscreen mode"] = 1;
+        auto &b = s.prefs_buckets["playerprefs"];
+        b.ints["Screenmanager%20Resolution%20Width"] = s.display_width;
+        b.ints["Screenmanager%20Resolution%20Height"] = s.display_height;
+        b.ints["Screenmanager%20Is%20Fullscreen%20mode"] = 0;
+        b.ints["Screenmanager Resolution Width"] = s.display_width;
+        b.ints["Screenmanager Resolution Height"] = s.display_height;
+        b.ints["Screenmanager Is Fullscreen mode"] = 1;
     }
-    load_shared_prefs_from_disk(s);
 }
 
 std::shared_ptr<jnivm::Object> m2_get_activity_obj(void) {
@@ -2473,4 +2511,22 @@ std::shared_ptr<jnivm::Object> m2_create_input_event_obj(jnivm::ENV *env, const 
         return me;
     }
     return nullptr;
+}
+
+void talos_jni_send_unity_message(jnivm::ENV *env, const char *go, const char *method, const char *arg) {
+    m2_send_unity_message(env, go, method, arg);
+}
+
+std::shared_ptr<jnivm::Method> talos_jni_find_registered_native(const std::shared_ptr<jnivm::Class> &cl,
+                                                                const char *name,
+                                                                const char *sig) {
+    return m2_find_registered_native(cl, name, sig);
+}
+
+std::shared_ptr<jnivm::Object> talos_jni_get_activity(void) {
+    return m2_get_activity_obj();
+}
+
+std::shared_ptr<jnivm::Object> talos_jni_get_unity_player(void) {
+    return m2_get_unity_player_obj();
 }

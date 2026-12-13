@@ -35,6 +35,32 @@ typedef struct {
     float           axes[M2_INPUT_MAX_AXES];
 } m2_input_event_t;
 
+typedef enum {
+    M2_SETTING_BOOL   = 0,
+    M2_SETTING_INT    = 1,
+    M2_SETTING_STRING = 2
+} m2_unity_setting_type_t;
+
+typedef struct {
+    const char             *key;
+    m2_unity_setting_type_t type;
+    int                     bool_val;
+    int                     int_val;
+    const char             *str_val;
+} m2_unity_setting_t;
+
+typedef struct {
+    const char *model;        /* e.g. "ARM Linux" */
+    const char *manufacturer; /* e.g. "Talos" */
+    const char *device;       /* e.g. "armhf" */
+    const char *hardware;     /* e.g. "armhf" */
+    const char *abi;          /* e.g. "armeabi-v7a" */
+    const char *build_id;     /* e.g. "MRA58K" */
+    const char *release;      /* e.g. "6.0" */
+    const char *incremental;  /* e.g. "1.0" */
+    int         sdk_int;      /* <= 0 defaults to 23 */
+} m2_device_profile_t;
+
 typedef struct {
     const char *lib_dir;
     const char *apk_path;
@@ -43,15 +69,35 @@ typedef struct {
     const char *dump_jni_path;
     int         frames; /* >0: N frames, 0: continuous until quit/kill, <0: default 5 */
     int         use_external_egl; /* 1 = caller registered M3 EGL/GLES backend */
-    int         keep_occlusion_culling; /* 0 (default) = bypass broken dynamic Umbra Z-test while keeping static PVS */
+
+    /* Game-agnostic Android & Unity metadata */
+    const char                *package_name;      /* Default "com.example.app" */
+    const char                *activity_class;    /* Default "com/unity3d/player/UnityPlayerActivity" */
+    int                        version_code;      /* <= 0 defaults to 1 */
+    const char                *version_name;      /* Default "1.0" */
+    int                        display_width;     /* <= 0 defaults to 480 */
+    int                        display_height;    /* <= 0 defaults to 320 */
+    int                        display_dpi;       /* <= 0 defaults to 160 */
+    const char                *il2cpp_lib_name;   /* Optional basename e.g. "libil2cpp.so"; NULL scans mods */
+    const m2_device_profile_t *device_profile;
+    const m2_unity_setting_t  *extra_settings;
+    size_t                     extra_setting_count;
+    const char *const         *denied_class_prefixes;
+    size_t                     denied_class_prefix_count;
+
+    /* Game-specific hook extension callbacks */
+    int       (*on_modules_loaded)(so_module *mods, size_t mod_count, void *user_data);
+    void      (*on_register_jni)(void *jnivm_env, void *user_data);
+    void       *hook_user_data;
+
     void      (*on_frame_poll)(int *out_quit_requested);
-    uint32_t  (*get_swap_count)(void);
-    uint32_t  (*get_draw_count)(void);
     int       (*pop_input_event)(m2_input_event_t *out_ev);
     int       (*pop_focus_event)(int *out_has_focus);
     int       (*is_gamepad_present)(void);
     const char *(*get_gamepad_name)(int device_id);
     void      (*on_input_injected)(void);
+    uint32_t  (*get_swap_count)(void);
+    uint32_t  (*get_draw_count)(void);
 } m2_config_t;
 
 /* Headless EGL 1.4 + ABI_SOFTFP GLESv2 shim table (M2, replaced by KMSDRM/Mali in M3). */
@@ -71,7 +117,7 @@ int   jni_m2_init(const m2_config_t *cfg);
 void  jni_m2_shutdown(void);
 void *jni_m2_get_javavm_softfp(void);
 void *jni_m2_get_jnienv_softfp(void);
-int   jni_m2_boot_and_run(so_module mods[3], const m2_config_t *cfg);
+int   jni_m2_boot_and_run(so_module *mods, size_t mod_count, const m2_config_t *cfg);
 int   jni_m2_get_rendered_frames(void);
 void  jni_m2_dump_classes(const char *out_path);
 int   jni_m2_get_denied_probe_count(void);

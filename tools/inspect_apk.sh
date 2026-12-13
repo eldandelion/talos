@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [[ $# -lt 1 ]]; then
-  echo "Usage: $0 <path-to-shadowgun.apk> [path-to-obb-or-cache-zip] [output-dir]" >&2
+  echo "Usage: $0 <path-to-app.apk> [path-to-obb-or-cache-zip] [output-dir]" >&2
   exit 1
 fi
 
@@ -58,13 +58,12 @@ if [[ -n "$BUILD_TOOLS_DIR" && -x "$BUILD_TOOLS_DIR/aapt2" ]]; then
 fi
 
 if command -v jadx >/dev/null 2>&1; then
-  # Isolate XDG dirs so jadx runs cleanly under restricted sandboxes
   XDG_CONFIG_HOME="$OUT_DIR/.jadx_xdg/config" \
   XDG_CACHE_HOME="$OUT_DIR/.jadx_xdg/cache" \
   XDG_DATA_HOME="$OUT_DIR/.jadx_xdg/data" \
     jadx --no-res -d "$OUT_DIR/jadx" "$APK_PATH" > "$OUT_DIR/jadx.log" 2>&1 || true
   if [[ -d "$OUT_DIR/jadx/sources" ]]; then
-    grep -rnE "System\.loadLibrary|native |UnityPlayer|FMODAudioDevice|AudioTrack|ReflectionHelper|com\.android\.vending|billing|xperia|moga|ouya|tegra|flurry|tapjoy|madfinger" \
+    grep -rnE "System\.loadLibrary|native |UnityPlayer|FMODAudioDevice|AudioTrack|ReflectionHelper|com\.android\.vending|billing|xperia|moga|ouya|tegra|flurry|tapjoy" \
       "$OUT_DIR/jadx/sources" > "$OUT_DIR/java_surface_grep.txt" || true
   fi
 else
@@ -89,7 +88,7 @@ python3 "$SCRIPT_DIR/audit_android_unity.py" \
   ${DLL_FILES:+--dll "${DLL_FILES[@]}"} \
   --out "$OUT_DIR/audit_report.json"
 
-echo "[5/6] Exporting dynamic symbol tables and searching strings (if objdump/strings available)..."
+echo "[5/6] Exporting dynamic symbol tables and scanning TLS/__sF/sigaction call sites..."
 OBJDUMP_BIN=""
 for cand in arm-linux-gnueabihf-objdump llvm-objdump objdump; do
   if command -v "$cand" >/dev/null 2>&1; then
@@ -119,7 +118,4 @@ for dll in "$OUT_DIR/extracted/assets/bin/Data/Managed"/Assembly-*.dll; do
   fi
 done
 
-echo "Done. Review:"
-echo "  - $OUT_DIR/audit_report.json (ELF DT_NEEDED, UND symbols, relocs, .ARM.attributes, Java_*, TLS MRC hits, DLL P/Invoke & AndroidJNI refs)"
-echo "  - $OUT_DIR/java_surface_grep.txt (decompiled UnityPlayer, FMODAudioDevice, SDKs)"
-echo "  - $OUT_DIR/disasm/*.dynsym.txt"
+echo "Done. Inspection artifacts written to: $OUT_DIR"

@@ -1,5 +1,5 @@
 # 32-bit armhf (Debian 10 Buster, glibc 2.28) cross-build and test environment
-# Targeting Anbernic RG351P / ArkOS (Ubuntu 19.10 armhf multilib, glibc 2.30 ceiling)
+# Targeting 32-bit ARM Linux armhf (glibc >= 2.28, e.g. ArkOS/PortMaster handhelds)
 FROM --platform=linux/arm/v7 debian:buster-slim
 
 ENV DEBIAN_FRONTEND=noninteractive

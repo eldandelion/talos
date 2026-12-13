@@ -1,5 +1,5 @@
-#ifndef SHADOWGUN_ANDROID_CLASSES_M2_HPP
-#define SHADOWGUN_ANDROID_CLASSES_M2_HPP
+#ifndef TALOS_ANDROID_CLASSES_M2_HPP
+#define TALOS_ANDROID_CLASSES_M2_HPP
 
 #include "loader/m2_runtime.h"
 #include <jnivm.h>
@@ -8,9 +8,26 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 struct JavaUnityPlayer;
-struct JavaMFUnityPlayerActivity;
+struct JavaUnityPlayerActivity;
+
+struct M2SharedPrefsBucket {
+    std::unordered_map<std::string, bool>        bools;
+    std::unordered_map<std::string, int32_t>     ints;
+    std::unordered_map<std::string, float>       floats;
+    std::unordered_map<std::string, std::string> strings;
+    bool loaded_from_disk = false;
+};
+
+struct M2UnitySetting {
+    std::string             key;
+    m2_unity_setting_type_t type = M2_SETTING_BOOL;
+    bool                    bool_val = false;
+    int32_t                 int_val = 0;
+    std::string             str_val;
+};
 
 struct M2RuntimeState {
     std::string lib_dir;
@@ -22,20 +39,39 @@ struct M2RuntimeState {
     std::string ext_files_dir;
     std::string ext_cache_dir;
 
+    std::string package_name = "com.example.app";
+    std::string activity_class = "com/unity3d/player/UnityPlayerActivity";
+    int32_t     version_code = 1;
+    std::string version_name = "1.0";
+    int32_t     display_width = 480;
+    int32_t     display_height = 320;
+    int32_t     display_dpi = 160;
+    std::string default_gamepad_name = "Generic Gamepad";
+
+    std::string device_model = "ARM Linux";
+    std::string device_mfr = "Talos";
+    std::string device_name = "armhf";
+    std::string device_hw = "armhf";
+    std::string device_abi = "armeabi-v7a";
+    std::string build_id = "MRA58K";
+    std::string build_release = "6.0";
+    std::string build_incremental = "1.0";
+    int32_t     build_sdk_int = 23;
+
+    std::vector<M2UnitySetting> extra_settings;
+    std::vector<std::string>    extra_denied_prefixes;
+
     std::atomic<bool> quit_requested{false};
     std::atomic<bool> finishing{false};
     std::atomic<int>  denied_probe_count{0};
     std::atomic<int>  orientation{0}; /* SCREEN_ORIENTATION_LANDSCAPE */
 
-    std::shared_ptr<JavaMFUnityPlayerActivity> activity;
+    std::shared_ptr<JavaUnityPlayerActivity> activity;
     std::shared_ptr<JavaUnityPlayer>           unity_player;
 
     std::mutex prefs_mtx;
     std::mutex prefs_io_mtx;
-    std::unordered_map<std::string, bool>        pref_bools;
-    std::unordered_map<std::string, int32_t>     pref_ints;
-    std::unordered_map<std::string, float>       pref_floats;
-    std::unordered_map<std::string, std::string> pref_strings;
+    std::unordered_map<std::string, M2SharedPrefsBucket> prefs_buckets;
 
     int         (*pop_input_event)(m2_input_event_t *out_ev) = nullptr;
     int         (*pop_focus_event)(int *out_has_focus) = nullptr;
@@ -70,4 +106,4 @@ std::shared_ptr<jnivm::Method> m2_find_registered_native(const std::shared_ptr<j
                                                          const char *name,
                                                          const char *sig);
 
-#endif /* SHADOWGUN_ANDROID_CLASSES_M2_HPP */
+#endif /* TALOS_ANDROID_CLASSES_M2_HPP */

@@ -2,6 +2,7 @@
 #include "loader/abi_functions.h"
 #include "loader/m2_runtime.h"
 #include "loader/so_util.h"
+#include "loader/talos_jni_ext.hpp"
 #include "jni/android_classes_m2.hpp"
 
 #include <jnivm.h>
@@ -49,8 +50,10 @@ static void test_bionic_path_and_dirs(void) {
     std::string data_arg = data_dir + "///";
     std::string obb_arg = obb_dir + "///";
 
+    abi_set_package_name("com.example.testapp");
     abi_set_data_root(data_arg.c_str());
     abi_set_obb_root(obb_arg.c_str());
+    TEST_CHECK(std::strcmp(abi_get_package_name(), "com.example.testapp") == 0);
     TEST_CHECK(std::strcmp(abi_get_data_root(), data_dir.c_str()) == 0);
     TEST_CHECK(std::strcmp(abi_get_obb_root(), obb_dir.c_str()) == 0);
 
@@ -62,19 +65,19 @@ static void test_bionic_path_and_dirs(void) {
 
     char buf[512];
     /* Both slashless and slash-suffixed forms */
-    TEST_CHECK(std::strcmp(abi_translate_path("/data/data/com.madfingergames.shadowgun", buf, sizeof(buf)),
+    TEST_CHECK(std::strcmp(abi_translate_path("/data/data/com.example.testapp", buf, sizeof(buf)),
                            data_dir.c_str()) == 0);
     std::string expected_a = data_dir + "/files/a.bin";
-    TEST_CHECK(std::strcmp(abi_translate_path("/data/user/0/com.madfingergames.shadowgun/files/a.bin", buf, sizeof(buf)),
+    TEST_CHECK(std::strcmp(abi_translate_path("/data/user/0/com.example.testapp/files/a.bin", buf, sizeof(buf)),
                            expected_a.c_str()) == 0);
     std::string expected_obb = obb_dir + "/main.obb";
-    TEST_CHECK(std::strcmp(abi_translate_path("/sdcard/Android/obb/com.madfingergames.shadowgun/main.obb", buf, sizeof(buf)),
+    TEST_CHECK(std::strcmp(abi_translate_path("/sdcard/Android/obb/com.example.testapp/main.obb", buf, sizeof(buf)),
                            expected_obb.c_str()) == 0);
-    TEST_CHECK(std::strcmp(abi_translate_path("/storage/emulated/0/Android/obb/com.madfingergames.shadowgun", buf, sizeof(buf)),
+    TEST_CHECK(std::strcmp(abi_translate_path("/storage/emulated/0/Android/obb/com.example.testapp", buf, sizeof(buf)),
                            obb_dir.c_str()) == 0);
 
     /* Boundary guard: sibling package must not match */
-    const char *other = "/data/data/com.madfingergames.shadowgun_other/files";
+    const char *other = "/data/data/com.example.testapp_other/files";
     TEST_CHECK(abi_translate_path(other, buf, sizeof(buf)) == other);
     rm_rf_dir(base.c_str());
     std::printf("[PASS] test_bionic_path_and_dirs\n");
@@ -91,7 +94,7 @@ static uintptr_t test_interposer(uintptr_t real_addr) {
 static void test_dlsym_interposer_and_system_handles(void) {
     size_t n_egl = 0;
     const so_default_dynlib *egl_tbl = egl_gles_m2_get_entries(&n_egl);
-    TEST_CHECK(shadowgun_dynlib_register(egl_tbl, n_egl) == 0);
+    TEST_CHECK(talos_dynlib_register(egl_tbl, n_egl) == 0);
 
     void *h_gles = abi_dlopen("libGLESv2.so", 0);
     void *h_egl = abi_dlopen("libEGL.so", 0);
@@ -106,7 +109,7 @@ static void test_dlsym_interposer_and_system_handles(void) {
     TEST_CHECK(abi_dlsym(h_gles, "glGetString") != nullptr);
     TEST_CHECK(abi_dlsym(h_sys, "stat") != nullptr);
 
-    /* Interposer wraps RTLD_DEFAULT / shadowgun_lookup_dynlib matches */
+    /* Interposer wraps RTLD_DEFAULT / talos_lookup_dynlib matches */
     TEST_CHECK(abi_dlsym_register_interposer("glFinish", test_interposer) == 0);
     void *resolved = abi_dlsym(nullptr, "glFinish");
     TEST_CHECK(resolved == (void *)stub_interposed_target);
@@ -120,7 +123,7 @@ static void test_dlsym_interposer_and_system_handles(void) {
 static void test_headless_egl_gles_softfp(void) {
     egl_gles_m2_reset_counters();
     size_t n_egl = 0;
-    TEST_CHECK(shadowgun_dynlib_register(egl_gles_m2_get_entries(&n_egl), n_egl) == 0);
+    TEST_CHECK(talos_dynlib_register(egl_gles_m2_get_entries(&n_egl), n_egl) == 0);
 
     typedef void *(ABI_SOFTFP *get_disp_fn)(void *);
     typedef unsigned int (ABI_SOFTFP *init_fn)(void *, int *, int *);
@@ -242,7 +245,7 @@ static void *jni_worker_thread(void *arg) {
     JNIEnv *env = nullptr;
     TEST_CHECK(jvm->AttachCurrentThread(&env, nullptr) == JNI_OK && env != nullptr);
 
-    jclass act_cls = env->FindClass("com/madfingergames/unityplayer/MFUnityPlayerActivity");
+    jclass act_cls = env->FindClass("com/example/testapp/TestActivity");
     jclass wm_cls = env->FindClass("android/view/WindowManager");
     jclass disp_cls = env->FindClass("android/view/Display");
     jmethodID mid_pkg = env->GetMethodID(act_cls, "getPackageName", "()Ljava/lang/String;");
@@ -256,33 +259,105 @@ static void *jni_worker_thread(void *arg) {
         env->PushLocalFrame(32);
         jobject s = env->CallObjectMethod(act_obj, mid_pkg);
         const char *cs = env->GetStringUTFChars((jstring)s, nullptr);
-        TEST_CHECK(cs && std::strcmp(cs, "com.madfingergames.shadowgun") == 0);
+        TEST_CHECK(cs && std::strcmp(cs, "com.example.testapp") == 0);
         env->ReleaseStringUTFChars((jstring)s, cs);
         jobject wm = env->CallObjectMethod(act_obj, mid_wm);
         jobject disp = wm ? env->CallObjectMethod(wm, mid_defd) : nullptr;
-        TEST_CHECK(disp != nullptr && env->CallIntMethod(disp, mid_w) == 480);
+        TEST_CHECK(disp != nullptr && env->CallIntMethod(disp, mid_w) == 800);
         env->PopLocalFrame(nullptr);
     }
     TEST_CHECK(jvm->DetachCurrentThread() == JNI_OK);
     return nullptr;
 }
 
+static int g_custom_jni_hook_called = 0;
+
+static void test_custom_register_jni(void *raw_env, void *user_data) {
+    int *marker = static_cast<int *>(user_data);
+    TEST_CHECK(marker && *marker == 777);
+    jnivm::ENV *env = talos_jni_env(raw_env);
+    auto cl = env->GetClass("com/example/plugin/CustomHelper");
+    cl->Hook(env, "ping", +[](jnivm::ENV *e, jint v) -> std::shared_ptr<jnivm::String> {
+        g_custom_jni_hook_called++;
+        return talos_jni_make_string(e, v == 42 ? "pong" : "nope");
+    });
+}
+
 static void test_libjnivm_surface_concurrency_and_softfp(void) {
-    std::string data_dir = make_temp_dir("sg_m2_jni");
+    std::string data_dir = make_temp_dir("talos_m2_jni");
+    static const m2_unity_setting_t k_settings[] = {
+        {"custom_flag", M2_SETTING_BOOL, 1, 0, nullptr},
+        {"custom_int", M2_SETTING_INT, 0, 99, nullptr},
+        {"custom_str", M2_SETTING_STRING, 0, 0, "hello"},
+    };
+    static const char *const k_denied[] = {"com/example/denied/"};
+    m2_device_profile_t dp{};
+    dp.model = "TestDevice";
+    dp.manufacturer = "ExampleCorp";
+    dp.hardware = "test_hw";
+
+    int user_marker = 777;
     m2_config_t cfg{};
-    cfg.lib_dir = "./inspection_output/extracted/lib/armeabi-v7a";
-    cfg.apk_path = "./SHADOWGUN-v1+7+0+Mali.apk";
-    cfg.obb_path = "./runtime/obb/main.170000014.com.madfingergames.shadowgun.obb";
     cfg.data_dir = data_dir.c_str();
     cfg.frames = 1;
+    cfg.package_name = "com.example.testapp";
+    cfg.activity_class = "com.example.testapp.TestActivity";
+    cfg.version_code = 42;
+    cfg.version_name = "2.1.0";
+    cfg.display_width = 800;
+    cfg.display_height = 600;
+    cfg.display_dpi = 240;
+    cfg.device_profile = &dp;
+    cfg.extra_settings = k_settings;
+    cfg.extra_setting_count = 3;
+    cfg.denied_class_prefixes = k_denied;
+    cfg.denied_class_prefix_count = 1;
+    cfg.on_register_jni = test_custom_register_jni;
+    cfg.hook_user_data = &user_marker;
 
+    g_custom_jni_hook_called = 0;
     TEST_CHECK(jni_m2_init(&cfg) == 0);
     JNIEnv *jenv = (JNIEnv *)jni_m2_get_jnienv_softfp();
     TEST_CHECK(jenv != nullptr);
 
-    /* Probe deny-list verification */
+    /* Default and custom probe deny-list verification */
     TEST_CHECK(jenv->FindClass("com/unity3d/ads/android/unity3d/UnityAdsUnityEngineWrapper") == nullptr);
-    TEST_CHECK(jni_m2_get_denied_probe_count() == 1);
+    TEST_CHECK(jenv->FindClass("com/example/denied/SecretAnalytics") == nullptr);
+    TEST_CHECK(jni_m2_get_denied_probe_count() == 2);
+
+    /* Verify custom plugin hook registered via on_register_jni */
+    jclass cust_cls = jenv->FindClass("com/example/plugin/CustomHelper");
+    TEST_CHECK(cust_cls != nullptr);
+    jmethodID m_ping = jenv->GetStaticMethodID(cust_cls, "ping", "(I)Ljava/lang/String;");
+    TEST_CHECK(m_ping != nullptr);
+    auto ping_res = (jstring)jenv->CallStaticObjectMethod(cust_cls, m_ping, (jint)42);
+    const char *ping_utf = ping_res ? jenv->GetStringUTFChars(ping_res, nullptr) : nullptr;
+    TEST_CHECK(ping_utf && std::strcmp(ping_utf, "pong") == 0);
+    jenv->ReleaseStringUTFChars(ping_res, ping_utf);
+    TEST_CHECK(g_custom_jni_hook_called == 1);
+
+    /* Verify dynamic Build.* and ro.product.* system properties */
+    char prop_buf[92] = {0};
+    TEST_CHECK(abi___system_property_get("ro.product.model", prop_buf) > 0 &&
+               std::strcmp(prop_buf, "TestDevice") == 0);
+    TEST_CHECK(abi___system_property_get("ro.hardware", prop_buf) > 0 &&
+               std::strcmp(prop_buf, "test_hw") == 0);
+
+    /* Verify UnityPlayer.getSettings() includes extra_settings */
+    jobject up_obj = (jobject)talos_jni_get_unity_player().get();
+    jclass up_cls_pre = jenv->FindClass("com/unity3d/player/UnityPlayer");
+    jmethodID m_get_settings = jenv->GetMethodID(up_cls_pre, "getSettings", "()Landroid/os/Bundle;");
+    jobject settings_bnd = jenv->CallObjectMethod(up_obj, m_get_settings);
+    jclass bnd_cls = jenv->FindClass("android/os/Bundle");
+    jmethodID m_bnd_getb = jenv->GetMethodID(bnd_cls, "getBoolean", "(Ljava/lang/String;Z)Z");
+    jmethodID m_bnd_geti = jenv->GetMethodID(bnd_cls, "getInt", "(Ljava/lang/String;I)I");
+    jmethodID m_bnd_gets = jenv->GetMethodID(bnd_cls, "getString", "(Ljava/lang/String;)Ljava/lang/String;");
+    TEST_CHECK(jenv->CallBooleanMethod(settings_bnd, m_bnd_getb, jenv->NewStringUTF("custom_flag"), JNI_FALSE) == JNI_TRUE);
+    TEST_CHECK(jenv->CallIntMethod(settings_bnd, m_bnd_geti, jenv->NewStringUTF("custom_int"), 0) == 99);
+    auto bnd_str = (jstring)jenv->CallObjectMethod(settings_bnd, m_bnd_gets, jenv->NewStringUTF("custom_str"));
+    const char *bnd_utf = bnd_str ? jenv->GetStringUTFChars(bnd_str, nullptr) : nullptr;
+    TEST_CHECK(bnd_utf && std::strcmp(bnd_utf, "hello") == 0);
+    jenv->ReleaseStringUTFChars(bnd_str, bnd_utf);
 
     /* Context & DisplayMetrics & SharedPreferences softfp float checks */
     jobject act = (jobject)m2_get_activity_obj().get();
@@ -403,19 +478,6 @@ static void test_libjnivm_surface_concurrency_and_softfp(void) {
                                (jdouble)5.5, (jfloat)0.75f);
     TEST_CHECK(std::fabs(res.f - 17.0f) < 1e-5f);
 
-    /* Verify ClassLoader.findLibrary("il2cpp") if extracted lib exists */
-    if (access("./inspection_output/extracted/lib/armeabi-v7a/libil2cpp.so", R_OK) == 0) {
-        jmethodID m_gcl = jenv->GetMethodID(ctx_cls, "getClassLoader", "()Ljava/lang/ClassLoader;");
-        jobject cl_obj = jenv->CallObjectMethod(act, m_gcl);
-        jclass cl_cls = jenv->FindClass("java/lang/ClassLoader");
-        jmethodID m_find = jenv->GetMethodID(cl_cls, "findLibrary", "(Ljava/lang/String;)Ljava/lang/String;");
-        jstring lib_path = (jstring)jenv->CallObjectMethod(cl_obj, m_find, jenv->NewStringUTF("il2cpp"));
-        TEST_CHECK(lib_path != nullptr);
-        const char *lps = jenv->GetStringUTFChars(lib_path, nullptr);
-        TEST_CHECK(lps && std::strstr(lps, "libil2cpp.so") != nullptr);
-        jenv->ReleaseStringUTFChars(lib_path, lps);
-    }
-
     /* Multithreaded stress across 8 threads */
     pthread_t ths[8];
     for (int i = 0; i < 8; i++) {
@@ -430,62 +492,11 @@ static void test_libjnivm_surface_concurrency_and_softfp(void) {
     std::printf("[PASS] test_libjnivm_surface_concurrency_and_softfp\n");
 }
 
-static void test_m2_full_shadowgun_integration(void) {
-    const char *lib_dir = "./inspection_output/extracted/lib/armeabi-v7a";
-    const char *apk = "./SHADOWGUN-v1+7+0+Mali.apk";
-    const char *obb = "./runtime/obb/main.170000014.com.madfingergames.shadowgun.obb";
-    if (access("./inspection_output/extracted/lib/armeabi-v7a/libunity.so", R_OK) != 0 ||
-        access(apk, R_OK) != 0 ||
-        access(obb, R_OK) != 0) {
-        std::printf("[SKIP] test_m2_full_shadowgun_integration (runtime assets not prepared)\n");
-        return;
-    }
-
-    std::string int_data = make_temp_dir("sg_m2_int");
-    m2_config_t cfg{};
-    cfg.lib_dir = lib_dir;
-    cfg.apk_path = apk;
-    cfg.obb_path = obb;
-    cfg.data_dir = int_data.c_str();
-    cfg.frames = 3;
-
-    egl_gles_m2_reset_counters();
-    TEST_CHECK(jni_m2_init(&cfg) == 0);
-
-    size_t total_n = 0;
-    const so_default_dynlib *table = shadowgun_get_dynlib(&total_n);
-    so_module mods[3]{};
-    const char *names[3] = {"libmain.so", "libunity.so", "libil2cpp.so"};
-    for (int i = 0; i < 3; i++) {
-        char p[512];
-        std::snprintf(p, sizeof(p), "%s/%s", lib_dir, names[i]);
-        TEST_CHECK(so_load(&mods[i], p, 0) == 0);
-        TEST_CHECK(so_relocate(&mods[i]) == 0);
-        TEST_CHECK(so_resolve(&mods[i], table, total_n, 1) == 0);
-        TEST_CHECK(so_finalize_protections(&mods[i]) == 0);
-    }
-    for (int i = 0; i < 3; i++) {
-        so_initialize(&mods[i]);
-    }
-
-    TEST_CHECK(jni_m2_boot_and_run(mods, &cfg) == 0);
-    TEST_CHECK(gc_bridge_is_initialized() == 1);
-    TEST_CHECK(gl_m2_get_draw_count() > 0 || egl_m2_get_swap_count() > 0);
-
-    for (int i = 2; i >= 0; i--) {
-        so_unload(&mods[i]);
-    }
-    jni_m2_shutdown();
-    rm_rf_dir(int_data.c_str());
-    std::printf("[PASS] test_m2_full_shadowgun_integration\n");
-}
-
 int main(void) {
     test_bionic_path_and_dirs();
     test_dlsym_interposer_and_system_handles();
     test_headless_egl_gles_softfp();
     test_libjnivm_surface_concurrency_and_softfp();
-    test_m2_full_shadowgun_integration();
-    std::printf("ALL M2 BOOT TESTS PASSED\n");
+    std::printf("ALL TALOS RUNTIME UNIT TESTS PASSED\n");
     return 0;
 }

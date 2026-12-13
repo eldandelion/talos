@@ -1,0 +1,62 @@
+# Talos
+
+A game-agnostic Android-to-ARM-Linux (`armeabi-v7a` `softfp` to 32-bit ARM Linux `armhf`) ELF translation layer, Bionic-to-glibc ABI shim, and Unity/NDK runtime host built on `libjnivm` and SDL2.
+
+## Overview
+
+Talos loads unmodified 32-bit Android ARMv7 (`armeabi-v7a`, EABI soft-float ABI) `.so` shared libraries directly inside a native 32-bit ARM Linux (`armhf`, hard-float ABI) process:
+
+- **ELF32 ARM Loader & Resolver (`talos::loader`):** Custom `mmap` loader, relocations (`REL`/`RELA`, TLS), `DT_INIT`/`DT_INIT_ARRAY`, and strict Bionic symbol resolution (`talos_lookup_dynlib`, `talos_dynlib_register`).
+- **Hidden-Visibility Bionic-to-glibc ABI (`talos_abi`):** 32-bit Android Bionic struct layouts (`__sF` stride 84B, `stat64`, `statfs`, `dirent`, `pthread_t`/`pthread_mutex_t`/`pthread_cond_t`/`sem_t`/`pthread_attr_t`, `sigset_t`/`sigaction`, `sigjmp_buf`, `addrinfo`), ARM `softfp` (`aapcs`) <-> `hardfp` (`aapcs-vfp`) math/JNI thunks, Boehm GC signal forwarding, and thread-safe package path redirection.
+- **Android Framework & Unity Runtime (`talos::runtime`):** Configurable `libjnivm` JVM/JNI environment, `UnityPlayer`/`UnityPlayerActivity` lifecycle orchestration, IL2CPP Boehm GC bridge, per-file TSV `SharedPreferences` persistence, custom Activity subclassing, and game hook extension callbacks (`on_modules_loaded`, `on_register_jni`).
+- **Graphics, Audio, Input & CLI (`talos::graphics`, `talos::audio`, `talos::input`, `talos::app`):**
+  - OpenGL ES 2.0/3.x and EGL 1.4 over SDL2 (`KMSDRM`/Mali GBM or desktop OpenGL) plus Mesa Surfaceless offscreen mode (`TALOS_OFFSCREEN=1`).
+  - OpenSL ES 1.0.1 PCM output over SDL2 (`AUDIO_S16LSB`) with dummy/null mode (`TALOS_AUDIO_DUMMY=1`).
+  - SDL2 GameController, keyboard, and touch translation to Android `KeyEvent`/`MotionEvent` (`M5_RSTICK_Z_RZ` or `M5_RSTICK_RX_RY`).
+  - Generic CLI runner (`talos-loader`) and embeddable `talos_run_cli(..., const talos_game_profile_t *)` C API for standalone game wrapper repositories.
+
+## Repository Layout
+
+- `include/loader/` — Public headers (`so_util.h`, `abi_bionic.h`, `m2_runtime.h`, `m3_graphics.h`, `m4_audio.h`, `m5_input.h`, `talos_app.h`, `talos_jni_ext.hpp`)
+- `src/abi/` — Bionic-to-glibc ABI wrappers and ARM assembly helpers (`-fvisibility=hidden`)
+- `src/loader/` — ELF loader, dynamic symbol registry (`dynlib_table.c`), Boehm GC bridge, and `talos_app.c`
+- `src/jni/` — `libjnivm` Android/Unity class hierarchy, `softfp` JNI wrappers, and boot orchestrator
+- `src/graphics/`, `src/audio/`, `src/input/` — SDL2 EGL/GLES, OpenSL ES, and input backends
+- `src/stubs/` — M1 NDK/EGL diagnostic stubs
+- `tools/` — APK/ELF/IL inspection scripts (`inspect_apk.sh`, `audit_android_unity.py`)
+- `tests/` — Asset-free CTest unit and synthetic integration suite
+- `docs/` — Architecture, Bionic ABI, ARMhf cross-build, and game porting documentation
+
+## Quick Start (32-bit `armhf` Docker Environment)
+
+```sh
+docker build -t talos-armhf-buster .
+docker run --rm --platform linux/arm/v7 -v "$PWD":/workspace -w /workspace talos-armhf-buster \
+  bash -lc 'cmake -S . -B build-armhf -DCMAKE_BUILD_TYPE=Release && cmake --build build-armhf -j 4 && (cd build-armhf && ctest --output-on-failure)'
+```
+
+## Integrating a Game Wrapper Repository
+
+Downstream game ports stay in separate repositories and consume Talos via CMake (`add_subdirectory` or `FetchContent`):
+
+```cmake
+set(TALOS_BUILD_CLI OFF CACHE BOOL "" FORCE)
+set(TALOS_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+add_subdirectory(third_party/talos)
+
+add_executable(mygame-loader src/main.cpp)
+target_link_libraries(mygame-loader PRIVATE talos::core)
+```
+
+See [docs/porting-guide.md](docs/porting-guide.md) for configuring `talos_game_profile_t`, custom binary patches (`on_modules_loaded`), and game-specific JNI hooks (`on_register_jni`).
+
+## Documentation
+
+- [Architecture](docs/architecture.md)
+- [Bionic ABI & Softfp Strategy](docs/bionic-abi.md)
+- [ARMhf Cross-Build Guide](docs/build-armhf.md)
+- [Game Porting Guide](docs/porting-guide.md)
+
+## License
+
+Licensed under the MIT License. See [LICENSE](LICENSE). Notice that `third_party/libjnivm` is separately licensed under its own MIT License.

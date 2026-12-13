@@ -17,8 +17,8 @@ typedef enum {
 } m3_backend_t;
 
 typedef struct {
-    int          width;           /* Default 480 (RG351P native width) */
-    int          height;          /* Default 320 (RG351P native height) */
+    int          width;           /* Default 480 */
+    int          height;          /* Default 320 */
     int          gles_major;      /* Default 2 (2 = ES 2.0 compat; 3 = pass-through ES 3.x) */
     int          vsync;           /* 1 = swap interval 1 (default), 0 = swap immediately */
     int          fullscreen;      /* -1 = auto (fullscreen on kmsdrm), 0 = windowed, 1 = fullscreen */
@@ -26,6 +26,7 @@ typedef struct {
     const char  *dump_frames_dir; /* Optional directory for frame_NNNNN.ppm captures */
     int          max_dump_frames; /* 0 = capture all swaps when dump_frames_dir != NULL */
     int          capture_last_rgba; /* 1 = keep latest swapped RGBA frame for readback checks */
+    const char  *window_title;      /* Optional SDL window title (default "Talos") */
 } m3_graphics_config_t;
 
 /* Initialize M3 graphics runtime and backend context (unbound from creator thread). */

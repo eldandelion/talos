@@ -24,7 +24,7 @@ extern "C" {
 #endif
 
 /* --------------------------------------------------------------------------
- * Bionic 32-bit ARM ABI layouts (empirically verified against Shadowgun ELFs)
+ * Bionic 32-bit ARM ABI layouts (empirically verified against Android ARMv7 ELFs)
  * -------------------------------------------------------------------------- */
 
 /* 32-bit ARM Bionic FILE array (__sF): sizeof(FILE) == 84 bytes (0x54).
@@ -275,6 +275,9 @@ ABI_HIDDEN void abi_set_data_root(const char *path);
 ABI_HIDDEN const char *abi_get_data_root(void);
 ABI_HIDDEN void abi_set_obb_root(const char *path);
 ABI_HIDDEN const char *abi_get_obb_root(void);
+ABI_HIDDEN void abi_set_package_name(const char *pkg);
+ABI_HIDDEN const char *abi_get_package_name(void);
+ABI_HIDDEN void abi_set_device_props(const char *model, const char *manufacturer, const char *hardware);
 ABI_HIDDEN int abi_ensure_dir_recursive(const char *path);
 ABI_HIDDEN const char *abi_translate_path(const char *path, char *buf, size_t buf_sz);
 ABI_HIDDEN void abi_record_storage_op(const char *orig_path, const char *translated_path);

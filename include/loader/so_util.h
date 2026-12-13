@@ -89,10 +89,10 @@ void hook_addr(uintptr_t addr, uintptr_t dst);
 /* Exposes PT_ARM_EXIDX tables to __gnu_Unwind_Find_exidx. */
 uintptr_t so_find_exidx(uintptr_t pc, int *pcount);
 
-/* Master Shadowgun Bionic/NDK/EGL/GLES symbol table accessors & runtime registration. */
-const so_default_dynlib *shadowgun_get_dynlib(size_t *out_count);
-uintptr_t shadowgun_lookup_dynlib(const char *name);
-int shadowgun_dynlib_register(const so_default_dynlib *entries, size_t count);
+/* Master Talos Bionic/NDK/EGL/GLES symbol table accessors & runtime registration. */
+const so_default_dynlib *talos_get_dynlib(size_t *out_count);
+uintptr_t talos_lookup_dynlib(const char *name);
+int talos_dynlib_register(const so_default_dynlib *entries, size_t count);
 
 /* Dynamic dlsym interposer hooks (e.g., for il2cpp_init GC_add_roots registration). */
 typedef uintptr_t (*so_dlsym_interposer_fn)(uintptr_t real_addr);

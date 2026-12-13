@@ -1,5 +1,5 @@
-#ifndef SHADOWGUN_JNI_SOFTFP_HOOKS_H
-#define SHADOWGUN_JNI_SOFTFP_HOOKS_H
+#ifndef TALOS_JNI_SOFTFP_HOOKS_H
+#define TALOS_JNI_SOFTFP_HOOKS_H
 
 #include <jni.h>
 
@@ -10,4 +10,4 @@ void jni_install_softfp_hooks(JNINativeInterface &iface);
 /* Returns the captured hardfp JNINativeInterface for host-internal C++ calls. */
 const JNINativeInterface *jni_get_orig_hardfp_interface(void);
 
-#endif /* SHADOWGUN_JNI_SOFTFP_HOOKS_H */
+#endif /* TALOS_JNI_SOFTFP_HOOKS_H */

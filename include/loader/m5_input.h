@@ -35,7 +35,7 @@ extern "C" {
 #define M5_AXIS_GAS               22
 #define M5_AXIS_BRAKE             23
 
-/* Canonical Android KeyCodes for gamepad / RG351P controls */
+/* Canonical Android KeyCodes for gamepad controls */
 #define M5_KEYCODE_BACK           4
 #define M5_KEYCODE_DPAD_UP        19
 #define M5_KEYCODE_DPAD_DOWN      20
@@ -54,13 +54,20 @@ extern "C" {
 #define M5_KEYCODE_BUTTON_START   108
 #define M5_KEYCODE_BUTTON_SELECT  109
 
+typedef enum {
+    M5_RSTICK_Z_RZ  = 0, /* Standard Android InputDevice right stick: AXIS_Z (11) / AXIS_RZ (14) */
+    M5_RSTICK_RX_RY = 1  /* Unity 5.x / Xbox-mapped right stick: AXIS_RX (12) / AXIS_RY (13) */
+} m5_right_stick_mode_t;
+
 typedef struct {
-    int         width;              /* Display width for pointer/touch scaling (default 480) */
-    int         height;             /* Display height for pointer/touch scaling (default 320) */
-    float       stick_deadzone;     /* Normalized deadzone in [0, 0.5] (default 0.08) */
-    const char *controller_db_path; /* Optional path to gamecontrollerdb.txt */
-    int         enable_sdl;         /* 1 = initialize SDL_INIT_GAMECONTROLLER (default 1) */
-    int         virtual_gamepad;    /* 1 = report Xbox 360 profile even when 0 physical pads open */
+    int                   width;              /* Display width for pointer/touch scaling (default 480) */
+    int                   height;             /* Display height for pointer/touch scaling (default 320) */
+    float                 stick_deadzone;     /* Normalized deadzone in [0, 0.5] (default 0.08) */
+    const char           *controller_db_path; /* Optional path to gamecontrollerdb.txt */
+    int                   enable_sdl;         /* 1 = initialize SDL_INIT_GAMECONTROLLER (default 1) */
+    int                   virtual_gamepad;    /* 1 = report virtual gamepad profile even when 0 physical pads open */
+    const char           *gamepad_name;       /* Optional InputDevice.getName() string (default "Generic Gamepad") */
+    m5_right_stick_mode_t right_stick_mode;   /* Right-stick axis mapping (default M5_RSTICK_Z_RZ) */
 } m5_input_config_t;
 
 typedef struct {

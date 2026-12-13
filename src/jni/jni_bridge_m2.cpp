@@ -7,10 +7,10 @@
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <string>
-#include <sys/mman.h>
 #include <unistd.h>
 
 typedef jint (*jni_onload_fn)(void *vm, void *reserved);
@@ -106,11 +106,69 @@ int jni_m2_init(const m2_config_t *cfg) {
         abi_set_obb_root(parent_dir_of(s.obb_path.c_str()).c_str());
     }
 
+    s.package_name = (cfg->package_name && *cfg->package_name) ? cfg->package_name : "com.example.app";
+    if (cfg->activity_class && *cfg->activity_class) {
+        std::string cls = cfg->activity_class;
+        for (char &ch : cls) {
+            if (ch == '.') ch = '/';
+        }
+        s.activity_class = std::move(cls);
+    } else {
+        s.activity_class = "com/unity3d/player/UnityPlayerActivity";
+    }
+    s.version_code = cfg->version_code > 0 ? cfg->version_code : 1;
+    s.version_name = (cfg->version_name && *cfg->version_name) ? cfg->version_name : "1.0";
+    s.display_width = cfg->display_width > 0 ? cfg->display_width : 480;
+    s.display_height = cfg->display_height > 0 ? cfg->display_height : 320;
+    s.display_dpi = cfg->display_dpi > 0 ? cfg->display_dpi : 160;
+
+    if (cfg->device_profile) {
+        const m2_device_profile_t *dp = cfg->device_profile;
+        if (dp->model && *dp->model) s.device_model = dp->model;
+        if (dp->manufacturer && *dp->manufacturer) s.device_mfr = dp->manufacturer;
+        if (dp->device && *dp->device) s.device_name = dp->device;
+        if (dp->hardware && *dp->hardware) s.device_hw = dp->hardware;
+        if (dp->abi && *dp->abi) s.device_abi = dp->abi;
+        if (dp->build_id && *dp->build_id) s.build_id = dp->build_id;
+        if (dp->release && *dp->release) s.build_release = dp->release;
+        if (dp->incremental && *dp->incremental) s.build_incremental = dp->incremental;
+        if (dp->sdk_int > 0) s.build_sdk_int = dp->sdk_int;
+    }
+
+    s.extra_settings.clear();
+    if (cfg->extra_settings && cfg->extra_setting_count > 0) {
+        s.extra_settings.reserve(cfg->extra_setting_count);
+        for (size_t i = 0; i < cfg->extra_setting_count; i++) {
+            const m2_unity_setting_t &in = cfg->extra_settings[i];
+            if (!in.key || !*in.key) continue;
+            M2UnitySetting out;
+            out.key = in.key;
+            out.type = in.type;
+            out.bool_val = (in.bool_val != 0);
+            out.int_val = in.int_val;
+            out.str_val = in.str_val ? in.str_val : "";
+            s.extra_settings.push_back(std::move(out));
+        }
+    }
+
+    s.extra_denied_prefixes.clear();
+    if (cfg->denied_class_prefixes && cfg->denied_class_prefix_count > 0) {
+        s.extra_denied_prefixes.reserve(cfg->denied_class_prefix_count);
+        for (size_t i = 0; i < cfg->denied_class_prefix_count; i++) {
+            if (cfg->denied_class_prefixes[i] && *cfg->denied_class_prefixes[i]) {
+                s.extra_denied_prefixes.emplace_back(cfg->denied_class_prefixes[i]);
+            }
+        }
+    }
+
+    abi_set_package_name(s.package_name.c_str());
+    abi_set_device_props(s.device_model.c_str(), s.device_mfr.c_str(), s.device_hw.c_str());
+
     /* Upgrade EGL/GLESv2 symbols to headless M2 implementation unless M3 already registered them. */
     if (!cfg || !cfg->use_external_egl) {
         size_t n_egl = 0;
         const so_default_dynlib *egl_tbl = egl_gles_m2_get_entries(&n_egl);
-        if (shadowgun_dynlib_register(egl_tbl, n_egl) != 0) {
+        if (talos_dynlib_register(egl_tbl, n_egl) != 0) {
             std::fprintf(stderr, "[M2] FAIL: unable to register headless EGL/GLESv2 table\n");
             return -1;
         }
@@ -122,6 +180,9 @@ int jni_m2_init(const m2_config_t *cfg) {
 
     auto env = g_m2_vm->GetEnv();
     m2_register_all_classes(env.get());
+    if (cfg->on_register_jni) {
+        cfg->on_register_jni(env.get(), cfg->hook_user_data);
+    }
     return 0;
 }
 
@@ -175,53 +236,48 @@ static void clear_pending_jni_exception(JNIEnv *jenv, const char *step) {
     }
 }
 
-/* Bypass broken Umbra 64x64 Z-test for dynamic renderers/LODGroups on ARMv7,
- * leaving static Tome PVS occlusion culling (List 0) active. */
-static void patch_unity_dynamic_umbra_cull(so_module *unity) {
-    if (!unity || !unity->load_base || unity->map_size <= 0x162820u) return;
-    struct PatchSite {
-        uint32_t off;
-        uint32_t orig;
-        uint32_t patched;
-    };
-    static const PatchSite k_sites[] = {
-        { 0x12f7b0u, 0x0a000005u, 0xea000005u }, /* Dynamic lists 1..4 -> FrustumPlanes::CullAABBs */
-        { 0x1627c8u, 0x0a000024u, 0xea000024u }, /* LODGroup Case 1 -> NEON frustum fallback */
-        { 0x16281cu, 0x0a00002cu, 0xea00002cu }, /* LODGroup Case 3 -> frustum fallback */
-    };
-    for (const auto &site : k_sites) {
-        uint32_t cur = *(volatile uint32_t *)(unity->load_base + site.off);
-        if (cur != site.orig) {
-            std::fprintf(stderr, "[M3] WARN: unexpected libunity.so opcode at 0x%x: 0x%08x (expected 0x%08x)\n",
-                         site.off, cur, site.orig);
-            return;
+static so_module *find_module_by_name_or_symbol(so_module *mods, size_t mod_count,
+                                                const char *preferred_name, const char *sym_name) {
+    if (!mods || mod_count == 0) return nullptr;
+    if (preferred_name && *preferred_name) {
+        size_t plen = std::strlen(preferred_name);
+        for (size_t i = 0; i < mod_count; i++) {
+            size_t nlen = std::strlen(mods[i].name);
+            const char *base = std::strrchr(mods[i].name, '/');
+            base = base ? base + 1 : mods[i].name;
+            if (std::strcmp(base, preferred_name) == 0 ||
+                (nlen >= plen && std::strcmp(mods[i].name + nlen - plen, preferred_name) == 0)) {
+                return &mods[i];
+            }
         }
     }
-    long psize_raw = ::sysconf(_SC_PAGESIZE);
-    uintptr_t pmask = (uintptr_t)((psize_raw > 0 ? psize_raw : 4096) - 1);
-    size_t psize = (size_t)(pmask + 1u);
-    for (const auto &site : k_sites) {
-        uintptr_t addr = unity->load_base + site.off;
-        uintptr_t page = addr & ~pmask;
-        if (::mprotect((void *)page, psize, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
-            std::perror("[M3] mprotect RWX failed for Umbra patch");
-            return;
+    if (sym_name && *sym_name) {
+        for (size_t i = 0; i < mod_count; i++) {
+            if (so_symbol(&mods[i], sym_name) != 0) {
+                return &mods[i];
+            }
         }
-        *(volatile uint32_t *)addr = site.patched;
-        __builtin___clear_cache((char *)addr, (char *)addr + sizeof(uint32_t));
-        ::mprotect((void *)page, psize, PROT_READ | PROT_EXEC);
     }
-    std::printf("[M3] Patched dynamic Umbra culling -> frustum fallback (static PVS preserved)\n");
+    return nullptr;
 }
 
-int jni_m2_boot_and_run(so_module mods[3], const m2_config_t *cfg) {
-    if (!g_m2_vm || !mods || !cfg) return -1;
+int jni_m2_boot_and_run(so_module *mods, size_t mod_count, const m2_config_t *cfg) {
+    if (!g_m2_vm || !mods || mod_count == 0 || !cfg) return -1;
 
-    if (gc_bridge_init(&mods[2]) != 0) {
-        return -1;
+    bool has_gc = false;
+    so_module *il2cpp_mod = find_module_by_name_or_symbol(mods, mod_count, cfg->il2cpp_lib_name, "il2cpp_init");
+    if (il2cpp_mod && so_symbol(il2cpp_mod, "il2cpp_init") != 0) {
+        if (gc_bridge_init(il2cpp_mod) != 0) {
+            return -1;
+        }
+        has_gc = true;
     }
-    if (!cfg->keep_occlusion_culling) {
-        patch_unity_dynamic_umbra_cull(&mods[1]);
+
+    if (cfg->on_modules_loaded) {
+        if (cfg->on_modules_loaded(mods, mod_count, cfg->hook_user_data) != 0) {
+            std::fprintf(stderr, "[M2] FAIL: on_modules_loaded hook failed\n");
+            return -1;
+        }
     }
 
     auto env = g_m2_vm->GetEnv();
@@ -229,10 +285,12 @@ int jni_m2_boot_and_run(so_module mods[3], const m2_config_t *cfg) {
     void *jvm = jni_m2_get_javavm_softfp();
     M2RuntimeState &s = m2_runtime_state();
 
-    /* Step 1: libmain.so JNI_OnLoad -> registers NativeLoader */
-    jni_onload_fn main_onload = (jni_onload_fn)so_symbol(&mods[0], "JNI_OnLoad");
+    /* Step 1: Call JNI_OnLoad on libmain.so (or first module exporting JNI_OnLoad) -> registers NativeLoader */
+    so_module *main_mod = find_module_by_name_or_symbol(mods, mod_count, "libmain.so", "JNI_OnLoad");
+    if (!main_mod) main_mod = &mods[0];
+    jni_onload_fn main_onload = (jni_onload_fn)so_symbol(main_mod, "JNI_OnLoad");
     if (!main_onload || main_onload(jvm, nullptr) != JNI_VERSION_1_6) {
-        std::fprintf(stderr, "[M2] FAIL: libmain.so JNI_OnLoad failed\n");
+        std::fprintf(stderr, "[M2] FAIL: %s JNI_OnLoad failed\n", main_mod->name);
         return -1;
     }
 
@@ -405,7 +463,7 @@ int jni_m2_boot_and_run(so_module mods[3], const m2_config_t *cfg) {
     }
 
     /* Step 8: Verify Boehm GC root registration & full stop-the-world GC cycle */
-    if (gc_bridge_verify_roots_and_collect() != 0) {
+    if (has_gc && gc_bridge_verify_roots_and_collect() != 0) {
         std::fprintf(stderr, "[M2] FAIL: Boehm GC root/collection verification failed\n");
         try {
             if (m_done) m_done->invoke(*jenv, up_obj.get());

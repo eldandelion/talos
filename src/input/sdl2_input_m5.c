@@ -14,6 +14,7 @@
 static pthread_mutex_t   g_in_mtx = PTHREAD_MUTEX_INITIALIZER;
 static int               g_initialized = 0;
 static m5_input_config_t g_cfg;
+static char g_gamepad_name[128] = "Generic Gamepad";
 static int               g_sdl_owned = 0;
 
 static SDL_GameController *g_controllers[M5_MAX_CONTROLLERS];
@@ -336,18 +337,18 @@ static void handle_controller_axis(const SDL_ControllerAxisEvent *e) {
         }
         case SDL_CONTROLLER_AXIS_RIGHTX: {
             float v = apply_deadzone(raw, dz);
-            /* Unity 5.3.8 Android Axis 3 (HorizontalView) reads MotionEvent AXIS_RX (12) */
-            if ((v == 0.0f && g_axes[M5_AXIS_RX] != 0.0f) || fabsf(v - g_axes[M5_AXIS_RX]) > 1e-3f) {
-                g_axes[M5_AXIS_RX] = v;
+            int axis = (g_cfg.right_stick_mode == M5_RSTICK_RX_RY) ? M5_AXIS_RX : M5_AXIS_Z;
+            if ((v == 0.0f && g_axes[axis] != 0.0f) || fabsf(v - g_axes[axis]) > 1e-3f) {
+                g_axes[axis] = v;
                 push_joy_motion_locked(1);
             }
             break;
         }
         case SDL_CONTROLLER_AXIS_RIGHTY: {
             float v = apply_deadzone(raw, dz);
-            /* Unity 5.3.8 Android Axis 4 (VerticalView) reads MotionEvent AXIS_RY (13) */
-            if ((v == 0.0f && g_axes[M5_AXIS_RY] != 0.0f) || fabsf(v - g_axes[M5_AXIS_RY]) > 1e-3f) {
-                g_axes[M5_AXIS_RY] = v;
+            int axis = (g_cfg.right_stick_mode == M5_RSTICK_RX_RY) ? M5_AXIS_RY : M5_AXIS_RZ;
+            if ((v == 0.0f && g_axes[axis] != 0.0f) || fabsf(v - g_axes[axis]) > 1e-3f) {
+                g_axes[axis] = v;
                 push_joy_motion_locked(1);
             }
             break;
@@ -494,6 +495,10 @@ int m5_input_init(const m5_input_config_t *cfg) {
     g_cfg.controller_db_path = NULL;
     g_cfg.enable_sdl = cfg ? cfg->enable_sdl : 1;
     g_cfg.virtual_gamepad = cfg ? cfg->virtual_gamepad : 1;
+    snprintf(g_gamepad_name, sizeof(g_gamepad_name), "%s",
+             (cfg && cfg->gamepad_name && cfg->gamepad_name[0]) ? cfg->gamepad_name : "Generic Gamepad");
+    g_cfg.gamepad_name = g_gamepad_name;
+    g_cfg.right_stick_mode = cfg ? cfg->right_stick_mode : M5_RSTICK_Z_RZ;
     int enable_sdl = g_cfg.enable_sdl;
 
     memset(g_controllers, 0, sizeof(g_controllers));
@@ -730,8 +735,7 @@ int m5_input_is_gamepad_present(void) {
 
 const char *m5_input_get_gamepad_name(int device_id) {
     (void)device_id;
-    /* Exact preset name in Shadowgun's global-metadata.dat InputManager */
-    return "Microsoft X-Box 360 pad";
+    return g_gamepad_name;
 }
 
 void m5_input_notify_injected(void) {

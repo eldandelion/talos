@@ -311,7 +311,8 @@ static GLuint       g_default_depth_rbo = 0;
 static char g_vendor_str[128] = "Unknown";
 static char g_renderer_str[256] = "Unknown";
 static char g_host_version_str[256] = "OpenGL ES 2.0";
-static char g_es2_version_str[300] = "OpenGL ES 2.0 (Shadowgun M3)";
+static char g_es2_version_str[300] = "OpenGL ES 2.0 (Talos)";
+static char g_window_title[128] = "Talos";
 static char g_es2_glsl_str[128] = "OpenGL ES GLSL ES 1.00";
 static char g_host_glsl_str[128] = "OpenGL ES GLSL ES 1.00";
 static char g_es2_ext_str[2048] = "";
@@ -670,7 +671,7 @@ static int init_sdl2_backend(void) {
             SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, k_profiles[i][4] == 24 ? 8 : 0);
             SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 
-            g_sdl_win = SDL_CreateWindow("Shadowgun",
+            g_sdl_win = SDL_CreateWindow(g_window_title,
                                          SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
                                          g_cfg.width, g_cfg.height, win_flags);
             if (!g_sdl_win) continue;
@@ -735,7 +736,7 @@ static int init_sdl2_backend(void) {
                 ar, ag, ab, aa, ad, as, amaj, amin, g_host_version_str);
     }
 
-    /* Release creator-thread ownership so UnityMain can bind cleanly on RG351P Mali GBM */
+    /* Release creator-thread ownership so UnityMain can bind cleanly on Mali GBM */
     SDL_GL_MakeCurrent(g_sdl_win, NULL);
     return 0;
 }
@@ -1016,7 +1017,7 @@ static ABI_SOFTFP const char *m3_eglQueryString(EGLDisplay dpy, EGLint name) {
     tls_egl_err = M3_EGL_SUCCESS;
     switch (name) {
         case M3_EGL_VENDOR:      return g_active_backend == M3_BACKEND_SDL2 ? "ARM Mali / SDL2" : "Mesa Surfaceless";
-        case M3_EGL_VERSION:     return "1.4 Shadowgun M3";
+        case M3_EGL_VERSION:     return "1.4 Talos";
         case M3_EGL_CLIENT_APIS: return "OpenGL_ES";
         case M3_EGL_EXTENSIONS:  return "";
         default:
@@ -1868,11 +1869,14 @@ int m3_graphics_init(const m3_graphics_config_t *cfg) {
     g_cfg.dump_frames_dir = (cfg && cfg->dump_frames_dir) ? cfg->dump_frames_dir : NULL;
     g_cfg.max_dump_frames = cfg ? cfg->max_dump_frames : 0;
     g_cfg.capture_last_rgba = cfg ? cfg->capture_last_rgba : 0;
+    snprintf(g_window_title, sizeof(g_window_title), "%s",
+             (cfg && cfg->window_title && cfg->window_title[0]) ? cfg->window_title : "Talos");
+    g_cfg.window_title = g_window_title;
 
-    if (getenv("SHADOWGUN_OFFSCREEN") && g_cfg.backend == M3_BACKEND_AUTO) {
+    if (getenv("TALOS_OFFSCREEN") && g_cfg.backend == M3_BACKEND_AUTO) {
         g_cfg.backend = M3_BACKEND_MESA_SURFACELESS;
     }
-    g_gl_audit = (getenv("SHADOWGUN_GL_AUDIT") && atoi(getenv("SHADOWGUN_GL_AUDIT")) > 0) ? 1 : 0;
+    g_gl_audit = (getenv("TALOS_GL_AUDIT") && atoi(getenv("TALOS_GL_AUDIT")) > 0) ? 1 : 0;
     g_audit_err_logs = 0;
     g_audit_tex_img = g_audit_comp_tex_img = g_audit_comp_tex_sub = 0;
     g_audit_tex_storage = g_audit_gen_mip = g_audit_tex_parami = 0;
