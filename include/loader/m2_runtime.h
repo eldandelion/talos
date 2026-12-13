@@ -43,7 +43,7 @@ typedef struct {
     const char *dump_jni_path;
     int         frames; /* >0: N frames, 0: continuous until quit/kill, <0: default 5 */
     int         use_external_egl; /* 1 = caller registered M3 EGL/GLES backend */
-    int         keep_occlusion_culling; /* 0 (default) = disable Umbra culling on ARMv7 */
+    int         keep_occlusion_culling; /* 0 (default) = bypass broken dynamic Umbra Z-test while keeping static PVS */
     void      (*on_frame_poll)(int *out_quit_requested);
     uint32_t  (*get_swap_count)(void);
     uint32_t  (*get_draw_count)(void);

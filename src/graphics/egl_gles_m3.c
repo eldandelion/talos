@@ -266,6 +266,40 @@ static host_gl_clear_t         p_glClear = NULL;
 static host_gl_draw_arrays_t   p_glDrawArrays = NULL;
 static host_gl_draw_elements_t p_glDrawElements = NULL;
 
+/* Pre-resolved float-by-value host GL entrypoints (eliminates hot-path cache mutex/strcmp) */
+static host_gl_4f_t         p_glClearColor = NULL;
+static host_gl_4f_t         p_glBlendColor = NULL;
+static host_gl_1f_t         p_glClearDepthf = NULL;
+static host_gl_1f_t         p_glLineWidth = NULL;
+static host_gl_2f_t         p_glDepthRangef = NULL;
+static host_gl_2f_t         p_glPolygonOffset = NULL;
+static host_gl_sample_cov_t p_glSampleCoverage = NULL;
+static host_gl_tex_paramf_t p_glTexParameterf = NULL;
+static host_gl_tex_paramf_t p_glSamplerParameterf = NULL;
+static host_gl_uniform1f_t  p_glUniform1f = NULL;
+static host_gl_uniform2f_t  p_glUniform2f = NULL;
+static host_gl_uniform3f_t  p_glUniform3f = NULL;
+static host_gl_uniform4f_t  p_glUniform4f = NULL;
+static host_gl_vattrib1f_t  p_glVertexAttrib1f = NULL;
+static host_gl_vattrib2f_t  p_glVertexAttrib2f = NULL;
+static host_gl_vattrib3f_t  p_glVertexAttrib3f = NULL;
+static host_gl_vattrib4f_t  p_glVertexAttrib4f = NULL;
+static host_gl_clear_buf_fi_t p_glClearBufferfi = NULL;
+static host_gl_prog_u1f_t   p_glProgramUniform1f = NULL;
+static host_gl_prog_u2f_t   p_glProgramUniform2f = NULL;
+static host_gl_prog_u3f_t   p_glProgramUniform3f = NULL;
+static host_gl_prog_u4f_t   p_glProgramUniform4f = NULL;
+static host_gl_1f_t         p_glMinSampleShading = NULL;
+static host_gl_poff_clamp_t p_glPolygonOffsetClampEXT = NULL;
+static host_gl_prog_u1f_t   p_glProgramUniform1fEXT = NULL;
+static host_gl_prog_u2f_t   p_glProgramUniform2fEXT = NULL;
+static host_gl_prog_u3f_t   p_glProgramUniform3fEXT = NULL;
+static host_gl_prog_u4f_t   p_glProgramUniform4fEXT = NULL;
+static host_gl_1f_t         p_glMinSampleShadingOES = NULL;
+static host_gl_prim_bbox_t  p_glPrimitiveBoundingBox = NULL;
+static host_gl_prim_bbox_t  p_glPrimitiveBoundingBoxEXT = NULL;
+static host_gl_prim_bbox_t  p_glPrimitiveBoundingBoxOES = NULL;
+
 static m3_surface_t      g_surfaces[M3_MAX_SURFACES];
 static m3_context_t      g_contexts[M3_MAX_CONTEXTS];
 static m3_deferred_fbo_t g_deferred_fbos[M3_MAX_DEFERRED_FBOS];
@@ -405,6 +439,39 @@ static void resolve_core_host_gl(void) {
     p_glClear                  = (host_gl_clear_t)host_gles_symbol("glClear");
     p_glDrawArrays             = (host_gl_draw_arrays_t)host_gles_symbol("glDrawArrays");
     p_glDrawElements           = (host_gl_draw_elements_t)host_gles_symbol("glDrawElements");
+
+    p_glClearColor             = (host_gl_4f_t)host_gles_symbol("glClearColor");
+    p_glBlendColor             = (host_gl_4f_t)host_gles_symbol("glBlendColor");
+    p_glClearDepthf            = (host_gl_1f_t)host_gles_symbol("glClearDepthf");
+    p_glLineWidth              = (host_gl_1f_t)host_gles_symbol("glLineWidth");
+    p_glDepthRangef            = (host_gl_2f_t)host_gles_symbol("glDepthRangef");
+    p_glPolygonOffset          = (host_gl_2f_t)host_gles_symbol("glPolygonOffset");
+    p_glSampleCoverage         = (host_gl_sample_cov_t)host_gles_symbol("glSampleCoverage");
+    p_glTexParameterf          = (host_gl_tex_paramf_t)host_gles_symbol("glTexParameterf");
+    p_glSamplerParameterf      = (host_gl_tex_paramf_t)host_gles_symbol("glSamplerParameterf");
+    p_glUniform1f              = (host_gl_uniform1f_t)host_gles_symbol("glUniform1f");
+    p_glUniform2f              = (host_gl_uniform2f_t)host_gles_symbol("glUniform2f");
+    p_glUniform3f              = (host_gl_uniform3f_t)host_gles_symbol("glUniform3f");
+    p_glUniform4f              = (host_gl_uniform4f_t)host_gles_symbol("glUniform4f");
+    p_glVertexAttrib1f         = (host_gl_vattrib1f_t)host_gles_symbol("glVertexAttrib1f");
+    p_glVertexAttrib2f         = (host_gl_vattrib2f_t)host_gles_symbol("glVertexAttrib2f");
+    p_glVertexAttrib3f         = (host_gl_vattrib3f_t)host_gles_symbol("glVertexAttrib3f");
+    p_glVertexAttrib4f         = (host_gl_vattrib4f_t)host_gles_symbol("glVertexAttrib4f");
+    p_glClearBufferfi          = (host_gl_clear_buf_fi_t)host_gles_symbol("glClearBufferfi");
+    p_glProgramUniform1f       = (host_gl_prog_u1f_t)host_gles_symbol("glProgramUniform1f");
+    p_glProgramUniform2f       = (host_gl_prog_u2f_t)host_gles_symbol("glProgramUniform2f");
+    p_glProgramUniform3f       = (host_gl_prog_u3f_t)host_gles_symbol("glProgramUniform3f");
+    p_glProgramUniform4f       = (host_gl_prog_u4f_t)host_gles_symbol("glProgramUniform4f");
+    p_glMinSampleShading       = (host_gl_1f_t)host_gles_symbol("glMinSampleShading");
+    p_glPolygonOffsetClampEXT  = (host_gl_poff_clamp_t)host_gles_symbol("glPolygonOffsetClampEXT");
+    p_glProgramUniform1fEXT    = (host_gl_prog_u1f_t)host_gles_symbol("glProgramUniform1fEXT");
+    p_glProgramUniform2fEXT    = (host_gl_prog_u2f_t)host_gles_symbol("glProgramUniform2fEXT");
+    p_glProgramUniform3fEXT    = (host_gl_prog_u3f_t)host_gles_symbol("glProgramUniform3fEXT");
+    p_glProgramUniform4fEXT    = (host_gl_prog_u4f_t)host_gles_symbol("glProgramUniform4fEXT");
+    p_glMinSampleShadingOES    = (host_gl_1f_t)host_gles_symbol("glMinSampleShadingOES");
+    p_glPrimitiveBoundingBox   = (host_gl_prim_bbox_t)host_gles_symbol("glPrimitiveBoundingBox");
+    p_glPrimitiveBoundingBoxEXT = (host_gl_prim_bbox_t)host_gles_symbol("glPrimitiveBoundingBoxEXT");
+    p_glPrimitiveBoundingBoxOES = (host_gl_prim_bbox_t)host_gles_symbol("glPrimitiveBoundingBoxOES");
 }
 
 static int has_token_in_ext_list(const char *exts, const char *tok) {
@@ -1458,135 +1525,103 @@ static ABI_SOFTFP void m3_glDrawElements(GLenum mode, GLsizei count, GLenum type
 
 /* Float-by-value softfp <-> hardfp trampolines */
 static ABI_SOFTFP void m3_glClearColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a) {
-    host_gl_4f_t fn = (host_gl_4f_t)cached_host_gles_symbol("glClearColor");
-    if (fn) fn(r, g, b, a);
+    if (p_glClearColor) p_glClearColor(r, g, b, a);
 }
 static ABI_SOFTFP void m3_glBlendColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a) {
-    host_gl_4f_t fn = (host_gl_4f_t)cached_host_gles_symbol("glBlendColor");
-    if (fn) fn(r, g, b, a);
+    if (p_glBlendColor) p_glBlendColor(r, g, b, a);
 }
 static ABI_SOFTFP void m3_glClearDepthf(GLfloat d) {
-    host_gl_1f_t fn = (host_gl_1f_t)cached_host_gles_symbol("glClearDepthf");
-    if (fn) fn(d);
+    if (p_glClearDepthf) p_glClearDepthf(d);
 }
 static ABI_SOFTFP void m3_glLineWidth(GLfloat w) {
-    host_gl_1f_t fn = (host_gl_1f_t)cached_host_gles_symbol("glLineWidth");
-    if (fn) fn(w);
+    if (p_glLineWidth) p_glLineWidth(w);
 }
 static ABI_SOFTFP void m3_glDepthRangef(GLfloat n, GLfloat f) {
-    host_gl_2f_t fn = (host_gl_2f_t)cached_host_gles_symbol("glDepthRangef");
-    if (fn) fn(n, f);
+    if (p_glDepthRangef) p_glDepthRangef(n, f);
 }
 static ABI_SOFTFP void m3_glPolygonOffset(GLfloat factor, GLfloat units) {
-    host_gl_2f_t fn = (host_gl_2f_t)cached_host_gles_symbol("glPolygonOffset");
-    if (fn) fn(factor, units);
+    if (p_glPolygonOffset) p_glPolygonOffset(factor, units);
 }
 static ABI_SOFTFP void m3_glSampleCoverage(GLclampf value, GLboolean invert) {
-    host_gl_sample_cov_t fn = (host_gl_sample_cov_t)cached_host_gles_symbol("glSampleCoverage");
-    if (fn) fn(value, invert);
+    if (p_glSampleCoverage) p_glSampleCoverage(value, invert);
 }
 static ABI_SOFTFP void m3_glTexParameterf(GLenum target, GLenum pname, GLfloat param) {
-    host_gl_tex_paramf_t fn = (host_gl_tex_paramf_t)cached_host_gles_symbol("glTexParameterf");
-    if (fn) fn(target, pname, param);
+    if (p_glTexParameterf) p_glTexParameterf(target, pname, param);
 }
 static ABI_SOFTFP void m3_glSamplerParameterf(GLuint sampler, GLenum pname, GLfloat param) {
-    host_gl_tex_paramf_t fn = (host_gl_tex_paramf_t)cached_host_gles_symbol("glSamplerParameterf");
-    if (fn) fn(sampler, pname, param);
+    if (p_glSamplerParameterf) p_glSamplerParameterf(sampler, pname, param);
 }
 static ABI_SOFTFP void m3_glUniform1f(GLint loc, GLfloat v0) {
-    host_gl_uniform1f_t fn = (host_gl_uniform1f_t)cached_host_gles_symbol("glUniform1f");
-    if (fn) fn(loc, v0);
+    if (p_glUniform1f) p_glUniform1f(loc, v0);
 }
 static ABI_SOFTFP void m3_glUniform2f(GLint loc, GLfloat v0, GLfloat v1) {
-    host_gl_uniform2f_t fn = (host_gl_uniform2f_t)cached_host_gles_symbol("glUniform2f");
-    if (fn) fn(loc, v0, v1);
+    if (p_glUniform2f) p_glUniform2f(loc, v0, v1);
 }
 static ABI_SOFTFP void m3_glUniform3f(GLint loc, GLfloat v0, GLfloat v1, GLfloat v2) {
-    host_gl_uniform3f_t fn = (host_gl_uniform3f_t)cached_host_gles_symbol("glUniform3f");
-    if (fn) fn(loc, v0, v1, v2);
+    if (p_glUniform3f) p_glUniform3f(loc, v0, v1, v2);
 }
 static ABI_SOFTFP void m3_glUniform4f(GLint loc, GLfloat v0, GLfloat v1, GLfloat v2, GLfloat v3) {
-    host_gl_uniform4f_t fn = (host_gl_uniform4f_t)cached_host_gles_symbol("glUniform4f");
-    if (fn) fn(loc, v0, v1, v2, v3);
+    if (p_glUniform4f) p_glUniform4f(loc, v0, v1, v2, v3);
 }
 static ABI_SOFTFP void m3_glVertexAttrib1f(GLuint index, GLfloat x) {
-    host_gl_vattrib1f_t fn = (host_gl_vattrib1f_t)cached_host_gles_symbol("glVertexAttrib1f");
-    if (fn) fn(index, x);
+    if (p_glVertexAttrib1f) p_glVertexAttrib1f(index, x);
 }
 static ABI_SOFTFP void m3_glVertexAttrib2f(GLuint index, GLfloat x, GLfloat y) {
-    host_gl_vattrib2f_t fn = (host_gl_vattrib2f_t)cached_host_gles_symbol("glVertexAttrib2f");
-    if (fn) fn(index, x, y);
+    if (p_glVertexAttrib2f) p_glVertexAttrib2f(index, x, y);
 }
 static ABI_SOFTFP void m3_glVertexAttrib3f(GLuint index, GLfloat x, GLfloat y, GLfloat z) {
-    host_gl_vattrib3f_t fn = (host_gl_vattrib3f_t)cached_host_gles_symbol("glVertexAttrib3f");
-    if (fn) fn(index, x, y, z);
+    if (p_glVertexAttrib3f) p_glVertexAttrib3f(index, x, y, z);
 }
 static ABI_SOFTFP void m3_glVertexAttrib4f(GLuint index, GLfloat x, GLfloat y, GLfloat z, GLfloat w) {
-    host_gl_vattrib4f_t fn = (host_gl_vattrib4f_t)cached_host_gles_symbol("glVertexAttrib4f");
-    if (fn) fn(index, x, y, z, w);
+    if (p_glVertexAttrib4f) p_glVertexAttrib4f(index, x, y, z, w);
 }
 static ABI_SOFTFP void m3_glClearBufferfi(GLenum buffer, GLint drawbuffer, GLfloat depth, GLint stencil) {
-    host_gl_clear_buf_fi_t fn = (host_gl_clear_buf_fi_t)cached_host_gles_symbol("glClearBufferfi");
-    if (fn) fn(buffer, drawbuffer, depth, stencil);
+    if (p_glClearBufferfi) p_glClearBufferfi(buffer, drawbuffer, depth, stencil);
 }
 static ABI_SOFTFP void m3_glProgramUniform1f(GLuint prog, GLint loc, GLfloat v0) {
-    host_gl_prog_u1f_t fn = (host_gl_prog_u1f_t)cached_host_gles_symbol("glProgramUniform1f");
-    if (fn) fn(prog, loc, v0);
+    if (p_glProgramUniform1f) p_glProgramUniform1f(prog, loc, v0);
 }
 static ABI_SOFTFP void m3_glProgramUniform2f(GLuint prog, GLint loc, GLfloat v0, GLfloat v1) {
-    host_gl_prog_u2f_t fn = (host_gl_prog_u2f_t)cached_host_gles_symbol("glProgramUniform2f");
-    if (fn) fn(prog, loc, v0, v1);
+    if (p_glProgramUniform2f) p_glProgramUniform2f(prog, loc, v0, v1);
 }
 static ABI_SOFTFP void m3_glProgramUniform3f(GLuint prog, GLint loc, GLfloat v0, GLfloat v1, GLfloat v2) {
-    host_gl_prog_u3f_t fn = (host_gl_prog_u3f_t)cached_host_gles_symbol("glProgramUniform3f");
-    if (fn) fn(prog, loc, v0, v1, v2);
+    if (p_glProgramUniform3f) p_glProgramUniform3f(prog, loc, v0, v1, v2);
 }
 static ABI_SOFTFP void m3_glProgramUniform4f(GLuint prog, GLint loc, GLfloat v0, GLfloat v1, GLfloat v2, GLfloat v3) {
-    host_gl_prog_u4f_t fn = (host_gl_prog_u4f_t)cached_host_gles_symbol("glProgramUniform4f");
-    if (fn) fn(prog, loc, v0, v1, v2, v3);
+    if (p_glProgramUniform4f) p_glProgramUniform4f(prog, loc, v0, v1, v2, v3);
 }
 static ABI_SOFTFP void m3_glMinSampleShading(GLfloat val) {
-    host_gl_1f_t fn = (host_gl_1f_t)cached_host_gles_symbol("glMinSampleShading");
-    if (fn) fn(val);
+    if (p_glMinSampleShading) p_glMinSampleShading(val);
 }
 static ABI_SOFTFP void m3_glPolygonOffsetClampEXT(GLfloat factor, GLfloat units, GLfloat clamp) {
-    host_gl_poff_clamp_t fn = (host_gl_poff_clamp_t)cached_host_gles_symbol("glPolygonOffsetClampEXT");
-    if (fn) fn(factor, units, clamp);
+    if (p_glPolygonOffsetClampEXT) p_glPolygonOffsetClampEXT(factor, units, clamp);
 }
 static ABI_SOFTFP void m3_glProgramUniform1fEXT(GLuint prog, GLint loc, GLfloat v0) {
-    host_gl_prog_u1f_t fn = (host_gl_prog_u1f_t)cached_host_gles_symbol("glProgramUniform1fEXT");
-    if (fn) fn(prog, loc, v0);
+    if (p_glProgramUniform1fEXT) p_glProgramUniform1fEXT(prog, loc, v0);
 }
 static ABI_SOFTFP void m3_glProgramUniform2fEXT(GLuint prog, GLint loc, GLfloat v0, GLfloat v1) {
-    host_gl_prog_u2f_t fn = (host_gl_prog_u2f_t)cached_host_gles_symbol("glProgramUniform2fEXT");
-    if (fn) fn(prog, loc, v0, v1);
+    if (p_glProgramUniform2fEXT) p_glProgramUniform2fEXT(prog, loc, v0, v1);
 }
 static ABI_SOFTFP void m3_glProgramUniform3fEXT(GLuint prog, GLint loc, GLfloat v0, GLfloat v1, GLfloat v2) {
-    host_gl_prog_u3f_t fn = (host_gl_prog_u3f_t)cached_host_gles_symbol("glProgramUniform3fEXT");
-    if (fn) fn(prog, loc, v0, v1, v2);
+    if (p_glProgramUniform3fEXT) p_glProgramUniform3fEXT(prog, loc, v0, v1, v2);
 }
 static ABI_SOFTFP void m3_glProgramUniform4fEXT(GLuint prog, GLint loc, GLfloat v0, GLfloat v1, GLfloat v2, GLfloat v3) {
-    host_gl_prog_u4f_t fn = (host_gl_prog_u4f_t)cached_host_gles_symbol("glProgramUniform4fEXT");
-    if (fn) fn(prog, loc, v0, v1, v2, v3);
+    if (p_glProgramUniform4fEXT) p_glProgramUniform4fEXT(prog, loc, v0, v1, v2, v3);
 }
 static ABI_SOFTFP void m3_glMinSampleShadingOES(GLfloat val) {
-    host_gl_1f_t fn = (host_gl_1f_t)cached_host_gles_symbol("glMinSampleShadingOES");
-    if (fn) fn(val);
+    if (p_glMinSampleShadingOES) p_glMinSampleShadingOES(val);
 }
 static ABI_SOFTFP void m3_glPrimitiveBoundingBox(GLfloat minX, GLfloat minY, GLfloat minZ, GLfloat minW,
                                                 GLfloat maxX, GLfloat maxY, GLfloat maxZ, GLfloat maxW) {
-    host_gl_prim_bbox_t fn = (host_gl_prim_bbox_t)cached_host_gles_symbol("glPrimitiveBoundingBox");
-    if (fn) fn(minX, minY, minZ, minW, maxX, maxY, maxZ, maxW);
+    if (p_glPrimitiveBoundingBox) p_glPrimitiveBoundingBox(minX, minY, minZ, minW, maxX, maxY, maxZ, maxW);
 }
 static ABI_SOFTFP void m3_glPrimitiveBoundingBoxEXT(GLfloat minX, GLfloat minY, GLfloat minZ, GLfloat minW,
                                                    GLfloat maxX, GLfloat maxY, GLfloat maxZ, GLfloat maxW) {
-    host_gl_prim_bbox_t fn = (host_gl_prim_bbox_t)cached_host_gles_symbol("glPrimitiveBoundingBoxEXT");
-    if (fn) fn(minX, minY, minZ, minW, maxX, maxY, maxZ, maxW);
+    if (p_glPrimitiveBoundingBoxEXT) p_glPrimitiveBoundingBoxEXT(minX, minY, minZ, minW, maxX, maxY, maxZ, maxW);
 }
 static ABI_SOFTFP void m3_glPrimitiveBoundingBoxOES(GLfloat minX, GLfloat minY, GLfloat minZ, GLfloat minW,
                                                    GLfloat maxX, GLfloat maxY, GLfloat maxZ, GLfloat maxW) {
-    host_gl_prim_bbox_t fn = (host_gl_prim_bbox_t)cached_host_gles_symbol("glPrimitiveBoundingBoxOES");
-    if (fn) fn(minX, minY, minZ, minW, maxX, maxY, maxZ, maxW);
+    if (p_glPrimitiveBoundingBoxOES) p_glPrimitiveBoundingBoxOES(minX, minY, minZ, minW, maxX, maxY, maxZ, maxW);
 }
 
 /* --------------------------------------------------------------------------
@@ -1978,6 +2013,38 @@ void m3_graphics_shutdown(void) {
     p_glClear = NULL;
     p_glDrawArrays = NULL;
     p_glDrawElements = NULL;
+    p_glClearColor = NULL;
+    p_glBlendColor = NULL;
+    p_glClearDepthf = NULL;
+    p_glLineWidth = NULL;
+    p_glDepthRangef = NULL;
+    p_glPolygonOffset = NULL;
+    p_glSampleCoverage = NULL;
+    p_glTexParameterf = NULL;
+    p_glSamplerParameterf = NULL;
+    p_glUniform1f = NULL;
+    p_glUniform2f = NULL;
+    p_glUniform3f = NULL;
+    p_glUniform4f = NULL;
+    p_glVertexAttrib1f = NULL;
+    p_glVertexAttrib2f = NULL;
+    p_glVertexAttrib3f = NULL;
+    p_glVertexAttrib4f = NULL;
+    p_glClearBufferfi = NULL;
+    p_glProgramUniform1f = NULL;
+    p_glProgramUniform2f = NULL;
+    p_glProgramUniform3f = NULL;
+    p_glProgramUniform4f = NULL;
+    p_glMinSampleShading = NULL;
+    p_glPolygonOffsetClampEXT = NULL;
+    p_glProgramUniform1fEXT = NULL;
+    p_glProgramUniform2fEXT = NULL;
+    p_glProgramUniform3fEXT = NULL;
+    p_glProgramUniform4fEXT = NULL;
+    p_glMinSampleShadingOES = NULL;
+    p_glPrimitiveBoundingBox = NULL;
+    p_glPrimitiveBoundingBoxEXT = NULL;
+    p_glPrimitiveBoundingBoxOES = NULL;
 
     pthread_mutex_lock(&g_frame_mtx);
     free(g_last_rgba);

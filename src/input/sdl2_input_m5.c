@@ -320,7 +320,7 @@ static void handle_controller_axis(const SDL_ControllerAxisEvent *e) {
     switch (e->axis) {
         case SDL_CONTROLLER_AXIS_LEFTX: {
             float v = apply_deadzone(raw, dz);
-            if (fabsf(v - g_axes[M5_AXIS_X]) > 1e-5f) {
+            if ((v == 0.0f && g_axes[M5_AXIS_X] != 0.0f) || fabsf(v - g_axes[M5_AXIS_X]) > 1e-3f) {
                 g_axes[M5_AXIS_X] = v;
                 push_joy_motion_locked(1);
             }
@@ -328,7 +328,7 @@ static void handle_controller_axis(const SDL_ControllerAxisEvent *e) {
         }
         case SDL_CONTROLLER_AXIS_LEFTY: {
             float v = apply_deadzone(raw, dz);
-            if (fabsf(v - g_axes[M5_AXIS_Y]) > 1e-5f) {
+            if ((v == 0.0f && g_axes[M5_AXIS_Y] != 0.0f) || fabsf(v - g_axes[M5_AXIS_Y]) > 1e-3f) {
                 g_axes[M5_AXIS_Y] = v;
                 push_joy_motion_locked(1);
             }
@@ -337,7 +337,7 @@ static void handle_controller_axis(const SDL_ControllerAxisEvent *e) {
         case SDL_CONTROLLER_AXIS_RIGHTX: {
             float v = apply_deadzone(raw, dz);
             /* Unity 5.3.8 Android Axis 3 (HorizontalView) reads MotionEvent AXIS_RX (12) */
-            if (fabsf(v - g_axes[M5_AXIS_RX]) > 1e-5f) {
+            if ((v == 0.0f && g_axes[M5_AXIS_RX] != 0.0f) || fabsf(v - g_axes[M5_AXIS_RX]) > 1e-3f) {
                 g_axes[M5_AXIS_RX] = v;
                 push_joy_motion_locked(1);
             }
@@ -346,7 +346,7 @@ static void handle_controller_axis(const SDL_ControllerAxisEvent *e) {
         case SDL_CONTROLLER_AXIS_RIGHTY: {
             float v = apply_deadzone(raw, dz);
             /* Unity 5.3.8 Android Axis 4 (VerticalView) reads MotionEvent AXIS_RY (13) */
-            if (fabsf(v - g_axes[M5_AXIS_RY]) > 1e-5f) {
+            if ((v == 0.0f && g_axes[M5_AXIS_RY] != 0.0f) || fabsf(v - g_axes[M5_AXIS_RY]) > 1e-3f) {
                 g_axes[M5_AXIS_RY] = v;
                 push_joy_motion_locked(1);
             }
