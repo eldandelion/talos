@@ -3,8 +3,12 @@
 #include "loader/abi_bionic.h"
 #include "loader/m2_runtime.h"
 #include "loader/ndk_runtime.h"
+#include "loader/talos_jni_runtime.hpp"
 
 #include <jnivm.h>
+#include <jnivm/class.h>
+#include <jnivm/field.h>
+#include <jnivm/method.h>
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
@@ -20,6 +24,75 @@ static std::unique_ptr<jnivm::VM> g_m2_vm;
 static int g_m2_rendered_frames = 0;
 static JNINativeInterface g_orig_findclass_base;
 static decltype(JNINativeInterface::FindClass) g_orig_findclass_fn = nullptr;
+static decltype(JNINativeInterface::GetMethodID) g_orig_getmethodid_fn = nullptr;
+static decltype(JNINativeInterface::GetStaticMethodID) g_orig_getstaticmethodid_fn = nullptr;
+static decltype(JNINativeInterface::GetFieldID) g_orig_getfieldid_fn = nullptr;
+static decltype(JNINativeInterface::GetStaticFieldID) g_orig_getstaticfieldid_fn = nullptr;
+
+static std::string m2_class_slash_name(JNIEnv *env, jclass clazz) {
+    if (!env || !clazz) return std::string();
+    try {
+        jnivm::ENV *nenv = jnivm::ENV::FromJNIEnv(env);
+        auto cl = jnivm::JNITypes<std::shared_ptr<jnivm::Class>>::JNICast(nenv, clazz);
+        if (!cl) return std::string();
+        if (!cl->nativeprefix.empty()) return cl->nativeprefix;
+        return cl->name;
+    } catch (...) {
+        return std::string();
+    }
+}
+
+static jmethodID m2_GetMethodID_hook(JNIEnv *env, jclass clazz, const char *name, const char *sig) {
+    jmethodID id = g_orig_getmethodid_fn ? g_orig_getmethodid_fn(env, clazz, name, sig) : nullptr;
+    if (id && name && sig && talos_jni_trace_is_enabled()) {
+        auto *m = reinterpret_cast<jnivm::Method *>(id);
+        if (!m->native && !m->nativehandle) {
+            std::string cls = m2_class_slash_name(env, clazz);
+            if (!cls.empty())
+                talos_jni_trace_record_probe(TALOS_HOOK_METHOD, cls.c_str(), name, sig);
+        }
+    }
+    return id;
+}
+
+static jmethodID m2_GetStaticMethodID_hook(JNIEnv *env, jclass clazz, const char *name, const char *sig) {
+    jmethodID id = g_orig_getstaticmethodid_fn ? g_orig_getstaticmethodid_fn(env, clazz, name, sig) : nullptr;
+    if (id && name && sig && talos_jni_trace_is_enabled()) {
+        auto *m = reinterpret_cast<jnivm::Method *>(id);
+        if (!m->native && !m->nativehandle) {
+            std::string cls = m2_class_slash_name(env, clazz);
+            if (!cls.empty())
+                talos_jni_trace_record_probe(TALOS_HOOK_STATIC_METHOD, cls.c_str(), name, sig);
+        }
+    }
+    return id;
+}
+
+static jfieldID m2_GetFieldID_hook(JNIEnv *env, jclass clazz, const char *name, const char *sig) {
+    jfieldID id = g_orig_getfieldid_fn ? g_orig_getfieldid_fn(env, clazz, name, sig) : nullptr;
+    if (id && name && sig && talos_jni_trace_is_enabled()) {
+        auto *f = reinterpret_cast<jnivm::Field *>(id);
+        if (!f->getnativehandle && !f->setnativehandle) {
+            std::string cls = m2_class_slash_name(env, clazz);
+            if (!cls.empty())
+                talos_jni_trace_record_probe(TALOS_HOOK_FIELD, cls.c_str(), name, sig);
+        }
+    }
+    return id;
+}
+
+static jfieldID m2_GetStaticFieldID_hook(JNIEnv *env, jclass clazz, const char *name, const char *sig) {
+    jfieldID id = g_orig_getstaticfieldid_fn ? g_orig_getstaticfieldid_fn(env, clazz, name, sig) : nullptr;
+    if (id && name && sig && talos_jni_trace_is_enabled()) {
+        auto *f = reinterpret_cast<jnivm::Field *>(id);
+        if (!f->getnativehandle && !f->setnativehandle) {
+            std::string cls = m2_class_slash_name(env, clazz);
+            if (!cls.empty())
+                talos_jni_trace_record_probe(TALOS_HOOK_STATIC_FIELD, cls.c_str(), name, sig);
+        }
+    }
+    return id;
+}
 
 static jclass m2_FindClass_hook(JNIEnv *env, const char *name) {
     if (m2_is_denied_class_probe(name)) {
@@ -37,8 +110,16 @@ static void install_m2_jni_hooks(JNINativeInterface &iface) {
     std::call_once(g_findclass_once, [&iface]() {
         g_orig_findclass_base = iface;
         g_orig_findclass_fn = g_orig_findclass_base.FindClass;
+        g_orig_getmethodid_fn = g_orig_findclass_base.GetMethodID;
+        g_orig_getstaticmethodid_fn = g_orig_findclass_base.GetStaticMethodID;
+        g_orig_getfieldid_fn = g_orig_findclass_base.GetFieldID;
+        g_orig_getstaticfieldid_fn = g_orig_findclass_base.GetStaticFieldID;
     });
     iface.FindClass = m2_FindClass_hook;
+    iface.GetMethodID = m2_GetMethodID_hook;
+    iface.GetStaticMethodID = m2_GetStaticMethodID_hook;
+    iface.GetFieldID = m2_GetFieldID_hook;
+    iface.GetStaticFieldID = m2_GetStaticFieldID_hook;
 }
 
 static std::string parent_dir_of(const char *file_path) {
@@ -184,15 +265,25 @@ int jni_m2_init(const m2_config_t *cfg) {
     g_m2_vm->AddHook(install_m2_jni_hooks);
     g_m2_vm->initialize();
 
+    if (cfg->generate_config_path) {
+        talos_jni_trace_enable(cfg->generate_config_path, cfg->apk_path,
+                               cfg->package_name, cfg->activity_class);
+    }
+
     auto env = g_m2_vm->GetEnv();
     m2_register_all_classes(env.get());
     if (cfg->on_register_jni) {
         cfg->on_register_jni(env.get(), cfg->hook_user_data);
     }
+    if (cfg->jni_hooks && cfg->jni_hook_count > 0) {
+        talos_jni_runtime_register_hooks(env.get(),
+            (const talos_jni_hook_entry_t *)cfg->jni_hooks, cfg->jni_hook_count);
+    }
     return 0;
 }
 
 void jni_m2_shutdown(void) {
+    talos_jni_trace_flush_to_file();
     abi_dlsym_clear_interposers();
     m2_runtime_reset_state();
     g_m2_rendered_frames = 0;

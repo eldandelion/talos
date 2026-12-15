@@ -60,6 +60,9 @@ add_library(talos_loader STATIC
     $<TARGET_OBJECTS:talos_abi>
     ${CMAKE_CURRENT_SOURCE_DIR}/src/loader/so_util.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/loader/dynlib_table.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/loader/talos_zip.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/loader/apk_inspect.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/loader/talos_config.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/stubs/egl_stubs_m1.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/stubs/ndk_stubs_m1.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/jni_softfp_hooks.cpp
@@ -84,6 +87,7 @@ add_library(talos_runtime STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/android_classes_m2.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/jni_bridge_m2.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/native_activity_m2.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/talos_jni_runtime.cpp
 )
 target_compile_options(talos_runtime PRIVATE
     ${TALOS_ARM_TARGET_FLAGS}
@@ -256,4 +260,16 @@ if(TALOS_BUILD_TESTS)
         )
     endif()
     add_test(NAME talos_ndk_tests COMMAND talos_ndk_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+    add_executable(talos_apk_config_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_apk_config.cpp)
+    target_compile_options(talos_apk_config_tests PRIVATE ${TALOS_ARM_TARGET_FLAGS} -Wall -Wextra -Wno-unused-parameter)
+    target_link_libraries(talos_apk_config_tests PRIVATE talos_app)
+    if(UNIX AND NOT APPLE)
+        target_link_options(talos_apk_config_tests PRIVATE
+            -Wl,--dynamic-list=${TALOS_EXPORTS_LIST}
+            -static-libstdc++
+            -static-libgcc
+        )
+    endif()
+    add_test(NAME talos_apk_config_tests COMMAND talos_apk_config_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 endif()

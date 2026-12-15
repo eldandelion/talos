@@ -60,6 +60,9 @@ typedef struct so_module {
     /* Per-page combined protection flags tracked for mprotect finalization */
     uint8_t         *page_prot;
     size_t           num_pages;
+
+    char   dt_needed[SO_MAX_DT_NEEDED][128];
+    size_t dt_needed_count;
 } so_module;
 
 /* Load / unload an ELF32 ARM shared library. */
@@ -88,6 +91,13 @@ void hook_addr(uintptr_t addr, uintptr_t dst);
 
 /* Exposes PT_ARM_EXIDX tables to __gnu_Unwind_Find_exidx. */
 uintptr_t so_find_exidx(uintptr_t pc, int *pcount);
+
+/* Read DT_NEEDED entries from an ELF32 file without loading it. */
+int so_read_dt_needed(const char *path, char out_needed[][128],
+                      size_t max_needed, size_t *out_count);
+
+/* Topologically sort .so files by DT_NEEDED dependencies (Kahn's algorithm). */
+int talos_sort_libs_by_deps(const char *lib_dir, char libs[][128], size_t count);
 
 /* Master Talos Bionic/NDK/EGL/GLES symbol table accessors & runtime registration. */
 const so_default_dynlib *talos_get_dynlib(size_t *out_count);

@@ -1,6 +1,7 @@
 #include "loader/abi_bionic.h"
 #include "loader/jni_and_stubs.h"
 #include "loader/ndk_runtime.h"
+#include "loader/talos_zip.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -12,7 +13,6 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
-#include <zlib.h>
 
 /* Android NDK runtime implementations + stubs for ALooper, AInputQueue,
  * AInputEvent/AKeyEvent/AMotionEvent, AAssetManager/AAsset, AConfiguration,
@@ -562,15 +562,6 @@ void *ndk_asset_manager_get_default(void) {
     return &g_dummy_asset_mgr;
 }
 
-static uint16_t read_le16(const uint8_t *p) {
-    return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
-}
-
-static uint32_t read_le32(const uint8_t *p) {
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
-           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-}
-
 static talos_asset_t *load_asset_from_file(const char *path) {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
@@ -609,138 +600,35 @@ static talos_asset_t *load_asset_from_file(const char *path) {
 
 static talos_asset_t *load_asset_from_apk(const char *apk_path, const char *rel_name) {
     if (!apk_path || !*apk_path || !rel_name || !*rel_name) return NULL;
-    FILE *f = fopen(apk_path, "rb");
-    if (!f) return NULL;
-    if (fseek(f, 0, SEEK_END) != 0) {
-        fclose(f);
-        return NULL;
-    }
-    long fsize_l = ftell(f);
-    if (fsize_l < 22) {
-        fclose(f);
-        return NULL;
-    }
-    size_t fsize = (size_t)fsize_l;
-    size_t tail_sz = fsize < (65536u + 22u) ? fsize : (65536u + 22u);
-    uint8_t *tail = (uint8_t *)malloc(tail_sz);
-    if (!tail) {
-        fclose(f);
-        return NULL;
-    }
-    if (fseek(f, (long)(fsize - tail_sz), SEEK_SET) != 0 ||
-        fread(tail, 1, tail_sz, f) != tail_sz) {
-        free(tail);
-        fclose(f);
-        return NULL;
-    }
-
-    long eocd_rel = -1;
-    for (long i = (long)tail_sz - 22; i >= 0; i--) {
-        if (tail[i] == 0x50 && tail[i + 1] == 0x4b &&
-            tail[i + 2] == 0x05 && tail[i + 3] == 0x06) {
-            eocd_rel = i;
-            break;
-        }
-    }
-    if (eocd_rel < 0) {
-        free(tail);
-        fclose(f);
-        return NULL;
-    }
-    uint32_t cd_size = read_le32(&tail[eocd_rel + 12]);
-    uint32_t cd_off  = read_le32(&tail[eocd_rel + 16]);
-    free(tail);
-
-    if ((size_t)cd_off + (size_t)cd_size > fsize || cd_size < 46) {
-        fclose(f);
-        return NULL;
-    }
-    uint8_t *cd = (uint8_t *)malloc(cd_size);
-    if (!cd) {
-        fclose(f);
-        return NULL;
-    }
-    if (fseek(f, (long)cd_off, SEEK_SET) != 0 || fread(cd, 1, cd_size, f) != cd_size) {
-        free(cd);
-        fclose(f);
-        return NULL;
-    }
 
     char target[1024];
     snprintf(target, sizeof(target), "assets/%s", rel_name);
-    size_t target_len = strlen(target);
 
-    talos_asset_t *out = NULL;
-    size_t pos = 0;
-    while (pos + 46 <= cd_size) {
-        if (read_le32(&cd[pos]) != 0x02014b50u) break;
-        uint16_t method      = read_le16(&cd[pos + 10]);
-        uint32_t comp_size   = read_le32(&cd[pos + 20]);
-        uint32_t uncomp_size = read_le32(&cd[pos + 24]);
-        uint16_t name_len    = read_le16(&cd[pos + 28]);
-        uint16_t extra_len   = read_le16(&cd[pos + 30]);
-        uint16_t comment_len = read_le16(&cd[pos + 32]);
-        uint32_t lfh_off     = read_le32(&cd[pos + 42]);
-        size_t next_pos = pos + 46u + name_len + extra_len + comment_len;
-        if (next_pos > cd_size) break;
+    talos_zip_t *zip = talos_zip_open(apk_path);
+    if (!zip) return NULL;
 
-        if (name_len == target_len && memcmp(&cd[pos + 46], target, name_len) == 0) {
-            uint8_t lfh[30];
-            if (fseek(f, (long)lfh_off, SEEK_SET) == 0 && fread(lfh, 1, 30, f) == 30 &&
-                read_le32(lfh) == 0x04034b50u) {
-                uint16_t l_name  = read_le16(&lfh[26]);
-                uint16_t l_extra = read_le16(&lfh[28]);
-                long data_off = (long)lfh_off + 30L + (long)l_name + (long)l_extra;
-                if (fseek(f, data_off, SEEK_SET) == 0) {
-                    if (method == 0) {
-                        uint8_t *buf = (uint8_t *)malloc(uncomp_size > 0 ? uncomp_size : 1u);
-                        if (buf && (uncomp_size == 0 || fread(buf, 1, uncomp_size, f) == uncomp_size)) {
-                            out = (talos_asset_t *)calloc(1, sizeof(*out));
-                            if (out) {
-                                out->data = buf;
-                                out->len = uncomp_size;
-                            } else {
-                                free(buf);
-                            }
-                        } else {
-                            free(buf);
-                        }
-                    } else if (method == 8) {
-                        uint8_t *cbuf = (uint8_t *)malloc(comp_size > 0 ? comp_size : 1u);
-                        uint8_t *ubuf = (uint8_t *)malloc(uncomp_size > 0 ? uncomp_size : 1u);
-                        if (cbuf && ubuf &&
-                            (comp_size == 0 || fread(cbuf, 1, comp_size, f) == comp_size)) {
-                            z_stream zs;
-                            memset(&zs, 0, sizeof(zs));
-                            zs.next_in = cbuf;
-                            zs.avail_in = comp_size;
-                            zs.next_out = ubuf;
-                            zs.avail_out = uncomp_size;
-                            if (inflateInit2(&zs, -MAX_WBITS) == Z_OK) {
-                                int zr = inflate(&zs, Z_FINISH);
-                                inflateEnd(&zs);
-                                if (zr == Z_STREAM_END && zs.total_out == uncomp_size) {
-                                    out = (talos_asset_t *)calloc(1, sizeof(*out));
-                                    if (out) {
-                                        out->data = ubuf;
-                                        out->len = uncomp_size;
-                                        ubuf = NULL;
-                                    }
-                                }
-                            }
-                        }
-                        free(cbuf);
-                        free(ubuf);
-                    }
-                }
-            }
-            break;
-        }
-        pos = next_pos;
+    const talos_zip_entry_t *entry = talos_zip_find(zip, target);
+    if (!entry) {
+        talos_zip_close(zip);
+        return NULL;
     }
 
-    free(cd);
-    fclose(f);
+    uint8_t *buf = NULL;
+    size_t len = 0;
+    if (talos_zip_read_entry(zip, entry, &buf, &len) != 0) {
+        talos_zip_close(zip);
+        return NULL;
+    }
+    talos_zip_close(zip);
+
+    talos_asset_t *out = (talos_asset_t *)calloc(1, sizeof(*out));
+    if (!out) {
+        free(buf);
+        return NULL;
+    }
+    out->data = buf;
+    out->len = len;
+    out->pos = 0;
     return out;
 }
 

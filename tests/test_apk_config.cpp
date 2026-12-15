@@ -1,0 +1,1736 @@
+#include "loader/abi_bionic.h"
+#include "loader/apk_inspect.h"
+#include "loader/m2_runtime.h"
+#include "loader/ndk_runtime.h"
+#include "loader/so_util.h"
+#include "loader/talos_config.h"
+#include "loader/talos_jni_runtime.hpp"
+#include "loader/talos_zip.h"
+
+#include "jni.h"
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
+#include <ftw.h>
+#include <functional>
+#include <string>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <utime.h>
+#include <vector>
+#include <zlib.h>
+
+#define TEST_CHECK(cond)                                                          \
+    do {                                                                          \
+        if (!(cond)) {                                                            \
+            std::fprintf(stderr, "[FAIL] %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+            std::abort();                                                         \
+        }                                                                         \
+    } while (0)
+
+/* ------------------------------------------------------------------ */
+/* Generic helpers                                                     */
+/* ------------------------------------------------------------------ */
+
+static std::string make_temp_dir(const char *prefix) {
+    char tpl[256];
+    std::snprintf(tpl, sizeof(tpl), "/tmp/%s_XXXXXX", prefix);
+    char *dir = ::mkdtemp(tpl);
+    TEST_CHECK(dir != nullptr);
+    return std::string(dir);
+}
+
+static int nftw_remove_cb(const char *fpath, const struct stat *, int, struct FTW *) {
+    return remove(fpath);
+}
+
+static void rm_rf_dir(const std::string &path) {
+    nftw(path.c_str(), nftw_remove_cb, 64, FTW_DEPTH | FTW_PHYS);
+}
+
+static void write_file(const std::string &path, const std::string &data) {
+    FILE *f = std::fopen(path.c_str(), "wb");
+    TEST_CHECK(f != nullptr);
+    if (!data.empty())
+        TEST_CHECK(std::fwrite(data.data(), 1, data.size(), f) == data.size());
+    TEST_CHECK(std::fclose(f) == 0);
+}
+
+static std::string read_file(const std::string &path) {
+    FILE *f = std::fopen(path.c_str(), "rb");
+    if (!f) return std::string();
+    std::string out;
+    char buf[4096];
+    size_t n;
+    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0)
+        out.append(buf, n);
+    std::fclose(f);
+    return out;
+}
+
+static std::string capture_stderr(const std::function<void()> &fn) {
+    char tpl[] = "/tmp/talos_stderr_XXXXXX";
+    int fd = ::mkstemp(tpl);
+    TEST_CHECK(fd >= 0);
+    std::fflush(stderr);
+    int saved = ::dup(STDERR_FILENO);
+    TEST_CHECK(saved >= 0);
+    TEST_CHECK(::dup2(fd, STDERR_FILENO) >= 0);
+    fn();
+    std::fflush(stderr);
+    TEST_CHECK(::dup2(saved, STDERR_FILENO) >= 0);
+    ::close(saved);
+    ::close(fd);
+    std::string content = read_file(tpl);
+    ::unlink(tpl);
+    return content;
+}
+
+static size_t count_substr(const std::string &hay, const std::string &needle) {
+    size_t count = 0;
+    size_t pos = 0;
+    while ((pos = hay.find(needle, pos)) != std::string::npos) {
+        count++;
+        pos += needle.size();
+    }
+    return count;
+}
+
+/* ------------------------------------------------------------------ */
+/* Little-endian binary builders                                       */
+/* ------------------------------------------------------------------ */
+
+static void put_u16(std::string &out, uint16_t v) {
+    out.push_back((char)(v & 0xFF));
+    out.push_back((char)((v >> 8) & 0xFF));
+}
+
+static void put_u32(std::string &out, uint32_t v) {
+    out.push_back((char)(v & 0xFF));
+    out.push_back((char)((v >> 8) & 0xFF));
+    out.push_back((char)((v >> 16) & 0xFF));
+    out.push_back((char)((v >> 24) & 0xFF));
+}
+
+static void set_u16(std::string &s, size_t off, uint16_t v) {
+    s[off] = (char)(v & 0xFF);
+    s[off + 1] = (char)((v >> 8) & 0xFF);
+}
+
+static void set_u32(std::string &s, size_t off, uint32_t v) {
+    s[off] = (char)(v & 0xFF);
+    s[off + 1] = (char)((v >> 8) & 0xFF);
+    s[off + 2] = (char)((v >> 16) & 0xFF);
+    s[off + 3] = (char)((v >> 24) & 0xFF);
+}
+
+static std::string raw_deflate(const std::string &in) {
+    z_stream zs{};
+    TEST_CHECK(deflateInit2(&zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8,
+                            Z_DEFAULT_STRATEGY) == Z_OK);
+    zs.next_in = reinterpret_cast<Bytef *>(const_cast<char *>(in.data()));
+    zs.avail_in = static_cast<uInt>(in.size());
+    std::string out;
+    char buf[4096];
+    int zr = Z_OK;
+    do {
+        zs.next_out = reinterpret_cast<Bytef *>(buf);
+        zs.avail_out = sizeof(buf);
+        zr = deflate(&zs, Z_FINISH);
+        TEST_CHECK(zr == Z_OK || zr == Z_STREAM_END);
+        out.append(buf, sizeof(buf) - zs.avail_out);
+    } while (zr != Z_STREAM_END);
+    deflateEnd(&zs);
+    return out;
+}
+
+/* ------------------------------------------------------------------ */
+/* ZIP builder                                                         */
+/* ------------------------------------------------------------------ */
+
+struct ZipSpec {
+    std::string name;
+    std::string data;
+    bool deflate = false;
+};
+
+static ZipSpec zip_store(const std::string &name, const std::string &data) {
+    ZipSpec s;
+    s.name = name;
+    s.data = data;
+    s.deflate = false;
+    return s;
+}
+
+static ZipSpec zip_deflate(const std::string &name, const std::string &data) {
+    ZipSpec s;
+    s.name = name;
+    s.data = data;
+    s.deflate = true;
+    return s;
+}
+
+static void write_test_zip(const std::string &path, const std::vector<ZipSpec> &specs) {
+    struct BuiltEntry {
+        std::string name;
+        uint16_t method;
+        uint32_t crc;
+        uint32_t comp;
+        uint32_t uncomp;
+        uint32_t lfh_off;
+    };
+
+    std::string out;
+    std::vector<BuiltEntry> built;
+    for (const auto &sp : specs) {
+        std::string payload = sp.deflate ? raw_deflate(sp.data) : sp.data;
+        uLong crc = crc32(0L, Z_NULL, 0);
+        if (!sp.data.empty()) {
+            crc = crc32(crc, reinterpret_cast<const Bytef *>(sp.data.data()),
+                        static_cast<uInt>(sp.data.size()));
+        }
+        BuiltEntry be;
+        be.name = sp.name;
+        be.method = sp.deflate ? 8 : 0;
+        be.crc = (uint32_t)crc;
+        be.comp = (uint32_t)payload.size();
+        be.uncomp = (uint32_t)sp.data.size();
+        be.lfh_off = (uint32_t)out.size();
+        built.push_back(be);
+
+        put_u32(out, 0x04034b50u);
+        put_u16(out, 20);
+        put_u16(out, 0);
+        put_u16(out, be.method);
+        put_u16(out, 0);
+        put_u16(out, 0);
+        put_u32(out, be.crc);
+        put_u32(out, be.comp);
+        put_u32(out, be.uncomp);
+        put_u16(out, (uint16_t)sp.name.size());
+        put_u16(out, 0);
+        out += sp.name;
+        out += payload;
+    }
+
+    uint32_t cd_off = (uint32_t)out.size();
+    for (const auto &be : built) {
+        put_u32(out, 0x02014b50u);
+        put_u16(out, 20);
+        put_u16(out, 20);
+        put_u16(out, 0);
+        put_u16(out, be.method);
+        put_u16(out, 0);
+        put_u16(out, 0);
+        put_u32(out, be.crc);
+        put_u32(out, be.comp);
+        put_u32(out, be.uncomp);
+        put_u16(out, (uint16_t)be.name.size());
+        put_u16(out, 0);
+        put_u16(out, 0);
+        put_u16(out, 0);
+        put_u16(out, 0);
+        put_u32(out, 0);
+        put_u32(out, be.lfh_off);
+        out += be.name;
+    }
+    uint32_t cd_size = (uint32_t)out.size() - cd_off;
+
+    put_u32(out, 0x06054b50u);
+    put_u16(out, 0);
+    put_u16(out, 0);
+    put_u16(out, (uint16_t)specs.size());
+    put_u16(out, (uint16_t)specs.size());
+    put_u32(out, cd_size);
+    put_u32(out, cd_off);
+    put_u16(out, 0);
+
+    write_file(path, out);
+}
+
+/* ------------------------------------------------------------------ */
+/* Binary AXML manifest builder                                        */
+/* ------------------------------------------------------------------ */
+
+static std::vector<uint16_t> utf8_to_utf16_units(const std::string &s) {
+    std::vector<uint16_t> out;
+    size_t i = 0;
+    while (i < s.size()) {
+        unsigned char c = (unsigned char)s[i];
+        uint32_t cp = 0;
+        if (c < 0x80) {
+            cp = c;
+            i += 1;
+        } else if ((c & 0xE0) == 0xC0 && i + 1 < s.size()) {
+            cp = (uint32_t)((c & 0x1F) << 6) | (uint32_t)(s[i + 1] & 0x3F);
+            i += 2;
+        } else if ((c & 0xF0) == 0xE0 && i + 2 < s.size()) {
+            cp = (uint32_t)((c & 0x0F) << 12) |
+                 (uint32_t)((s[i + 1] & 0x3F) << 6) |
+                 (uint32_t)(s[i + 2] & 0x3F);
+            i += 3;
+        } else if ((c & 0xF8) == 0xF0 && i + 3 < s.size()) {
+            cp = (uint32_t)((c & 0x07) << 18) |
+                 (uint32_t)((s[i + 1] & 0x3F) << 12) |
+                 (uint32_t)((s[i + 2] & 0x3F) << 6) |
+                 (uint32_t)(s[i + 3] & 0x3F);
+            i += 4;
+        } else {
+            cp = c;
+            i += 1;
+        }
+        if (cp <= 0xFFFF) {
+            out.push_back((uint16_t)cp);
+        } else {
+            cp -= 0x10000;
+            out.push_back((uint16_t)(0xD800 + (cp >> 10)));
+            out.push_back((uint16_t)(0xDC00 + (cp & 0x3FF)));
+        }
+    }
+    return out;
+}
+
+static size_t utf8_char_count(const std::string &s) {
+    size_t n = 0;
+    for (size_t i = 0; i < s.size(); i++)
+        if (((unsigned char)s[i] & 0xC0) != 0x80) n++;
+    return n;
+}
+
+static void push_len8(std::string &out, size_t n) {
+    if (n < 0x80) {
+        out.push_back((char)(uint8_t)n);
+    } else {
+        out.push_back((char)(uint8_t)(0x80 | ((n >> 8) & 0x7F)));
+        out.push_back((char)(uint8_t)(n & 0xFF));
+    }
+}
+
+struct AxmlAttr {
+    enum Kind { kStr, kInt, kBool };
+    std::string name;
+    Kind kind;
+    std::string sval;
+    uint32_t ival;
+};
+
+static AxmlAttr axml_str(const std::string &name, const std::string &val) {
+    AxmlAttr a;
+    a.name = name;
+    a.kind = AxmlAttr::kStr;
+    a.sval = val;
+    a.ival = 0;
+    return a;
+}
+
+static AxmlAttr axml_int(const std::string &name, uint32_t val) {
+    AxmlAttr a;
+    a.name = name;
+    a.kind = AxmlAttr::kInt;
+    a.sval.clear();
+    a.ival = val;
+    return a;
+}
+
+static AxmlAttr axml_bool(const std::string &name, bool val) {
+    AxmlAttr a;
+    a.name = name;
+    a.kind = AxmlAttr::kBool;
+    a.sval.clear();
+    a.ival = val ? 1u : 0u;
+    return a;
+}
+
+class AxmlWriter {
+public:
+    explicit AxmlWriter(bool utf16) : utf16_(utf16) {
+        /* First five strings are resource-mapped (must stay in this order so
+         * the resource map indices line up). */
+        pool_ = {"versionCode", "versionName", "hasCode", "name", "value"};
+        res_ids_ = {0x0101021bu, 0x0101021cu, 0x0101000cu, 0x01010003u, 0x01010024u};
+    }
+
+    uint32_t str_idx(const std::string &s) {
+        for (size_t i = 0; i < pool_.size(); i++)
+            if (pool_[i] == s) return (uint32_t)i;
+        pool_.push_back(s);
+        return (uint32_t)(pool_.size() - 1);
+    }
+
+    void start(const std::string &el, const std::vector<AxmlAttr> &attrs) {
+        uint32_t name_idx = str_idx(el);
+        size_t total = 36 + attrs.size() * 20;
+        put_u16(elems_, 0x0102u);
+        put_u16(elems_, 16);
+        put_u32(elems_, (uint32_t)total);
+        put_u32(elems_, 0);          /* lineNumber */
+        put_u32(elems_, 0xFFFFFFFFu); /* comment */
+        put_u32(elems_, 0xFFFFFFFFu); /* ns */
+        put_u32(elems_, name_idx);
+        put_u16(elems_, 20); /* attrStart */
+        put_u16(elems_, 20); /* attrSize */
+        put_u16(elems_, (uint16_t)attrs.size());
+        put_u16(elems_, 0); /* idIndex */
+        put_u16(elems_, 0); /* classIndex */
+        put_u16(elems_, 0); /* styleIndex */
+        for (const auto &a : attrs) {
+            uint32_t aidx = str_idx(a.name);
+            uint32_t raw = 0xFFFFFFFFu;
+            uint8_t type = 0x10;
+            uint32_t data = 0;
+            if (a.kind == AxmlAttr::kStr) {
+                uint32_t vidx = str_idx(a.sval);
+                raw = vidx;
+                type = 0x03;
+                data = vidx;
+            } else if (a.kind == AxmlAttr::kInt) {
+                type = 0x10;
+                data = a.ival;
+            } else {
+                type = 0x12;
+                data = a.ival ? 1u : 0u;
+            }
+            put_u32(elems_, 0xFFFFFFFFu); /* ns */
+            put_u32(elems_, aidx);
+            put_u32(elems_, raw);
+            put_u16(elems_, 8); /* typedValue.size */
+            elems_.push_back(0); /* res0 */
+            elems_.push_back((char)type);
+            put_u32(elems_, data);
+        }
+    }
+
+    void end(const std::string &el) {
+        uint32_t name_idx = str_idx(el);
+        put_u16(elems_, 0x0103u);
+        put_u16(elems_, 16);
+        put_u32(elems_, 24);
+        put_u32(elems_, 0);
+        put_u32(elems_, 0xFFFFFFFFu);
+        put_u32(elems_, 0xFFFFFFFFu);
+        put_u32(elems_, name_idx);
+    }
+
+    std::string finalize() const {
+        std::string sdata;
+        std::vector<uint32_t> offs;
+        for (const auto &s : pool_) {
+            offs.push_back((uint32_t)sdata.size());
+            if (utf16_) {
+                std::vector<uint16_t> units = utf8_to_utf16_units(s);
+                put_u16(sdata, (uint16_t)units.size());
+                for (uint16_t u : units) put_u16(sdata, u);
+                put_u16(sdata, 0);
+            } else {
+                push_len8(sdata, utf8_char_count(s));
+                push_len8(sdata, s.size());
+                sdata += s;
+                sdata.push_back('\0');
+            }
+            while (sdata.size() % 4 != 0) sdata.push_back('\0');
+        }
+
+        std::string pool;
+        size_t header_sz = 28;
+        size_t strings_start = header_sz + pool_.size() * 4;
+        size_t pool_size = strings_start + sdata.size();
+        put_u16(pool, 0x0001u);
+        put_u16(pool, 28);
+        put_u32(pool, (uint32_t)pool_size);
+        put_u32(pool, (uint32_t)pool_.size());
+        put_u32(pool, 0);
+        put_u32(pool, utf16_ ? 0u : 0x100u);
+        put_u32(pool, (uint32_t)strings_start);
+        put_u32(pool, 0);
+        for (uint32_t o : offs) put_u32(pool, o);
+        pool += sdata;
+
+        std::string resmap;
+        put_u16(resmap, 0x0180u);
+        put_u16(resmap, 8);
+        put_u32(resmap, (uint32_t)(8 + res_ids_.size() * 4));
+        for (uint32_t id : res_ids_) put_u32(resmap, id);
+
+        std::string out;
+        size_t total = 8 + pool.size() + resmap.size() + elems_.size();
+        put_u16(out, 0x0003u);
+        put_u16(out, 8);
+        put_u32(out, (uint32_t)total);
+        out += pool;
+        out += resmap;
+        out += elems_;
+        return out;
+    }
+
+private:
+    bool utf16_;
+    std::vector<std::string> pool_;
+    std::vector<uint32_t> res_ids_;
+    std::string elems_;
+};
+
+struct ManifestSpec {
+    std::string package = "com.test.game";
+    uint32_t version_code = 1;
+    std::string version_name = "1.0";
+    bool has_code = true;
+    std::string activity_name = ".MainActivity";
+    bool with_launcher_filter = true;
+    bool with_native_lib_meta = false;
+    std::string native_lib_name;
+    bool utf16 = false;
+};
+
+static std::string build_axml_manifest(const ManifestSpec &spec) {
+    AxmlWriter w(spec.utf16);
+    w.start("manifest", {axml_int("versionCode", spec.version_code),
+                         axml_str("versionName", spec.version_name),
+                         axml_str("package", spec.package)});
+    w.start("application", {axml_bool("hasCode", spec.has_code)});
+    if (spec.with_native_lib_meta) {
+        w.start("meta-data", {axml_str("name", "android.app.lib_name"),
+                              axml_str("value", spec.native_lib_name)});
+        w.end("meta-data");
+    }
+    w.start("activity", {axml_str("name", spec.activity_name)});
+    if (spec.with_launcher_filter) {
+        w.start("intent-filter", {});
+        w.start("action", {axml_str("name", "android.intent.action.MAIN")});
+        w.end("action");
+        w.start("category", {axml_str("name", "android.intent.category.LAUNCHER")});
+        w.end("category");
+        w.end("intent-filter");
+    }
+    w.end("activity");
+    w.end("application");
+    w.end("manifest");
+    return w.finalize();
+}
+
+/* ------------------------------------------------------------------ */
+/* Synthetic ELF32 ARM shared object builder (DT_NEEDED only)          */
+/* ------------------------------------------------------------------ */
+
+static std::string build_elf32(const std::vector<std::string> &needed) {
+    uint32_t dyn_off = 52 + 2 * 32;
+    std::string strtab;
+    strtab.push_back('\0');
+    std::vector<uint32_t> noffs;
+    for (const auto &n : needed) {
+        noffs.push_back((uint32_t)strtab.size());
+        strtab += n;
+        strtab.push_back('\0');
+    }
+    uint32_t dyn_count = (uint32_t)needed.size() + 3;
+    uint32_t dyn_size = dyn_count * 8;
+    uint32_t strtab_off = dyn_off + dyn_size;
+    uint32_t total = strtab_off + (uint32_t)strtab.size();
+
+    std::string out(total, '\0');
+    out[0] = '\x7f';
+    out[1] = 'E';
+    out[2] = 'L';
+    out[3] = 'F';
+    out[4] = 1; /* ELFCLASS32 */
+    out[5] = 1; /* ELFDATA2LSB */
+    out[6] = 1; /* EV_CURRENT */
+    set_u16(out, 16, 3);  /* ET_DYN */
+    set_u16(out, 18, 40); /* EM_ARM */
+    set_u32(out, 20, 1);  /* e_version */
+    set_u32(out, 24, 0);  /* e_entry */
+    set_u32(out, 28, 52); /* e_phoff */
+    set_u32(out, 32, 0);  /* e_shoff */
+    set_u32(out, 36, 0);  /* e_flags */
+    set_u16(out, 40, 52); /* e_ehsize */
+    set_u16(out, 42, 32); /* e_phentsize */
+    set_u16(out, 44, 2);  /* e_phnum */
+
+    set_u32(out, 52, 1);  /* PT_LOAD */
+    set_u32(out, 56, 0);
+    set_u32(out, 60, 0);
+    set_u32(out, 64, 0);
+    set_u32(out, 68, total);
+    set_u32(out, 72, total);
+    set_u32(out, 76, 7);
+    set_u32(out, 80, 0x1000);
+
+    set_u32(out, 84, 2); /* PT_DYNAMIC */
+    set_u32(out, 88, dyn_off);
+    set_u32(out, 92, dyn_off);
+    set_u32(out, 96, dyn_off);
+    set_u32(out, 100, dyn_size);
+    set_u32(out, 104, dyn_size);
+    set_u32(out, 108, 6);
+    set_u32(out, 112, 4);
+
+    size_t pos = dyn_off;
+    for (size_t i = 0; i < needed.size(); i++) {
+        set_u32(out, pos, 1); /* DT_NEEDED */
+        set_u32(out, pos + 4, noffs[i]);
+        pos += 8;
+    }
+    set_u32(out, pos, 5); /* DT_STRTAB */
+    set_u32(out, pos + 4, strtab_off);
+    pos += 8;
+    set_u32(out, pos, 10); /* DT_STRSZ */
+    set_u32(out, pos + 4, (uint32_t)strtab.size());
+    pos += 8;
+    set_u32(out, pos, 0); /* DT_NULL */
+    set_u32(out, pos + 4, 0);
+
+    std::memcpy(&out[strtab_off], strtab.data(), strtab.size());
+    return out;
+}
+
+/* ------------------------------------------------------------------ */
+/* Test 1: ZIP reader + NDK asset manager serving from APK             */
+/* ------------------------------------------------------------------ */
+
+static void test_talos_zip_and_ndk_asset(void) {
+    typedef void *(*asset_open_fn)(void *, const char *, int);
+    typedef int (*asset_read_fn)(void *, void *, size_t);
+    typedef long (*asset_seek_fn)(void *, long, int);
+    typedef long (*asset_len_fn)(void *);
+    typedef void (*asset_close_fn)(void *);
+
+    std::string tmp = make_temp_dir("talos_zip_test");
+    std::string zip_path = tmp + "/test.zip";
+
+    std::string payload;
+    for (int i = 0; i < 300; i++)
+        payload += "TalosDeflatePayload-0123456789-ABCDEFGHIJKLMNOPQRSTUVWXYZ\n";
+    payload.push_back('\0');
+    payload.push_back('\xFF');
+    payload += "tail";
+
+    std::vector<ZipSpec> specs;
+    specs.push_back(zip_store("assets/stored.txt", "hello store"));
+    specs.push_back(zip_deflate("assets/deflated.bin", payload));
+    specs.push_back(zip_store("assets/empty.bin", ""));
+    write_test_zip(zip_path, specs);
+
+    talos_zip_t *zip = talos_zip_open(zip_path.c_str());
+    TEST_CHECK(zip != nullptr);
+    TEST_CHECK(talos_zip_entry_count(zip) == 3);
+
+    const talos_zip_entry_t *e_stored = talos_zip_find(zip, "assets/stored.txt");
+    TEST_CHECK(e_stored != nullptr);
+    TEST_CHECK(e_stored->method == 0);
+    TEST_CHECK(e_stored->uncomp_size == 11);
+    TEST_CHECK(e_stored->comp_size == 11);
+    uint8_t *buf = nullptr;
+    size_t len = 0;
+    TEST_CHECK(talos_zip_read_entry(zip, e_stored, &buf, &len) == 0);
+    TEST_CHECK(len == 11 && buf != nullptr);
+    TEST_CHECK(std::memcmp(buf, "hello store", 11) == 0);
+    free(buf);
+
+    const talos_zip_entry_t *e_deflated = talos_zip_find(zip, "assets/deflated.bin");
+    TEST_CHECK(e_deflated != nullptr);
+    TEST_CHECK(e_deflated->method == 8);
+    TEST_CHECK(e_deflated->uncomp_size == payload.size());
+    TEST_CHECK(e_deflated->comp_size < payload.size());
+    buf = nullptr;
+    len = 0;
+    TEST_CHECK(talos_zip_read_entry(zip, e_deflated, &buf, &len) == 0);
+    TEST_CHECK(len == payload.size());
+    TEST_CHECK(std::memcmp(buf, payload.data(), payload.size()) == 0);
+    free(buf);
+
+    const talos_zip_entry_t *e_empty = talos_zip_find(zip, "assets/empty.bin");
+    TEST_CHECK(e_empty != nullptr);
+    TEST_CHECK(e_empty->uncomp_size == 0);
+    buf = nullptr;
+    len = 123;
+    TEST_CHECK(talos_zip_read_entry(zip, e_empty, &buf, &len) == 0);
+    TEST_CHECK(len == 0 && buf != nullptr);
+    free(buf);
+    TEST_CHECK(talos_zip_find(zip, "assets/missing.txt") == nullptr);
+
+    std::string out_stored = tmp + "/out_stored.txt";
+    TEST_CHECK(talos_zip_extract_to_file(zip, e_stored, out_stored.c_str(), 0755) == 0);
+    TEST_CHECK(read_file(out_stored) == "hello store");
+    struct stat st{};
+    TEST_CHECK(stat(out_stored.c_str(), &st) == 0);
+    TEST_CHECK((st.st_mode & 0777) == 0755);
+
+    std::string out_deflated = tmp + "/out_deflated.bin";
+    TEST_CHECK(talos_zip_extract_to_file(zip, e_deflated, out_deflated.c_str(), 0640) == 0);
+    TEST_CHECK(read_file(out_deflated) == payload);
+    TEST_CHECK(stat(out_deflated.c_str(), &st) == 0);
+    TEST_CHECK((st.st_mode & 0777) == 0640);
+
+    std::string out_empty = tmp + "/out_empty.bin";
+    TEST_CHECK(talos_zip_extract_to_file(zip, e_empty, out_empty.c_str(), 0644) == 0);
+    TEST_CHECK(stat(out_empty.c_str(), &st) == 0);
+    TEST_CHECK(st.st_size == 0);
+    talos_zip_close(zip);
+
+    /* NDK AAssetManager fallback to APK ZIP entries. */
+    uintptr_t p_open = talos_lookup_dynlib("AAssetManager_open");
+    uintptr_t p_read = talos_lookup_dynlib("AAsset_read");
+    uintptr_t p_seek = talos_lookup_dynlib("AAsset_seek");
+    uintptr_t p_len = talos_lookup_dynlib("AAsset_getLength");
+    uintptr_t p_close = talos_lookup_dynlib("AAsset_close");
+    TEST_CHECK(p_open != 0 && p_read != 0 && p_seek != 0 && p_len != 0 && p_close != 0);
+    auto f_open = (asset_open_fn)p_open;
+    auto f_read = (asset_read_fn)p_read;
+    auto f_seek = (asset_seek_fn)p_seek;
+    auto f_len = (asset_len_fn)p_len;
+    auto f_close = (asset_close_fn)p_close;
+
+    ndk_asset_manager_set_sources("", zip_path.c_str());
+    void *mgr = ndk_asset_manager_get_default();
+    TEST_CHECK(mgr != nullptr);
+
+    void *a1 = f_open(mgr, "stored.txt", 3);
+    TEST_CHECK(a1 != nullptr);
+    TEST_CHECK(f_len(a1) == 11);
+    char rbuf[128]{};
+    TEST_CHECK(f_read(a1, rbuf, sizeof(rbuf)) == 11);
+    TEST_CHECK(std::memcmp(rbuf, "hello store", 11) == 0);
+    TEST_CHECK(f_read(a1, rbuf, 1) == 0);
+    TEST_CHECK(f_seek(a1, 6, SEEK_SET) == 6);
+    std::memset(rbuf, 0, sizeof(rbuf));
+    TEST_CHECK(f_read(a1, rbuf, 5) == 5);
+    TEST_CHECK(std::memcmp(rbuf, "store", 5) == 0);
+    f_close(a1);
+
+    void *a2 = f_open(mgr, "deflated.bin", 3);
+    TEST_CHECK(a2 != nullptr);
+    TEST_CHECK(f_len(a2) == (long)payload.size());
+    std::vector<char> vbuf(payload.size());
+    TEST_CHECK(f_read(a2, vbuf.data(), vbuf.size()) == (int)payload.size());
+    TEST_CHECK(std::memcmp(vbuf.data(), payload.data(), payload.size()) == 0);
+    f_close(a2);
+
+    void *a3 = f_open(mgr, "empty.bin", 3);
+    TEST_CHECK(a3 != nullptr);
+    TEST_CHECK(f_len(a3) == 0);
+    TEST_CHECK(f_read(a3, rbuf, 1) == 0);
+    f_close(a3);
+
+    TEST_CHECK(f_open(mgr, "nonexistent.bin", 3) == nullptr);
+    ndk_asset_manager_set_sources("", "");
+
+    rm_rf_dir(tmp);
+    std::printf("[PASS] test_talos_zip_and_ndk_asset\n");
+}
+
+/* ------------------------------------------------------------------ */
+/* Test 2: AXML manifest parsing (UTF-8 + UTF-16LE, engine/ABI)        */
+/* ------------------------------------------------------------------ */
+
+static void test_axml_utf8_and_utf16_manifest(void) {
+    std::string tmp = make_temp_dir("talos_axml_test");
+
+    /* (a) UTF-8 manifest, plain activity, armeabi-v7a, assets/o embedded obb. */
+    {
+        std::string apk = tmp + "/a.apk";
+        ManifestSpec ms;
+        ms.package = "com.test.game";
+        ms.version_code = 42;
+        ms.version_name = "2.1";
+        ms.activity_name = ".MainActivity";
+        write_test_zip(apk, {zip_store("AndroidManifest.xml", build_axml_manifest(ms)),
+                             zip_store("lib/armeabi-v7a/libgame.so", "fake"),
+                             zip_store("assets/o", "obb")});
+        apk_manifest_info_t info{};
+        TEST_CHECK(apk_inspect_archive(apk.c_str(), &info) == 0);
+        TEST_CHECK(std::strcmp(info.package_name, "com.test.game") == 0);
+        TEST_CHECK(info.version_code == 42);
+        TEST_CHECK(std::strcmp(info.version_name, "2.1") == 0);
+        TEST_CHECK(std::strcmp(info.activity_class, "com.test.game.MainActivity") == 0);
+        TEST_CHECK(info.has_code == 1);
+        TEST_CHECK(info.engine_kind == APK_ENGINE_UNKNOWN);
+        TEST_CHECK(std::strcmp(info.selected_abi, "armeabi-v7a") == 0);
+        TEST_CHECK(info.has_embedded_obb == 1);
+        TEST_CHECK(info.native_lib_name[0] == '\0');
+    }
+
+    /* (b) UTF-16LE manifest, Unity (libunity.so), embedded .obb, non-ASCII. */
+    {
+        std::string apk = tmp + "/b.apk";
+        ManifestSpec ms;
+        ms.package = "com.test.uni";
+        ms.version_code = 7;
+        ms.version_name = "2.1-\xC3\xA9";
+        ms.activity_name = "com.unity3d.player.UnityPlayerActivity";
+        ms.utf16 = true;
+        write_test_zip(apk, {zip_deflate("AndroidManifest.xml", build_axml_manifest(ms)),
+                             zip_store("lib/armeabi-v7a/libunity.so", "unity"),
+                             zip_store("assets/exp.obb", "obb")});
+        apk_manifest_info_t info{};
+        TEST_CHECK(apk_inspect_archive(apk.c_str(), &info) == 0);
+        TEST_CHECK(std::strcmp(info.package_name, "com.test.uni") == 0);
+        TEST_CHECK(info.version_code == 7);
+        TEST_CHECK(std::strcmp(info.version_name, "2.1-\xC3\xA9") == 0);
+        TEST_CHECK(std::strcmp(info.activity_class,
+                               "com.unity3d.player.UnityPlayerActivity") == 0);
+        TEST_CHECK(info.engine_kind == APK_ENGINE_UNITY);
+        TEST_CHECK(std::strcmp(info.selected_abi, "armeabi-v7a") == 0);
+        TEST_CHECK(info.has_embedded_obb == 1);
+    }
+
+    /* (c) NativeActivity + armeabi fallback. */
+    {
+        std::string apk = tmp + "/c.apk";
+        ManifestSpec ms;
+        ms.package = "com.test.nativeapp";
+        ms.version_code = 3;
+        ms.version_name = "3.0";
+        ms.activity_name = "android.app.NativeActivity";
+        write_test_zip(apk, {zip_store("AndroidManifest.xml", build_axml_manifest(ms)),
+                             zip_store("lib/armeabi/libgame.so", "fake")});
+        apk_manifest_info_t info{};
+        TEST_CHECK(apk_inspect_archive(apk.c_str(), &info) == 0);
+        TEST_CHECK(std::strcmp(info.activity_class, "android.app.NativeActivity") == 0);
+        TEST_CHECK(info.engine_kind == APK_ENGINE_NATIVE_ACTIVITY);
+        TEST_CHECK(std::strcmp(info.selected_abi, "armeabi") == 0);
+        TEST_CHECK(info.has_embedded_obb == 0);
+    }
+
+    /* (d) hasCode=false + short activity name + meta-data lib_name. */
+    {
+        std::string apk = tmp + "/d.apk";
+        ManifestSpec ms;
+        ms.package = "com.test.legacy";
+        ms.has_code = false;
+        ms.activity_name = "Legacy";
+        ms.with_native_lib_meta = true;
+        ms.native_lib_name = "legacy";
+        write_test_zip(apk, {zip_store("AndroidManifest.xml", build_axml_manifest(ms)),
+                             zip_store("lib/armeabi-v7a/liblegacy.so", "fake")});
+        apk_manifest_info_t info{};
+        TEST_CHECK(apk_inspect_archive(apk.c_str(), &info) == 0);
+        TEST_CHECK(info.has_code == 0);
+        TEST_CHECK(std::strcmp(info.activity_class, "com.test.legacy.Legacy") == 0);
+        TEST_CHECK(std::strcmp(info.native_lib_name, "legacy") == 0);
+        TEST_CHECK(info.engine_kind == APK_ENGINE_NATIVE_ACTIVITY);
+    }
+
+    /* (e) SDL engine via libSDL2.so. */
+    {
+        std::string apk = tmp + "/e.apk";
+        ManifestSpec ms;
+        ms.package = "com.test.sdl";
+        ms.activity_name = ".SDLActivity";
+        write_test_zip(apk, {zip_store("AndroidManifest.xml", build_axml_manifest(ms)),
+                             zip_store("lib/armeabi-v7a/libSDL2.so", "sdl")});
+        apk_manifest_info_t info{};
+        TEST_CHECK(apk_inspect_archive(apk.c_str(), &info) == 0);
+        TEST_CHECK(std::strcmp(info.activity_class, "com.test.sdl.SDLActivity") == 0);
+        TEST_CHECK(info.engine_kind == APK_ENGINE_SDL);
+    }
+
+    /* (f) short name resolution with MAIN/LAUNCHER filter. */
+    {
+        std::string apk = tmp + "/f.apk";
+        ManifestSpec ms;
+        ms.package = "com.test.short";
+        ms.activity_name = "ShortActivity";
+        write_test_zip(apk, {zip_store("AndroidManifest.xml", build_axml_manifest(ms))});
+        apk_manifest_info_t info{};
+        TEST_CHECK(apk_inspect_archive(apk.c_str(), &info) == 0);
+        TEST_CHECK(std::strcmp(info.activity_class, "com.test.short.ShortActivity") == 0);
+        TEST_CHECK(info.selected_abi[0] == '\0');
+        TEST_CHECK(info.engine_kind == APK_ENGINE_UNKNOWN);
+    }
+
+    /* (g) fallback when no MAIN/LAUNCHER intent-filter is present. */
+    {
+        std::string apk = tmp + "/g.apk";
+        ManifestSpec ms;
+        ms.package = "com.test.fallback";
+        ms.activity_name = ".FallingBack";
+        ms.with_launcher_filter = false;
+        write_test_zip(apk, {zip_store("AndroidManifest.xml", build_axml_manifest(ms))});
+        apk_manifest_info_t info{};
+        std::string err = capture_stderr([&]() {
+            TEST_CHECK(apk_inspect_archive(apk.c_str(), &info) == 0);
+        });
+        TEST_CHECK(std::strcmp(info.activity_class, "com.test.fallback.FallingBack") == 0);
+        TEST_CHECK(err.find("no MAIN/LAUNCHER activity") != std::string::npos);
+    }
+
+    /* (h) invalid archives. */
+    {
+        std::string no_manifest = tmp + "/nomanifest.apk";
+        write_test_zip(no_manifest, {zip_store("lib/armeabi-v7a/libx.so", "x")});
+        std::string garbage = tmp + "/garbage.apk";
+        write_file(garbage, "this is not a zip archive");
+        apk_manifest_info_t info{};
+        TEST_CHECK(apk_inspect_archive(no_manifest.c_str(), &info) == -1);
+        TEST_CHECK(apk_inspect_archive(garbage.c_str(), &info) == -1);
+        TEST_CHECK(apk_inspect_archive((tmp + "/missing.apk").c_str(), &info) == -1);
+    }
+
+    rm_rf_dir(tmp);
+    std::printf("[PASS] test_axml_utf8_and_utf16_manifest\n");
+}
+
+/* ------------------------------------------------------------------ */
+/* Test 3: APK cache extraction, stamp hit and invalidation            */
+/* ------------------------------------------------------------------ */
+
+static void test_so_cache_stamp_and_invalidation(void) {
+    std::string tmp = make_temp_dir("talos_cache_test");
+    std::string data_dir = tmp + "/data";
+    std::string apk = tmp + "/game.apk";
+
+    ManifestSpec ms;
+    ms.package = "com.test.cache";
+    ms.version_code = 5;
+    ms.version_name = "5.0";
+    std::string manifest = build_axml_manifest(ms);
+
+    std::vector<ZipSpec> entries;
+    entries.push_back(zip_store("AndroidManifest.xml", manifest));
+    entries.push_back(zip_store("lib/armeabi-v7a/libfoo.so", "foo-lib-bytes"));
+    entries.push_back(zip_deflate("lib/armeabi-v7a/libbar.so", "bar-lib-bytes"));
+    entries.push_back(zip_store("lib/armeabi-v7a/sub/libevil.so", "evil"));
+    entries.push_back(zip_store("lib/armeabi-v7a/..evil.so", "evil2"));
+    entries.push_back(zip_store("lib/armeabi/libold.so", "old-abi"));
+    write_test_zip(apk, entries);
+
+    apk_manifest_info_t info{};
+    TEST_CHECK(apk_inspect_archive(apk.c_str(), &info) == 0);
+    TEST_CHECK(std::strcmp(info.package_name, "com.test.cache") == 0);
+    TEST_CHECK(std::strcmp(info.selected_abi, "armeabi-v7a") == 0);
+
+    char lib_dir[1024];
+    char libs[8][128];
+    size_t count = 0;
+    TEST_CHECK(apk_extract_libs_cached(apk.c_str(), data_dir.c_str(), &info,
+                                       lib_dir, sizeof(lib_dir), libs, 8, &count) == 0);
+    TEST_CHECK(count == 2);
+    auto has_lib = [&](const char *name) {
+        for (size_t i = 0; i < count; i++)
+            if (std::strcmp(libs[i], name) == 0) return true;
+        return false;
+    };
+    TEST_CHECK(has_lib("libfoo.so"));
+    TEST_CHECK(has_lib("libbar.so"));
+
+    std::string cache_dir = lib_dir;
+    TEST_CHECK(cache_dir.find("lib_cache/com.test.cache") != std::string::npos);
+    TEST_CHECK(read_file(cache_dir + "/libfoo.so") == "foo-lib-bytes");
+    TEST_CHECK(read_file(cache_dir + "/libbar.so") == "bar-lib-bytes");
+
+    struct stat st{};
+    TEST_CHECK(stat((cache_dir + "/libfoo.so").c_str(), &st) == 0);
+    TEST_CHECK((st.st_mode & 0777) == 0755);
+    TEST_CHECK(stat((cache_dir + "/.talos_cache.stamp").c_str(), &st) == 0);
+    TEST_CHECK(stat((cache_dir + "/libevil.so").c_str(), &st) != 0);
+    TEST_CHECK(stat((cache_dir + "/..evil.so").c_str(), &st) != 0);
+    TEST_CHECK(stat((cache_dir + "/libold.so").c_str(), &st) != 0);
+
+    /* Cache hit: overwrite cached lib; next call must not re-extract. */
+    write_file(cache_dir + "/libfoo.so", "SENTINEL");
+    count = 0;
+    TEST_CHECK(apk_extract_libs_cached(apk.c_str(), data_dir.c_str(), &info,
+                                       lib_dir, sizeof(lib_dir), libs, 8, &count) == 0);
+    TEST_CHECK(count == 2);
+    TEST_CHECK(read_file(cache_dir + "/libfoo.so") == "SENTINEL");
+
+    /* Size change in APK invalidates the stamp. */
+    entries.push_back(zip_store("assets/extra.txt", "extra"));
+    write_test_zip(apk, entries);
+    count = 0;
+    TEST_CHECK(apk_extract_libs_cached(apk.c_str(), data_dir.c_str(), &info,
+                                       lib_dir, sizeof(lib_dir), libs, 8, &count) == 0);
+    TEST_CHECK(count == 2);
+    TEST_CHECK(read_file(cache_dir + "/libfoo.so") == "foo-lib-bytes");
+
+    /* mtime-only change invalidates the stamp. */
+    write_file(cache_dir + "/libbar.so", "SENTINEL2");
+    struct stat ast{};
+    TEST_CHECK(stat(apk.c_str(), &ast) == 0);
+    struct utimbuf ut{};
+    ut.actime = ast.st_atime;
+    ut.modtime = ast.st_mtime + 10;
+    TEST_CHECK(utime(apk.c_str(), &ut) == 0);
+    count = 0;
+    TEST_CHECK(apk_extract_libs_cached(apk.c_str(), data_dir.c_str(), &info,
+                                       lib_dir, sizeof(lib_dir), libs, 8, &count) == 0);
+    TEST_CHECK(count == 2);
+    TEST_CHECK(read_file(cache_dir + "/libbar.so") == "bar-lib-bytes");
+
+    /* Hit again with latest stamp. */
+    write_file(cache_dir + "/libbar.so", "SENTINEL3");
+    count = 0;
+    TEST_CHECK(apk_extract_libs_cached(apk.c_str(), data_dir.c_str(), &info,
+                                       lib_dir, sizeof(lib_dir), libs, 8, &count) == 0);
+    TEST_CHECK(read_file(cache_dir + "/libbar.so") == "SENTINEL3");
+
+    /* NULL out_libs still counts libraries (readdir regression guard). */
+    count = 0;
+    TEST_CHECK(apk_extract_libs_cached(apk.c_str(), data_dir.c_str(), &info,
+                                       lib_dir, sizeof(lib_dir), nullptr, 0, &count) == 0);
+    TEST_CHECK(count == 2);
+
+    /* Nonexistent APK. */
+    TEST_CHECK(apk_extract_libs_cached((tmp + "/missing.apk").c_str(), data_dir.c_str(),
+                                       &info, lib_dir, sizeof(lib_dir), libs, 8, &count) == -1);
+
+    /* ZIP without any native libraries. */
+    std::string nolib_apk = tmp + "/nolib.apk";
+    ManifestSpec ms2;
+    ms2.package = "com.test.nolib";
+    write_test_zip(nolib_apk, {zip_store("AndroidManifest.xml", build_axml_manifest(ms2))});
+    apk_manifest_info_t nlinfo{};
+    TEST_CHECK(apk_inspect_archive(nolib_apk.c_str(), &nlinfo) == 0);
+    TEST_CHECK(apk_extract_libs_cached(nolib_apk.c_str(), data_dir.c_str(), &nlinfo,
+                                       lib_dir, sizeof(lib_dir), libs, 8, &count) == -1);
+
+    rm_rf_dir(tmp);
+    std::printf("[PASS] test_so_cache_stamp_and_invalidation\n");
+}
+
+/* ------------------------------------------------------------------ */
+/* Test 4: OBB auto-discovery priority                                 */
+/* ------------------------------------------------------------------ */
+
+static void test_obb_autodiscovery(void) {
+    std::string tmp = make_temp_dir("talos_obb_test");
+    std::string apk = tmp + "/game.apk";
+    write_file(apk, "dummy");
+
+    apk_manifest_info_t info{};
+    std::snprintf(info.package_name, sizeof(info.package_name), "%s", "com.test.game");
+    info.version_code = 42;
+
+    char out[1024];
+    TEST_CHECK(apk_find_obb(apk.c_str(), &info, out, sizeof(out)) == -1);
+    TEST_CHECK(out[0] == '\0');
+
+    auto expect_obb = [&](const char *name) {
+        TEST_CHECK(apk_find_obb(apk.c_str(), &info, out, sizeof(out)) == 0);
+        TEST_CHECK(std::string(out) == tmp + "/" + name);
+    };
+
+    write_file(tmp + "/foo.obb", "x");
+    expect_obb("foo.obb");
+
+    write_file(tmp + "/main.1.otherpkg.obb", "x");
+    expect_obb("main.1.otherpkg.obb");
+
+    write_file(tmp + "/main.7.com.test.game.obb", "x");
+    expect_obb("main.7.com.test.game.obb");
+
+    write_file(tmp + "/main.42.com.test.game.obb", "x");
+    expect_obb("main.42.com.test.game.obb");
+
+    unlink((tmp + "/main.42.com.test.game.obb").c_str());
+    expect_obb("main.7.com.test.game.obb");
+
+    unlink((tmp + "/main.7.com.test.game.obb").c_str());
+    expect_obb("main.1.otherpkg.obb");
+
+    unlink((tmp + "/main.1.otherpkg.obb").c_str());
+    expect_obb("foo.obb");
+
+    unlink((tmp + "/foo.obb").c_str());
+    TEST_CHECK(apk_find_obb(apk.c_str(), &info, out, sizeof(out)) == -1);
+
+    /* Fallback to <apk_dir>/obb/<package>/. */
+    std::string obb_pkg_dir = tmp + "/obb/com.test.game";
+    TEST_CHECK(mkdir((tmp + "/obb").c_str(), 0755) == 0);
+    TEST_CHECK(mkdir(obb_pkg_dir.c_str(), 0755) == 0);
+    write_file(obb_pkg_dir + "/main.5.com.test.game.obb", "x");
+    {
+        TEST_CHECK(apk_find_obb(apk.c_str(), &info, out, sizeof(out)) == 0);
+        TEST_CHECK(std::string(out) == obb_pkg_dir + "/main.5.com.test.game.obb");
+    }
+    write_file(obb_pkg_dir + "/main.42.com.test.game.obb", "x");
+    {
+        TEST_CHECK(apk_find_obb(apk.c_str(), &info, out, sizeof(out)) == 0);
+        TEST_CHECK(std::string(out) == obb_pkg_dir + "/main.42.com.test.game.obb");
+    }
+
+    rm_rf_dir(tmp);
+    std::printf("[PASS] test_obb_autodiscovery\n");
+}
+
+/* ------------------------------------------------------------------ */
+/* Test 5: DT_NEEDED reading + dependency topological sort             */
+/* ------------------------------------------------------------------ */
+
+static void test_dt_needed_topological_sort(void) {
+    std::string tmp = make_temp_dir("talos_dtneeded_test");
+
+    /* so_read_dt_needed on synthetic ELF32. */
+    std::string elf_path = tmp + "/probe.so";
+    write_file(elf_path, build_elf32({"libc++_shared.so", "libc.so", "libfoo.so"}));
+    char needed[8][128];
+    size_t cnt = 0;
+    TEST_CHECK(so_read_dt_needed(elf_path.c_str(), needed, 8, &cnt) == 0);
+    TEST_CHECK(cnt == 3);
+    TEST_CHECK(std::strcmp(needed[0], "libc++_shared.so") == 0);
+    TEST_CHECK(std::strcmp(needed[1], "libc.so") == 0);
+    TEST_CHECK(std::strcmp(needed[2], "libfoo.so") == 0);
+
+    /* Truncated output capacity. */
+    cnt = 0;
+    TEST_CHECK(so_read_dt_needed(elf_path.c_str(), needed, 2, &cnt) == 0);
+    TEST_CHECK(cnt == 2);
+    TEST_CHECK(std::strcmp(needed[0], "libc++_shared.so") == 0);
+    TEST_CHECK(std::strcmp(needed[1], "libc.so") == 0);
+
+    /* ELF with no DT_NEEDED. */
+    std::string empty_elf = tmp + "/empty.so";
+    write_file(empty_elf, build_elf32({}));
+    cnt = 99;
+    TEST_CHECK(so_read_dt_needed(empty_elf.c_str(), needed, 8, &cnt) == 0);
+    TEST_CHECK(cnt == 0);
+
+    /* Nonexistent / garbage / ELF-less files. */
+    cnt = 99;
+    TEST_CHECK(so_read_dt_needed((tmp + "/missing.so").c_str(), needed, 8, &cnt) == -1);
+    TEST_CHECK(cnt == 0);
+    std::string garbage = tmp + "/garbage.so";
+    write_file(garbage, "not an ELF file");
+    cnt = 99;
+    TEST_CHECK(so_read_dt_needed(garbage.c_str(), needed, 8, &cnt) == -1);
+    TEST_CHECK(cnt == 0);
+
+    /* Topological sort: dependencies first, canonical priority tie-break. */
+    std::string libs_dir = tmp + "/libs";
+    TEST_CHECK(mkdir(libs_dir.c_str(), 0755) == 0);
+    write_file(libs_dir + "/libgame.so",
+               build_elf32({"libdep.so", "libc++_shared.so", "libc.so", "liblog.so"}));
+    write_file(libs_dir + "/libdep.so", build_elf32({"libc.so", "libm.so"}));
+    write_file(libs_dir + "/libc++_shared.so", build_elf32({"libc.so", "libdl.so"}));
+    write_file(libs_dir + "/libunity.so", build_elf32({}));
+    write_file(libs_dir + "/libil2cpp.so", build_elf32({}));
+
+    char libs[8][128];
+    const char *input[5] = {"libgame.so", "libunity.so", "libil2cpp.so",
+                            "libdep.so", "libc++_shared.so"};
+    for (size_t i = 0; i < 5; i++)
+        std::snprintf(libs[i], sizeof(libs[i]), "%s", input[i]);
+    TEST_CHECK(talos_sort_libs_by_deps(libs_dir.c_str(), libs, 5) == 0);
+    TEST_CHECK(std::strcmp(libs[0], "libunity.so") == 0);
+    TEST_CHECK(std::strcmp(libs[1], "libil2cpp.so") == 0);
+    TEST_CHECK(std::strcmp(libs[2], "libc++_shared.so") == 0);
+    TEST_CHECK(std::strcmp(libs[3], "libdep.so") == 0);
+    TEST_CHECK(std::strcmp(libs[4], "libgame.so") == 0);
+
+    /* System-library DT_NEEDED entries must not add ordering edges. */
+    std::string sys_dir = tmp + "/syslibs";
+    TEST_CHECK(mkdir(sys_dir.c_str(), 0755) == 0);
+    write_file(sys_dir + "/libgame.so", build_elf32({"liblog.so", "libc.so"}));
+    write_file(sys_dir + "/liblog.so", build_elf32({}));
+    char syslibs[2][128];
+    std::snprintf(syslibs[0], sizeof(syslibs[0]), "%s", "libgame.so");
+    std::snprintf(syslibs[1], sizeof(syslibs[1]), "%s", "liblog.so");
+    TEST_CHECK(talos_sort_libs_by_deps(sys_dir.c_str(), syslibs, 2) == 0);
+    TEST_CHECK(std::strcmp(syslibs[0], "libgame.so") == 0);
+    TEST_CHECK(std::strcmp(syslibs[1], "liblog.so") == 0);
+
+    /* Canonical priority: libmain < libunity < libil2cpp. */
+    std::string canon_dir = tmp + "/canonlibs";
+    TEST_CHECK(mkdir(canon_dir.c_str(), 0755) == 0);
+    write_file(canon_dir + "/libmain.so", build_elf32({}));
+    write_file(canon_dir + "/libunity.so", build_elf32({}));
+    write_file(canon_dir + "/libil2cpp.so", build_elf32({}));
+    char canon[3][128];
+    std::snprintf(canon[0], sizeof(canon[0]), "%s", "libil2cpp.so");
+    std::snprintf(canon[1], sizeof(canon[1]), "%s", "libunity.so");
+    std::snprintf(canon[2], sizeof(canon[2]), "%s", "libmain.so");
+    TEST_CHECK(talos_sort_libs_by_deps(canon_dir.c_str(), canon, 3) == 0);
+    TEST_CHECK(std::strcmp(canon[0], "libmain.so") == 0);
+    TEST_CHECK(std::strcmp(canon[1], "libunity.so") == 0);
+    TEST_CHECK(std::strcmp(canon[2], "libil2cpp.so") == 0);
+
+    /* Dependency cycle: warn and append remaining libs in input order. */
+    std::string cyc_dir = tmp + "/cyclibs";
+    TEST_CHECK(mkdir(cyc_dir.c_str(), 0755) == 0);
+    write_file(cyc_dir + "/libA.so", build_elf32({"libB.so"}));
+    write_file(cyc_dir + "/libB.so", build_elf32({"libA.so"}));
+    write_file(cyc_dir + "/libC.so", build_elf32({}));
+    char cyc[3][128];
+    std::snprintf(cyc[0], sizeof(cyc[0]), "%s", "libA.so");
+    std::snprintf(cyc[1], sizeof(cyc[1]), "%s", "libB.so");
+    std::snprintf(cyc[2], sizeof(cyc[2]), "%s", "libC.so");
+    std::string err = capture_stderr([&]() {
+        TEST_CHECK(talos_sort_libs_by_deps(cyc_dir.c_str(), cyc, 3) == 0);
+    });
+    TEST_CHECK(err.find("DT_NEEDED cycle detected") != std::string::npos);
+    TEST_CHECK(std::strcmp(cyc[0], "libC.so") == 0);
+    TEST_CHECK(std::strcmp(cyc[1], "libA.so") == 0);
+    TEST_CHECK(std::strcmp(cyc[2], "libB.so") == 0);
+
+    rm_rf_dir(tmp);
+    std::printf("[PASS] test_dt_needed_topological_sort\n");
+}
+
+/* ------------------------------------------------------------------ */
+/* Test 6: talos.ini parser                                            */
+/* ------------------------------------------------------------------ */
+
+static void test_talos_config_ini(void) {
+    std::string tmp = make_temp_dir("talos_cfg_test");
+    std::string ini_path = tmp + "/talos.ini";
+
+    write_file(ini_path,
+               "# leading comment\n"
+               "; semicolon comment\n"
+               "\n"
+               "[app]\n"
+               "name = \"Test Game\"        # quoted name with comment\n"
+               "package = com.test.game   ; inline comment\n"
+               "activity = .MainActivity\n"
+               "version_code = 123\n"
+               "version_name = \"1.2.3\"\n"
+               "runtime_mode = native_activity\n"
+               "width = 800\n"
+               "height = 480\n"
+               "dpi = 240\n"
+               "gles = 3\n"
+               "frames = 0\n"
+               "vsync = 1\n"
+               "fullscreen = 0\n"
+               "device_model = \"Pixel 5\"\n"
+               "device_manufacturer = Google\n"
+               "device_hardware = redfin\n"
+               "device_abi = armeabi-v7a\n"
+               "sdk_int = 30\n"
+               "\n"
+               "[libraries]\n"
+               "order = [\"libmain.so\", \"libunity.so\", \"libil2cpp.so\"]\n"
+               "il2cpp_lib = libil2cpp.so\n"
+               "\n"
+               "[paths]\n"
+               "data_dir = ./savedata\n"
+               "obb = ~/obbdir\n"
+               "assets_dir = assets\n"
+               "apk = game.apk\n"
+               "\n"
+               "[jni.deny]\n"
+               "com/google/android/gms/ = true\n"
+               "com/unity3d/ads/ = true\n"
+               "com/example/disabled/ = false\n"
+               "com/example/zero/ = 0\n"
+               "com/example/bare/\n"
+               "com/example/bare2/ # trailing comment\n"
+               "\n"
+               "[jni.settings]\n"
+               "unity.player_sessionid = \"session-123\"\n"
+               "unity.enable_logging = true\n"
+               "unity.frame_rate = 60\n"
+               "unity.gravity = false\n"
+               "unity.negative = -5\n"
+               "unity.tag = \"abc # not comment\"\n"
+               "unity.fps = 30 # target\n"
+               "\n"
+               "[jni.hooks]\n"
+               "com/example/Ads#showBanner()V = void\n"
+               "static com/example/Utils#getVersion()I = 42   # answer\n"
+               "field com/example/Player#coins:I = 100 # give coins\n"
+               "static_field com/example/Constants#MAX_HP:F = 99.5f\n"
+               "com/example/Ads#getName()Ljava/lang/String; = \"hello # world\" # keep quotes\n"
+               "com/example/Ads#isPro()Z = true\n"
+               "com.example.dot.Class#doThing(I)V = log\n"
+               "\n"
+               "[input.keymap]\n"
+               "button_a = touch\n"
+               "button_b = back\n"
+               "combo = \"a + b\"\n");
+
+    talos_config_t cfg;
+    std::memset(&cfg, 0, sizeof(cfg));
+    TEST_CHECK(talos_config_load(ini_path.c_str(), &cfg) == 0);
+
+    TEST_CHECK(std::strcmp(cfg.name, "Test Game") == 0);
+    TEST_CHECK(std::strcmp(cfg.package, "com.test.game") == 0);
+    TEST_CHECK(std::strcmp(cfg.activity, ".MainActivity") == 0);
+    TEST_CHECK(cfg.version_code == 123);
+    TEST_CHECK(std::strcmp(cfg.version_name, "1.2.3") == 0);
+    TEST_CHECK(std::strcmp(cfg.runtime_mode, "native_activity") == 0);
+    TEST_CHECK(cfg.width == 800);
+    TEST_CHECK(cfg.height == 480);
+    TEST_CHECK(cfg.dpi == 240);
+    TEST_CHECK(cfg.gles == 3);
+    TEST_CHECK(cfg.frames == 0);
+    TEST_CHECK(cfg.vsync == 1);
+    TEST_CHECK(cfg.fullscreen == 0);
+    TEST_CHECK(std::strcmp(cfg.device_model, "Pixel 5") == 0);
+    TEST_CHECK(std::strcmp(cfg.device_manufacturer, "Google") == 0);
+    TEST_CHECK(std::strcmp(cfg.device_hardware, "redfin") == 0);
+    TEST_CHECK(std::strcmp(cfg.device_abi, "armeabi-v7a") == 0);
+    TEST_CHECK(cfg.sdk_int == 30);
+
+    TEST_CHECK(cfg.order_count == 3);
+    TEST_CHECK(std::strcmp(cfg.order[0], "libmain.so") == 0);
+    TEST_CHECK(std::strcmp(cfg.order[1], "libunity.so") == 0);
+    TEST_CHECK(std::strcmp(cfg.order[2], "libil2cpp.so") == 0);
+    TEST_CHECK(std::strcmp(cfg.il2cpp_lib, "libil2cpp.so") == 0);
+
+    const char *home = std::getenv("HOME");
+    std::string exp_obb = std::string(home ? home : "") + "/obbdir";
+    TEST_CHECK(std::strcmp(cfg.data_dir, "./savedata") == 0);
+    TEST_CHECK(std::string(cfg.obb) == exp_obb);
+    TEST_CHECK(std::string(cfg.assets_dir) == tmp + "/assets");
+    TEST_CHECK(std::string(cfg.apk) == tmp + "/game.apk");
+
+    TEST_CHECK(cfg.deny_count == 4);
+    TEST_CHECK(std::strcmp(cfg.deny_prefixes[0], "com/google/android/gms/") == 0);
+    TEST_CHECK(std::strcmp(cfg.deny_prefixes[1], "com/unity3d/ads/") == 0);
+    TEST_CHECK(std::strcmp(cfg.deny_prefixes[2], "com/example/bare/") == 0);
+    TEST_CHECK(std::strcmp(cfg.deny_prefixes[3], "com/example/bare2/") == 0);
+
+    TEST_CHECK(cfg.settings_count == 7);
+    const char *exp_set_keys[7] = {"unity.player_sessionid", "unity.enable_logging",
+                                   "unity.frame_rate", "unity.gravity",
+                                   "unity.negative", "unity.tag", "unity.fps"};
+    const char *exp_set_vals[7] = {"session-123", "true", "60", "false",
+                                   "-5", "abc # not comment", "30"};
+    for (size_t i = 0; i < 7; i++) {
+        TEST_CHECK(std::strcmp(cfg.settings[i].section, "jni.settings") == 0);
+        TEST_CHECK(std::strcmp(cfg.settings[i].key, exp_set_keys[i]) == 0);
+        TEST_CHECK(std::strcmp(cfg.settings[i].value, exp_set_vals[i]) == 0);
+    }
+    const char *fr = talos_config_get_value(&cfg, "jni.settings", "unity.frame_rate");
+    TEST_CHECK(fr != nullptr && std::strcmp(fr, "60") == 0);
+
+    TEST_CHECK(cfg.hook_count == 7);
+    auto check_hook = [&](size_t idx, talos_jni_hook_kind_t kind, const char *cls,
+                          const char *member, const char *sig, const char *ret) {
+        TEST_CHECK(idx < cfg.hook_count);
+        const talos_jni_hook_entry_t &h = cfg.hooks[idx];
+        TEST_CHECK(h.kind == kind);
+        TEST_CHECK(std::strcmp(h.class_name, cls) == 0);
+        TEST_CHECK(std::strcmp(h.member_name, member) == 0);
+        TEST_CHECK(std::strcmp(h.signature, sig) == 0);
+        TEST_CHECK(std::strcmp(h.return_spec, ret) == 0);
+    };
+    check_hook(0, TALOS_HOOK_METHOD, "com/example/Ads", "showBanner", "()V", "void");
+    check_hook(1, TALOS_HOOK_STATIC_METHOD, "com/example/Utils", "getVersion", "()I", "42");
+    check_hook(2, TALOS_HOOK_FIELD, "com/example/Player", "coins", "I", "100");
+    check_hook(3, TALOS_HOOK_STATIC_FIELD, "com/example/Constants", "MAX_HP", "F", "99.5f");
+    check_hook(4, TALOS_HOOK_METHOD, "com/example/Ads", "getName",
+               "()Ljava/lang/String;", "\"hello # world\"");
+    check_hook(5, TALOS_HOOK_METHOD, "com/example/Ads", "isPro", "()Z", "true");
+    check_hook(6, TALOS_HOOK_METHOD, "com/example/dot/Class", "doThing", "(I)V", "log");
+
+    const char *v_a = talos_config_get_value(&cfg, "input.keymap", "button_a");
+    const char *v_combo = talos_config_get_value(&cfg, "input.keymap", "combo");
+    TEST_CHECK(v_a != nullptr && std::strcmp(v_a, "touch") == 0);
+    TEST_CHECK(v_combo != nullptr && std::strcmp(v_combo, "a + b") == 0);
+    const talos_config_kv_t *items = nullptr;
+    TEST_CHECK(talos_config_get_section(&cfg, "input.keymap", &items, 16) == 3);
+    TEST_CHECK(items != nullptr);
+    TEST_CHECK(std::strcmp(items[0].key, "button_a") == 0);
+    TEST_CHECK(std::strcmp(items[0].value, "touch") == 0);
+    TEST_CHECK(std::strcmp(items[1].key, "button_b") == 0);
+    TEST_CHECK(std::strcmp(items[1].value, "back") == 0);
+    TEST_CHECK(std::strcmp(items[2].key, "combo") == 0);
+    TEST_CHECK(std::strcmp(items[2].value, "a + b") == 0);
+    items = nullptr;
+    TEST_CHECK(talos_config_get_section(&cfg, "input.keymap", &items, 2) == 2);
+    TEST_CHECK(items != nullptr && std::strcmp(items[1].key, "button_b") == 0);
+    talos_config_free(&cfg);
+
+    /* Second INI: quoted/absolute paths, plain comma library order. */
+    std::string paths_ini = tmp + "/paths.ini";
+    write_file(paths_ini,
+               "[paths]\n"
+               "apk = \"/quoted path/game.apk\"\n"
+               "data_dir = /abs/data\n"
+               "obb = \"rel dir/obb.bin\"\n"
+               "\n"
+               "[libraries]\n"
+               "order = liba.so, libb.so\n"
+               "il2cpp_lib = libb.so\n"
+               "\n"
+               "[app]\n"
+               "name = \"Spaces OK\"\n");
+    talos_config_t pcfg;
+    std::memset(&pcfg, 0, sizeof(pcfg));
+    TEST_CHECK(talos_config_load(paths_ini.c_str(), &pcfg) == 0);
+    TEST_CHECK(std::strcmp(pcfg.apk, "/quoted path/game.apk") == 0);
+    TEST_CHECK(std::strcmp(pcfg.data_dir, "/abs/data") == 0);
+    TEST_CHECK(std::string(pcfg.obb) == tmp + "/rel dir/obb.bin");
+    TEST_CHECK(pcfg.order_count == 2);
+    TEST_CHECK(std::strcmp(pcfg.order[0], "liba.so") == 0);
+    TEST_CHECK(std::strcmp(pcfg.order[1], "libb.so") == 0);
+    TEST_CHECK(std::strcmp(pcfg.il2cpp_lib, "libb.so") == 0);
+    TEST_CHECK(std::strcmp(pcfg.name, "Spaces OK") == 0);
+    talos_config_free(&pcfg);
+
+    /* Malformed INI lines log errors and are skipped. */
+    std::string bad_ini = tmp + "/bad.ini";
+    write_file(bad_ini,
+               "orphan = 1\n"
+               "[app]\n"
+               "name = Good\n"
+               "[broken\n"
+               "  = oops\n"
+               "no_equals_here\n"
+               "[jni.hooks]\n"
+               "com/example/NoHash()V = void\n"
+               "[input.keymap]\n"
+               "button_a = touch\n");
+    talos_config_t bcfg;
+    std::memset(&bcfg, 0, sizeof(bcfg));
+    int load_rc = -99;
+    std::string bad_err = capture_stderr([&]() {
+        load_rc = talos_config_load(bad_ini.c_str(), &bcfg);
+    });
+    TEST_CHECK(load_rc == 0);
+    TEST_CHECK(std::strcmp(bcfg.name, "Good") == 0);
+    TEST_CHECK(bcfg.hook_count == 0);
+    const char *bad_val = talos_config_get_value(&bcfg, "input.keymap", "button_a");
+    TEST_CHECK(bad_val != nullptr && std::strcmp(bad_val, "touch") == 0);
+    TEST_CHECK(bad_err.find("[CFG] Error at line 1:") != std::string::npos);
+    TEST_CHECK(bad_err.find("[CFG] Error at line 4:") != std::string::npos);
+    TEST_CHECK(bad_err.find("[CFG] Error at line 5:") != std::string::npos);
+    TEST_CHECK(bad_err.find("[CFG] Error at line 6:") != std::string::npos);
+    TEST_CHECK(bad_err.find("[CFG] Error at line 8:") != std::string::npos);
+    talos_config_free(&bcfg);
+
+    /* Missing file. */
+    talos_config_t mcfg;
+    TEST_CHECK(talos_config_load((tmp + "/missing.ini").c_str(), &mcfg) == -1);
+    talos_config_free(&mcfg);
+
+    rm_rf_dir(tmp);
+    std::printf("[PASS] test_talos_config_ini\n");
+}
+
+/* ------------------------------------------------------------------ */
+/* Test 7: dynamic JNI hooks + --generate-config probe tracing         */
+/* ------------------------------------------------------------------ */
+
+static talos_jni_hook_entry_t make_hook(talos_jni_hook_kind_t kind, const char *cls,
+                                        const char *member, const char *sig,
+                                        const char *spec) {
+    talos_jni_hook_entry_t h{};
+    h.kind = kind;
+    h.class_name = const_cast<char *>(cls);
+    h.member_name = const_cast<char *>(member);
+    h.signature = const_cast<char *>(sig);
+    h.return_spec = const_cast<char *>(spec);
+    return h;
+}
+
+template <typename Fn>
+static Fn load_jni_fn(void *raw) {
+    Fn fn = nullptr;
+    std::memcpy(&fn, &raw, sizeof(fn));
+    return fn;
+}
+
+static void test_dynamic_jni_hooks_and_trace_gen(void) {
+    std::string tmp = make_temp_dir("talos_jnigen_test");
+    std::string data_dir = tmp + "/data";
+    std::string apk_path = tmp + "/gen.apk";
+    std::string gen_ini = tmp + "/gen.ini";
+    write_file(apk_path, "dummy apk path");
+
+    const char *kDM = "android/util/DisplayMetrics";
+    const char *kHooks = "com/example/TalosHooks";
+    std::vector<talos_jni_hook_entry_t> hooks;
+    hooks.push_back(make_hook(TALOS_HOOK_METHOD, kDM, "talosVoid", "(I)V", "void"));
+    hooks.push_back(make_hook(TALOS_HOOK_METHOD, kDM, "talosBool", "()Z", "true"));
+    hooks.push_back(make_hook(TALOS_HOOK_METHOD, kDM, "talosInt", "(II)I", "42"));
+    hooks.push_back(make_hook(TALOS_HOOK_METHOD, kDM, "talosLong", "()J", "1234567890123"));
+    hooks.push_back(make_hook(TALOS_HOOK_METHOD, kDM, "talosFloat", "(IF)F", "2.5f"));
+    hooks.push_back(make_hook(TALOS_HOOK_METHOD, kDM, "talosDouble", "()D", "3.25"));
+    hooks.push_back(make_hook(TALOS_HOOK_METHOD, kDM, "talosString",
+                              "()Ljava/lang/String;", "\"hello talos\""));
+    hooks.push_back(make_hook(TALOS_HOOK_METHOD, kDM, "talosNull",
+                              "()Ljava/lang/Object;", "null"));
+
+    hooks.push_back(make_hook(TALOS_HOOK_STATIC_METHOD, kHooks, "staticVoid", "()V", "void"));
+    hooks.push_back(make_hook(TALOS_HOOK_STATIC_METHOD, kHooks, "staticBool", "(Z)Z", "false"));
+    hooks.push_back(make_hook(TALOS_HOOK_STATIC_METHOD, kHooks, "staticInt", "()I", "1337"));
+    hooks.push_back(make_hook(TALOS_HOOK_STATIC_METHOD, kHooks, "staticLong", "()J", "9876543210"));
+    hooks.push_back(make_hook(TALOS_HOOK_STATIC_METHOD, kHooks, "staticFloat", "()F", "1.5f"));
+    hooks.push_back(make_hook(TALOS_HOOK_STATIC_METHOD, kHooks, "staticDouble", "()D", "2.75"));
+    hooks.push_back(make_hook(TALOS_HOOK_STATIC_METHOD, kHooks, "staticString",
+                              "()Ljava/lang/String;", "\"static str\""));
+
+    hooks.push_back(make_hook(TALOS_HOOK_FIELD, kDM, "talosFieldInt", "I", "7"));
+    hooks.push_back(make_hook(TALOS_HOOK_FIELD, kDM, "talosFieldFloat", "F", "1.25f"));
+    hooks.push_back(make_hook(TALOS_HOOK_FIELD, kDM, "talosFieldStr",
+                              "Ljava/lang/String;", "\"field str\""));
+
+    hooks.push_back(make_hook(TALOS_HOOK_STATIC_FIELD, kHooks, "talosStaticInt", "I", "55"));
+    hooks.push_back(make_hook(TALOS_HOOK_STATIC_FIELD, kHooks, "talosStaticBool", "Z", "true"));
+
+    m2_config_t cfg{};
+    cfg.data_dir = data_dir.c_str();
+    cfg.apk_path = apk_path.c_str();
+    cfg.package_name = "com.test.gen";
+    cfg.activity_class = "com.test.gen.MainActivity";
+    cfg.frames = 1;
+    cfg.generate_config_path = gen_ini.c_str();
+    cfg.jni_hooks = hooks.data();
+    cfg.jni_hook_count = hooks.size();
+
+    TEST_CHECK(jni_m2_init(&cfg) == 0);
+    JNIEnv *jenv = (JNIEnv *)jni_m2_get_jnienv_softfp();
+    TEST_CHECK(jenv != nullptr);
+
+    jclass dm_cls = jenv->FindClass(kDM);
+    TEST_CHECK(dm_cls != nullptr);
+    jmethodID dm_ctor = jenv->GetMethodID(dm_cls, "<init>", "()V");
+    TEST_CHECK(dm_ctor != nullptr);
+    jobject dm = jenv->NewObject(dm_cls, dm_ctor);
+    TEST_CHECK(dm != nullptr);
+
+    /* Instance methods. */
+    jmethodID m_void = jenv->GetMethodID(dm_cls, "talosVoid", "(I)V");
+    TEST_CHECK(m_void != nullptr);
+    jenv->CallVoidMethod(dm, m_void, (jint)7);
+
+    jmethodID m_bool = jenv->GetMethodID(dm_cls, "talosBool", "()Z");
+    TEST_CHECK(m_bool != nullptr);
+    TEST_CHECK(jenv->CallBooleanMethod(dm, m_bool) == JNI_TRUE);
+
+    jmethodID m_int = jenv->GetMethodID(dm_cls, "talosInt", "(II)I");
+    TEST_CHECK(m_int != nullptr);
+    TEST_CHECK(jenv->CallIntMethod(dm, m_int, (jint)1, (jint)2) == 42);
+
+    jmethodID m_long = jenv->GetMethodID(dm_cls, "talosLong", "()J");
+    TEST_CHECK(m_long != nullptr);
+    TEST_CHECK(jenv->CallLongMethod(dm, m_long) == 1234567890123LL);
+
+    typedef uint32_t (ABI_SOFTFP *call_float_a_fn)(JNIEnv *, jobject, jmethodID, jvalue *);
+    typedef uint64_t (ABI_SOFTFP *call_double_a_fn)(JNIEnv *, jobject, jmethodID, jvalue *);
+    typedef uint32_t (ABI_SOFTFP *call_static_float_a_fn)(JNIEnv *, jclass, jmethodID, jvalue *);
+    typedef uint64_t (ABI_SOFTFP *call_static_double_a_fn)(JNIEnv *, jclass, jmethodID, jvalue *);
+    typedef uint32_t (ABI_SOFTFP *get_float_field_fn)(JNIEnv *, jobject, jfieldID);
+    typedef void (ABI_SOFTFP *set_float_field_fn)(JNIEnv *, jobject, jfieldID, uint32_t);
+
+    jmethodID m_float = jenv->GetMethodID(dm_cls, "talosFloat", "(IF)F");
+    TEST_CHECK(m_float != nullptr);
+    {
+        jvalue args[2]{};
+        args[0].i = 3;
+        args[1].f = 1.0f;
+        auto fn = load_jni_fn<call_float_a_fn>((void *)jenv->functions->CallFloatMethodA);
+        uint32_t bits = fn(jenv, dm, m_float, args);
+        float got = 0.0f;
+        std::memcpy(&got, &bits, sizeof(got));
+        TEST_CHECK(std::fabs(got - 2.5f) < 1e-5f);
+    }
+
+    jmethodID m_double = jenv->GetMethodID(dm_cls, "talosDouble", "()D");
+    TEST_CHECK(m_double != nullptr);
+    {
+        jvalue args[1]{};
+        auto fn = load_jni_fn<call_double_a_fn>((void *)jenv->functions->CallDoubleMethodA);
+        uint64_t bits = fn(jenv, dm, m_double, args);
+        double got = 0.0;
+        std::memcpy(&got, &bits, sizeof(got));
+        TEST_CHECK(std::fabs(got - 3.25) < 1e-9);
+    }
+
+    jmethodID m_str = jenv->GetMethodID(dm_cls, "talosString", "()Ljava/lang/String;");
+    TEST_CHECK(m_str != nullptr);
+    {
+        auto s = (jstring)jenv->CallObjectMethod(dm, m_str);
+        TEST_CHECK(s != nullptr);
+        const char *cs = jenv->GetStringUTFChars(s, nullptr);
+        TEST_CHECK(cs != nullptr && std::strcmp(cs, "hello talos") == 0);
+        jenv->ReleaseStringUTFChars(s, cs);
+    }
+
+    jmethodID m_null = jenv->GetMethodID(dm_cls, "talosNull", "()Ljava/lang/Object;");
+    TEST_CHECK(m_null != nullptr);
+    TEST_CHECK(jenv->CallObjectMethod(dm, m_null) == nullptr);
+
+    /* Static methods. */
+    jclass hook_cls = jenv->FindClass(kHooks);
+    TEST_CHECK(hook_cls != nullptr);
+
+    jmethodID sm_void = jenv->GetStaticMethodID(hook_cls, "staticVoid", "()V");
+    TEST_CHECK(sm_void != nullptr);
+    jenv->CallStaticVoidMethod(hook_cls, sm_void);
+
+    jmethodID sm_bool = jenv->GetStaticMethodID(hook_cls, "staticBool", "(Z)Z");
+    TEST_CHECK(sm_bool != nullptr);
+    TEST_CHECK(jenv->CallStaticBooleanMethod(hook_cls, sm_bool, JNI_TRUE) == JNI_FALSE);
+
+    jmethodID sm_int = jenv->GetStaticMethodID(hook_cls, "staticInt", "()I");
+    TEST_CHECK(sm_int != nullptr);
+    TEST_CHECK(jenv->CallStaticIntMethod(hook_cls, sm_int) == 1337);
+
+    jmethodID sm_long = jenv->GetStaticMethodID(hook_cls, "staticLong", "()J");
+    TEST_CHECK(sm_long != nullptr);
+    TEST_CHECK(jenv->CallStaticLongMethod(hook_cls, sm_long) == 9876543210LL);
+
+    jmethodID sm_float = jenv->GetStaticMethodID(hook_cls, "staticFloat", "()F");
+    TEST_CHECK(sm_float != nullptr);
+    {
+        jvalue args[1]{};
+        auto fn = load_jni_fn<call_static_float_a_fn>(
+            (void *)jenv->functions->CallStaticFloatMethodA);
+        uint32_t bits = fn(jenv, hook_cls, sm_float, args);
+        float got = 0.0f;
+        std::memcpy(&got, &bits, sizeof(got));
+        TEST_CHECK(std::fabs(got - 1.5f) < 1e-5f);
+    }
+
+    jmethodID sm_double = jenv->GetStaticMethodID(hook_cls, "staticDouble", "()D");
+    TEST_CHECK(sm_double != nullptr);
+    {
+        jvalue args[1]{};
+        auto fn = load_jni_fn<call_static_double_a_fn>(
+            (void *)jenv->functions->CallStaticDoubleMethodA);
+        uint64_t bits = fn(jenv, hook_cls, sm_double, args);
+        double got = 0.0;
+        std::memcpy(&got, &bits, sizeof(got));
+        TEST_CHECK(std::fabs(got - 2.75) < 1e-9);
+    }
+
+    jmethodID sm_str = jenv->GetStaticMethodID(hook_cls, "staticString",
+                                               "()Ljava/lang/String;");
+    TEST_CHECK(sm_str != nullptr);
+    {
+        auto s = (jstring)jenv->CallStaticObjectMethod(hook_cls, sm_str);
+        TEST_CHECK(s != nullptr);
+        const char *cs = jenv->GetStringUTFChars(s, nullptr);
+        TEST_CHECK(cs != nullptr && std::strcmp(cs, "static str") == 0);
+        jenv->ReleaseStringUTFChars(s, cs);
+    }
+
+    /* Instance fields. */
+    jfieldID f_int = jenv->GetFieldID(dm_cls, "talosFieldInt", "I");
+    TEST_CHECK(f_int != nullptr);
+    TEST_CHECK(jenv->GetIntField(dm, f_int) == 7);
+    jenv->SetIntField(dm, f_int, 99);
+    TEST_CHECK(jenv->GetIntField(dm, f_int) == 99);
+
+    jfieldID f_float = jenv->GetFieldID(dm_cls, "talosFieldFloat", "F");
+    TEST_CHECK(f_float != nullptr);
+    {
+        auto get_ff = load_jni_fn<get_float_field_fn>((void *)jenv->functions->GetFloatField);
+        auto set_ff = load_jni_fn<set_float_field_fn>((void *)jenv->functions->SetFloatField);
+        uint32_t bits = get_ff(jenv, dm, f_float);
+        float got = 0.0f;
+        std::memcpy(&got, &bits, sizeof(got));
+        TEST_CHECK(std::fabs(got - 1.25f) < 1e-5f);
+        float target = 4.5f;
+        uint32_t target_bits = 0;
+        std::memcpy(&target_bits, &target, sizeof(target_bits));
+        set_ff(jenv, dm, f_float, target_bits);
+        bits = get_ff(jenv, dm, f_float);
+        std::memcpy(&got, &bits, sizeof(got));
+        TEST_CHECK(std::fabs(got - target) < 1e-5f);
+    }
+
+    jfieldID f_str = jenv->GetFieldID(dm_cls, "talosFieldStr", "Ljava/lang/String;");
+    TEST_CHECK(f_str != nullptr);
+    {
+        auto s = (jstring)jenv->GetObjectField(dm, f_str);
+        TEST_CHECK(s != nullptr);
+        const char *cs = jenv->GetStringUTFChars(s, nullptr);
+        TEST_CHECK(cs != nullptr && std::strcmp(cs, "field str") == 0);
+        jenv->ReleaseStringUTFChars(s, cs);
+
+        jstring ns = jenv->NewStringUTF("changed");
+        jenv->SetObjectField(dm, f_str, ns);
+        auto s2 = (jstring)jenv->GetObjectField(dm, f_str);
+        TEST_CHECK(s2 != nullptr);
+        const char *cs2 = jenv->GetStringUTFChars(s2, nullptr);
+        TEST_CHECK(cs2 != nullptr && std::strcmp(cs2, "changed") == 0);
+        jenv->ReleaseStringUTFChars(s2, cs2);
+    }
+
+    /* Static fields. */
+    jfieldID sf_int = jenv->GetStaticFieldID(hook_cls, "talosStaticInt", "I");
+    TEST_CHECK(sf_int != nullptr);
+    TEST_CHECK(jenv->GetStaticIntField(hook_cls, sf_int) == 55);
+    jenv->SetStaticIntField(hook_cls, sf_int, 77);
+    TEST_CHECK(jenv->GetStaticIntField(hook_cls, sf_int) == 77);
+
+    jfieldID sf_bool = jenv->GetStaticFieldID(hook_cls, "talosStaticBool", "Z");
+    TEST_CHECK(sf_bool != nullptr);
+    TEST_CHECK(jenv->GetStaticBooleanField(hook_cls, sf_bool) == JNI_TRUE);
+    jenv->SetStaticBooleanField(hook_cls, sf_bool, JNI_FALSE);
+    TEST_CHECK(jenv->GetStaticBooleanField(hook_cls, sf_bool) == JNI_FALSE);
+
+    /* Probe tracing: unimplemented members are recorded and deduplicated. */
+    jclass unc = jenv->FindClass("com/example/Unimplemented");
+    TEST_CHECK(unc != nullptr);
+    TEST_CHECK(jenv->GetMethodID(unc, "doThing", "(II)V") != nullptr);
+    TEST_CHECK(jenv->GetMethodID(unc, "doThing", "(II)V") != nullptr);
+    TEST_CHECK(jenv->GetStaticMethodID(unc, "staticProbe", "()I") != nullptr);
+    TEST_CHECK(jenv->GetFieldID(unc, "probeField", "I") != nullptr);
+    TEST_CHECK(jenv->GetStaticFieldID(unc, "probeStaticField", "Z") != nullptr);
+
+    TEST_CHECK(talos_jni_trace_flush_to_file() == 0);
+    std::string generated = read_file(gen_ini);
+    TEST_CHECK(generated.find("# talos.ini - starter config generated") != std::string::npos);
+    TEST_CHECK(generated.find("[app]") != std::string::npos);
+    TEST_CHECK(generated.find("package = \"com.test.gen\"") != std::string::npos);
+    TEST_CHECK(generated.find("activity = \"com.test.gen.MainActivity\"") != std::string::npos);
+    TEST_CHECK(generated.find("[paths]") != std::string::npos);
+    TEST_CHECK(generated.find("apk = \"" + apk_path + "\"") != std::string::npos);
+    TEST_CHECK(generated.find("[jni.deny]") != std::string::npos);
+    TEST_CHECK(generated.find("[jni.hooks]") != std::string::npos);
+    TEST_CHECK(generated.find("# com/example/Unimplemented#doThing(II)V = log") !=
+               std::string::npos);
+    TEST_CHECK(generated.find("# static com/example/Unimplemented#staticProbe()I = log") !=
+               std::string::npos);
+    TEST_CHECK(generated.find("# field com/example/Unimplemented#probeField:I = log") !=
+               std::string::npos);
+    TEST_CHECK(generated.find("# static_field com/example/Unimplemented#probeStaticField:Z = log") !=
+               std::string::npos);
+    TEST_CHECK(count_substr(generated, "Unimplemented#doThing(II)V = log") == 1);
+
+    /* Generated INI parses back cleanly. */
+    talos_config_t gcfg;
+    std::memset(&gcfg, 0, sizeof(gcfg));
+    TEST_CHECK(talos_config_load(gen_ini.c_str(), &gcfg) == 0);
+    TEST_CHECK(std::strcmp(gcfg.package, "com.test.gen") == 0);
+    TEST_CHECK(std::strcmp(gcfg.activity, "com.test.gen.MainActivity") == 0);
+    TEST_CHECK(std::string(gcfg.apk) == apk_path);
+    TEST_CHECK(gcfg.hook_count == 0);
+    TEST_CHECK(gcfg.deny_count == 0);
+    talos_config_free(&gcfg);
+
+    /* Uncommenting one probe yields a valid hook entry. */
+    const std::string commented = "# com/example/Unimplemented#doThing(II)V = log";
+    const std::string uncommented = "com/example/Unimplemented#doThing(II)V = log";
+    size_t pos = generated.find(commented);
+    TEST_CHECK(pos != std::string::npos);
+    generated.replace(pos, commented.size(), uncommented);
+    std::string manual_ini = tmp + "/gen_manual.ini";
+    write_file(manual_ini, generated);
+    talos_config_t mcfg;
+    std::memset(&mcfg, 0, sizeof(mcfg));
+    TEST_CHECK(talos_config_load(manual_ini.c_str(), &mcfg) == 0);
+    TEST_CHECK(mcfg.hook_count == 1);
+    TEST_CHECK(mcfg.hooks[0].kind == TALOS_HOOK_METHOD);
+    TEST_CHECK(std::strcmp(mcfg.hooks[0].class_name, "com/example/Unimplemented") == 0);
+    TEST_CHECK(std::strcmp(mcfg.hooks[0].member_name, "doThing") == 0);
+    TEST_CHECK(std::strcmp(mcfg.hooks[0].signature, "(II)V") == 0);
+    TEST_CHECK(std::strcmp(mcfg.hooks[0].return_spec, "log") == 0);
+    talos_config_free(&mcfg);
+
+    jni_m2_shutdown();
+    talos_jni_trace_reset();
+    rm_rf_dir(tmp);
+    std::printf("[PASS] test_dynamic_jni_hooks_and_trace_gen\n");
+}
+
+int main(void) {
+    test_talos_zip_and_ndk_asset();
+    test_axml_utf8_and_utf16_manifest();
+    test_so_cache_stamp_and_invalidation();
+    test_obb_autodiscovery();
+    test_dt_needed_topological_sort();
+    test_talos_config_ini();
+    test_dynamic_jni_hooks_and_trace_gen();
+    std::printf("[PASS] test_apk_config: all 7 tests passed\n");
+    return 0;
+}

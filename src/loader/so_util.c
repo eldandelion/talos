@@ -313,6 +313,8 @@ int so_load(so_module *mod, const char *path, uintptr_t prefer_base) {
     const Elf32_Dyn *dyn = (const Elf32_Dyn *)(mod->load_base + dyn_phdr->p_vaddr);
     size_t rel_sz = 0, jmprel_sz = 0, init_arr_sz = 0, fini_arr_sz = 0;
     const uint32_t *dt_hash = NULL;
+    uint32_t needed_offs[SO_MAX_DT_NEEDED];
+    size_t needed_cnt = 0;
 
     for (size_t i = 0; i < dyn_max && dyn[i].d_tag != DT_NULL; i++) {
         uintptr_t dptr = dyn[i].d_un.d_ptr;
@@ -332,6 +334,7 @@ int so_load(so_module *mod, const char *path, uintptr_t prefer_base) {
             case DT_FINI:         if (dptr != 0 && valid_va) mod->fini_func = (void (*)(void))(mod->load_base + dptr); break;
             case DT_FINI_ARRAY:   if (valid_va) mod->fini_array = (uintptr_t *)(mod->load_base + dptr); break;
             case DT_FINI_ARRAYSZ: fini_arr_sz = dyn[i].d_un.d_val; break;
+            case DT_NEEDED:       if (needed_cnt < SO_MAX_DT_NEEDED) needed_offs[needed_cnt++] = (uint32_t)dyn[i].d_un.d_val; break;
             default: break;
         }
     }
@@ -344,6 +347,21 @@ int so_load(so_module *mod, const char *path, uintptr_t prefer_base) {
         mod->num_dynsym = dt_hash[1]; /* nchain equals number of symbols in .dynsym */
     } else {
         mod->num_dynsym = sh_dynsym_count;
+    }
+
+    if (mod->dynstr && mod->dynstr_size > 0) {
+        for (size_t i = 0; i < needed_cnt && mod->dt_needed_count < SO_MAX_DT_NEEDED; i++) {
+            uint32_t off = needed_offs[i];
+            if (off < mod->dynstr_size) {
+                size_t max_len = mod->dynstr_size - off;
+                size_t slen = strnlen(mod->dynstr + off, max_len);
+                if (slen > 0 && slen < 128) {
+                    memcpy(mod->dt_needed[mod->dt_needed_count], mod->dynstr + off, slen);
+                    mod->dt_needed[mod->dt_needed_count][slen] = '\0';
+                    mod->dt_needed_count++;
+                }
+            }
+        }
     }
 
     register_module(mod);
@@ -604,4 +622,233 @@ void hook_addr(uintptr_t addr, uintptr_t dst) {
     } else {
         hook_arm(addr, dst);
     }
+}
+
+int so_read_dt_needed(const char *path, char out_needed[][128],
+                      size_t max_needed, size_t *out_count) {
+    if (!path || !out_needed || !out_count) return -1;
+    *out_count = 0;
+
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+
+    Elf32_Ehdr eh;
+    if (pread_exact(fd, &eh, sizeof(eh), 0) != 0 ||
+        memcmp(eh.e_ident, ELFMAG, SELFMAG) != 0 ||
+        eh.e_ident[EI_CLASS] != ELFCLASS32) {
+        close(fd);
+        return -1;
+    }
+
+    Elf32_Phdr *phdrs = (Elf32_Phdr *)calloc(eh.e_phnum, sizeof(Elf32_Phdr));
+    if (!phdrs) { close(fd); return -1; }
+    if (pread_exact(fd, phdrs, eh.e_phnum * sizeof(Elf32_Phdr), (off_t)eh.e_phoff) != 0) {
+        free(phdrs); close(fd); return -1;
+    }
+
+    const Elf32_Phdr *dyn_phdr = NULL;
+    for (uint16_t i = 0; i < eh.e_phnum; i++) {
+        if (phdrs[i].p_type == PT_DYNAMIC) { dyn_phdr = &phdrs[i]; break; }
+    }
+    if (!dyn_phdr) { free(phdrs); close(fd); return -1; }
+
+    size_t dyn_count = dyn_phdr->p_filesz / sizeof(Elf32_Dyn);
+    Elf32_Dyn *dyns = (Elf32_Dyn *)calloc(dyn_count > 0 ? dyn_count : 1, sizeof(Elf32_Dyn));
+    if (!dyns) { free(phdrs); close(fd); return -1; }
+    if (pread_exact(fd, dyns, dyn_phdr->p_filesz, (off_t)dyn_phdr->p_offset) != 0) {
+        free(dyns); free(phdrs); close(fd); return -1;
+    }
+
+    uint32_t strtab_vaddr = 0;
+    uint32_t strsz = 0;
+    uint32_t needed_offs[SO_MAX_DT_NEEDED];
+    size_t needed_cnt = 0;
+
+    for (size_t i = 0; i < dyn_count && dyns[i].d_tag != DT_NULL; i++) {
+        switch (dyns[i].d_tag) {
+            case DT_STRTAB: strtab_vaddr = dyns[i].d_un.d_ptr; break;
+            case DT_STRSZ:  strsz = (uint32_t)dyns[i].d_un.d_val; break;
+            case DT_NEEDED: if (needed_cnt < SO_MAX_DT_NEEDED && needed_cnt < max_needed)
+                                needed_offs[needed_cnt++] = (uint32_t)dyns[i].d_un.d_val;
+                            break;
+            default: break;
+        }
+    }
+
+    if (needed_cnt == 0 || strtab_vaddr == 0 || strsz == 0) {
+        free(dyns); free(phdrs); close(fd); return 0;
+    }
+
+    /* Convert strtab vaddr to file offset via PT_LOAD segments */
+    off_t strtab_file_off = -1;
+    for (uint16_t i = 0; i < eh.e_phnum; i++) {
+        if (phdrs[i].p_type != PT_LOAD) continue;
+        if (strtab_vaddr >= phdrs[i].p_vaddr &&
+            strtab_vaddr < phdrs[i].p_vaddr + phdrs[i].p_filesz) {
+            strtab_file_off = (off_t)(phdrs[i].p_offset + (strtab_vaddr - phdrs[i].p_vaddr));
+            break;
+        }
+    }
+
+    if (strtab_file_off < 0) {
+        free(dyns); free(phdrs); close(fd); return -1;
+    }
+
+    char *strtab = (char *)malloc(strsz);
+    if (!strtab) { free(dyns); free(phdrs); close(fd); return -1; }
+    if (pread_exact(fd, strtab, strsz, strtab_file_off) != 0) {
+        free(strtab); free(dyns); free(phdrs); close(fd); return -1;
+    }
+
+    for (size_t i = 0; i < needed_cnt; i++) {
+        uint32_t off = needed_offs[i];
+        if (off < strsz) {
+            size_t slen = strnlen(strtab + off, strsz - off);
+            if (slen > 0 && slen < 128) {
+                memcpy(out_needed[*out_count], strtab + off, slen);
+                out_needed[*out_count][slen] = '\0';
+                (*out_count)++;
+            }
+        }
+    }
+
+    free(strtab);
+    free(dyns);
+    free(phdrs);
+    close(fd);
+    return 0;
+}
+
+static const char *const k_system_libs[] = {
+    "libc.so", "libm.so", "libdl.so", "libpthread.so", "liblog.so",
+    "libz.so", "libandroid.so", "libEGL.so", "libGLESv1_CM.so",
+    "libGLESv2.so", "libGLESv3.so", "libOpenSLES.so", "libstdc++.so",
+    "libjnigraphics.so", "libmediandk.so", "libvulkan.so", NULL
+};
+
+static int is_system_lib(const char *name) {
+    for (int i = 0; k_system_libs[i]; i++) {
+        if (strcmp(name, k_system_libs[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+static int canonical_priority(const char *name) {
+    if (strcmp(name, "libmain.so") == 0) return 0;
+    if (strcmp(name, "libunity.so") == 0) return 1;
+    if (strcmp(name, "libil2cpp.so") == 0) return 2;
+    return 3;
+}
+
+int talos_sort_libs_by_deps(const char *lib_dir, char libs[][128], size_t count) {
+    if (!libs || count <= 1) return 0;
+
+    #define SORT_MAX_LIBS 32
+    if (count > SORT_MAX_LIBS) count = SORT_MAX_LIBS;
+
+    /* Read DT_NEEDED for each lib */
+    char needed[SORT_MAX_LIBS][SO_MAX_DT_NEEDED][128];
+    size_t needed_counts[SORT_MAX_LIBS];
+    memset(needed_counts, 0, sizeof(needed_counts));
+
+    for (size_t i = 0; i < count; i++) {
+        char pathbuf[1024];
+        const char *path = libs[i];
+        if (lib_dir && lib_dir[0] && !strchr(libs[i], '/')) {
+            size_t dl = strlen(lib_dir);
+            size_t nl = strlen(libs[i]);
+            if (dl + 1 + nl < sizeof(pathbuf)) {
+                memcpy(pathbuf, lib_dir, dl);
+                pathbuf[dl] = '/';
+                memcpy(pathbuf + dl + 1, libs[i], nl);
+                pathbuf[dl + 1 + nl] = '\0';
+                path = pathbuf;
+            }
+        }
+        so_read_dt_needed(path, needed[i], SO_MAX_DT_NEEDED, &needed_counts[i]);
+    }
+
+    /* Build adjacency: edge from dep -> lib (dep must come before lib) */
+    size_t indegree[SORT_MAX_LIBS];
+    memset(indegree, 0, sizeof(indegree));
+
+    for (size_t lib = 0; lib < count; lib++) {
+        for (size_t n = 0; n < needed_counts[lib]; n++) {
+            if (is_system_lib(needed[lib][n])) continue;
+            for (size_t dep = 0; dep < count; dep++) {
+                if (dep == lib) continue;
+                /* Extract basename from libs[dep] for comparison */
+                const char *base = strrchr(libs[dep], '/');
+                base = base ? base + 1 : libs[dep];
+                if (strcmp(base, needed[lib][n]) == 0) {
+                    indegree[lib]++;
+                    break;
+                }
+            }
+        }
+    }
+
+    /* Kahn's algorithm with canonical priority tie-breaking */
+    char sorted[SORT_MAX_LIBS][128];
+    size_t sorted_count = 0;
+    int visited[SORT_MAX_LIBS];
+    memset(visited, 0, sizeof(visited));
+
+    while (sorted_count < count) {
+        int best = -1;
+        int best_pri = 999;
+        for (size_t i = 0; i < count; i++) {
+            if (visited[i]) continue;
+            if (indegree[i] != 0) continue;
+            const char *base = strrchr(libs[i], '/');
+            base = base ? base + 1 : libs[i];
+            int pri = canonical_priority(base);
+            const char *best_base = NULL;
+            if (best >= 0) {
+                best_base = strrchr(libs[best], '/');
+                best_base = best_base ? best_base + 1 : libs[best];
+            }
+            if (pri < best_pri ||
+                (pri == best_pri && (best < 0 || strcmp(base, best_base) < 0))) {
+                best = (int)i;
+                best_pri = pri;
+            }
+        }
+
+        if (best < 0) {
+            /* Cycle detected: append remaining in canonical order */
+            fprintf(stderr, "[SO] Warning: DT_NEEDED cycle detected; appending remaining %zu lib(s) in canonical order\n",
+                    count - sorted_count);
+            for (size_t i = 0; i < count; i++) {
+                if (!visited[i]) {
+                    strncpy(sorted[sorted_count], libs[i], 127);
+                    sorted[sorted_count][127] = '\0';
+                    sorted_count++;
+                    visited[i] = 1;
+                }
+            }
+            break;
+        }
+
+        visited[best] = 1;
+        strncpy(sorted[sorted_count], libs[best], 127);
+        sorted[sorted_count][127] = '\0';
+        sorted_count++;
+
+        /* Decrease indegree for libs that depend on 'best' */
+        const char *best_base = strrchr(libs[best], '/');
+        best_base = best_base ? best_base + 1 : libs[best];
+        for (size_t lib = 0; lib < count; lib++) {
+            if (visited[lib]) continue;
+            for (size_t n = 0; n < needed_counts[lib]; n++) {
+                if (strcmp(needed[lib][n], best_base) == 0) {
+                    indegree[lib]--;
+                    break;
+                }
+            }
+        }
+    }
+
+    memcpy(libs, sorted, count * 128);
+    return 0;
 }

@@ -100,6 +100,11 @@ typedef struct m2_config_s {
     void      (*on_filter_input)(m2_input_event_t *ev, void *user_data);
     void       *hook_user_data;
 
+    /* INI-driven runtime JNI hooks and --generate-config trace */
+    const char *generate_config_path;
+    const void *jni_hooks;       /* talos_jni_hook_entry_t* (opaque to keep C header clean) */
+    size_t      jni_hook_count;
+
     void      (*on_frame_poll)(int *out_quit_requested);
     int       (*pop_input_event)(m2_input_event_t *out_ev);
     int       (*pop_focus_event)(int *out_has_focus);
