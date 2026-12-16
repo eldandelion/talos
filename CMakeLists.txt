@@ -10,6 +10,9 @@ option(TALOS_BUILD_CLI "Build the generic talos-loader CLI binary" ON)
 option(TALOS_BUILD_TESTS "Build and register Talos asset-free unit tests" ON)
 option(TALOS_ENABLE_JNIVM_DEBUG "Enable libjnivm debug dump hooks" OFF)
 
+# Registered tests include CLI smoke cases even when TALOS_BUILD_TESTS=OFF.
+enable_testing()
+
 # Configure libjnivm before adding subdirectory
 set(JNIVM_ENABLE_DEBUG ${TALOS_ENABLE_JNIVM_DEBUG} CACHE BOOL "Enable jnivm codegen/debug" FORCE)
 option(JNIVM_ENABLE_TRACE "Enable jnivm trace logging" OFF)
@@ -150,6 +153,7 @@ target_link_libraries(talos_input PUBLIC talos_loader ${SDL2_LIBRARIES})
 # 5. Reusable CLI & game profile runner library + umbrella interface target
 add_library(talos_app STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src/loader/talos_cli.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/loader/talos_runtime.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/loader/talos_app.c
 )
 target_compile_options(talos_app PRIVATE
@@ -187,12 +191,14 @@ if(TALOS_BUILD_CLI)
     add_executable(talos-loader ${CMAKE_CURRENT_SOURCE_DIR}/src/main.c)
     target_compile_options(talos-loader PRIVATE -Wall -Wextra)
     target_link_libraries(talos-loader PRIVATE talos::core)
+
+    add_test(NAME talos_cli_help COMMAND talos-loader --help)
+    add_test(NAME talos_cli_bad_flag COMMAND talos-loader --definitely-not-a-flag)
+    set_tests_properties(talos_cli_bad_flag PROPERTIES WILL_FAIL TRUE)
 endif()
 
 # 7. Asset-free unit and synthetic integration tests
 if(TALOS_BUILD_TESTS)
-    enable_testing()
-
     add_executable(talos_abi_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_m1_abi.c)
     target_compile_options(talos_abi_tests PRIVATE ${TALOS_ARM_TARGET_FLAGS} -Wall -Wextra)
     target_link_libraries(talos_abi_tests PRIVATE talos_loader)
@@ -285,4 +291,16 @@ if(TALOS_BUILD_TESTS)
         )
     endif()
     add_test(NAME talos_cli_tests COMMAND talos_cli_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+    add_executable(talos_runtime_prepare_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_prepare.cpp)
+    target_compile_options(talos_runtime_prepare_tests PRIVATE ${TALOS_ARM_TARGET_FLAGS} -Wall -Wextra -Wno-unused-parameter)
+    target_link_libraries(talos_runtime_prepare_tests PRIVATE talos_app)
+    if(UNIX AND NOT APPLE)
+        target_link_options(talos_runtime_prepare_tests PRIVATE
+            -Wl,--dynamic-list=${TALOS_EXPORTS_LIST}
+            -static-libstdc++
+            -static-libgcc
+        )
+    endif()
+    add_test(NAME talos_runtime_prepare_tests COMMAND talos_runtime_prepare_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 endif()
