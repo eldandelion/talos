@@ -1,5 +1,6 @@
 #include "jni/android_classes_m2.hpp"
 #include "jni/jni_softfp_hooks.h"
+#include "jni/jni_vm_common.hpp"
 #include "loader/abi_bionic.h"
 #include "loader/m2_runtime.h"
 #include "loader/ndk_runtime.h"
@@ -261,9 +262,7 @@ int jni_m2_init(const m2_config_t *cfg) {
         }
     }
 
-    g_m2_vm.reset(new jnivm::VM(true /* skipInit */, false /* ReturnNull */));
-    g_m2_vm->AddHook(install_m2_jni_hooks);
-    g_m2_vm->initialize();
+    g_m2_vm = jni_vm_create(install_m2_jni_hooks);
 
     if (cfg->generate_config_path) {
         talos_jni_trace_enable(cfg->generate_config_path, cfg->apk_path,
@@ -276,8 +275,16 @@ int jni_m2_init(const m2_config_t *cfg) {
         cfg->on_register_jni(env.get(), cfg->hook_user_data);
     }
     if (cfg->jni_hooks && cfg->jni_hook_count > 0) {
-        talos_jni_runtime_register_hooks(env.get(),
+        int installed = talos_jni_runtime_register_hooks(env.get(),
             (const talos_jni_hook_entry_t *)cfg->jni_hooks, cfg->jni_hook_count);
+        if (installed < 0 || (size_t)installed != cfg->jni_hook_count) {
+            std::fprintf(stderr, "[JNI-HOOK] WARN: installed %d of %zu configured hook(s)\n",
+                         installed, cfg->jni_hook_count);
+        }
+        if (installed < 0) {
+            jni_m2_shutdown();
+            return -1;
+        }
     }
     return 0;
 }
@@ -288,7 +295,7 @@ void jni_m2_shutdown(void) {
     abi_dlsym_clear_interposers();
     m2_runtime_reset_state();
     g_m2_rendered_frames = 0;
-    g_m2_vm.reset();
+    jni_vm_destroy(g_m2_vm);
 }
 
 void *jni_m2_get_javavm_softfp(void) {

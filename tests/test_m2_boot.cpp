@@ -2,6 +2,7 @@
 #include "loader/abi_functions.h"
 #include "loader/m2_runtime.h"
 #include "loader/so_util.h"
+#include "loader/talos_config.h"
 #include "loader/talos_jni_ext.hpp"
 #include "jni/android_classes_m2.hpp"
 #include "test_util.h"
@@ -11,6 +12,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fcntl.h>
 #include <pthread.h>
 #include <string>
 #include <sys/stat.h>
@@ -464,11 +466,83 @@ static void test_libjnivm_surface_concurrency_and_softfp(void) {
     std::printf("[PASS] test_libjnivm_surface_concurrency_and_softfp\n");
 }
 
+static talos_jni_hook_entry_t make_partial_hook(talos_jni_hook_kind_t kind, const char *cls,
+                                                const char *member, const char *sig,
+                                                const char *spec) {
+    talos_jni_hook_entry_t h{};
+    h.kind = kind;
+    h.class_name = const_cast<char *>(cls);
+    h.member_name = const_cast<char *>(member);
+    h.signature = const_cast<char *>(sig);
+    h.return_spec = const_cast<char *>(spec);
+    return h;
+}
+
+static void test_partial_jni_hook_install_warns_and_boots(void) {
+    std::string tmp = make_temp_dir("talos_m2_partial_hooks");
+    std::string data_dir = tmp + "/data";
+    std::string err_path = tmp + "/stderr.log";
+
+    talos_jni_hook_entry_t hooks[2];
+    hooks[0] = make_partial_hook(TALOS_HOOK_STATIC_METHOD, "com/example/PartialHooks",
+                                 "partialInt", "()I", "77");
+    hooks[1] = make_partial_hook(TALOS_HOOK_STATIC_METHOD, "com/example/PartialHooks",
+                                 "", "()V", "void");
+
+    m2_config_t cfg{};
+    cfg.data_dir = data_dir.c_str();
+    cfg.package_name = "com.example.partial";
+    cfg.frames = 1;
+    cfg.jni_hooks = hooks;
+    cfg.jni_hook_count = 2;
+
+    std::fflush(stderr);
+    int saved_stderr = dup(STDERR_FILENO);
+    TEST_CHECK(saved_stderr >= 0);
+    int err_fd = open(err_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    TEST_CHECK(err_fd >= 0);
+    TEST_CHECK(dup2(err_fd, STDERR_FILENO) >= 0);
+    close(err_fd);
+
+    int init_rc = jni_m2_init(&cfg);
+
+    std::fflush(stderr);
+    TEST_CHECK(dup2(saved_stderr, STDERR_FILENO) >= 0);
+    close(saved_stderr);
+    TEST_CHECK(init_rc == 0);
+
+    std::string captured;
+    {
+        std::FILE *f = std::fopen(err_path.c_str(), "rb");
+        TEST_CHECK(f != nullptr);
+        char buf[512];
+        size_t n;
+        while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) captured.append(buf, n);
+        std::fclose(f);
+    }
+    TEST_CHECK(captured.find("[JNI-HOOK] WARN: installed 1 of 2 configured hook(s)") !=
+               std::string::npos);
+    TEST_CHECK(captured.find("skipping hook #1") != std::string::npos);
+
+    JNIEnv *jenv = (JNIEnv *)jni_m2_get_jnienv_softfp();
+    TEST_CHECK(jenv != nullptr);
+    jclass hook_cls = jenv->FindClass("com/example/PartialHooks");
+    TEST_CHECK(hook_cls != nullptr);
+    jmethodID m_int = jenv->GetStaticMethodID(hook_cls, "partialInt", "()I");
+    TEST_CHECK(m_int != nullptr);
+    TEST_CHECK(jenv->CallStaticIntMethod(hook_cls, m_int) == 77);
+
+    jni_m2_shutdown();
+    rm_rf_dir(tmp.c_str());
+    std::printf("[PASS] test_partial_jni_hook_install_warns_and_boots\n");
+}
+
 int main(void) {
     test_bionic_path_and_dirs();
     test_dlsym_interposer_and_system_handles();
     test_headless_egl_gles_softfp();
     test_libjnivm_surface_concurrency_and_softfp();
+    test_partial_jni_hook_install_warns_and_boots();
     std::printf("ALL TALOS RUNTIME UNIT TESTS PASSED\n");
     return 0;
 }

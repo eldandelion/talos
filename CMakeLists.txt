@@ -70,6 +70,7 @@ add_library(talos_loader STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src/stubs/ndk_stubs_m1.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/jni_softfp_hooks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/stubs/jni_bridge_m1.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/jni_vm_common.cpp
 )
 target_include_directories(talos_loader PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -88,6 +89,9 @@ add_library(talos_runtime STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src/stubs/egl_gles_headless_m2.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/loader/gc_bridge.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/android_classes_m2.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/java_lang_m2.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/android_framework_m2.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/android_unity_m2.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/jni_bridge_m2.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/native_activity_m2.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/talos_jni_runtime.cpp
@@ -315,4 +319,16 @@ if(TALOS_BUILD_TESTS)
         )
     endif()
     add_test(NAME talos_loader_lifetime_tests COMMAND talos_loader_lifetime_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+    add_executable(talos_m2_state_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_m2_state.cpp)
+    target_compile_options(talos_m2_state_tests PRIVATE ${TALOS_ARM_TARGET_FLAGS} -Wall -Wextra -Wno-unused-parameter)
+    target_link_libraries(talos_m2_state_tests PRIVATE talos_runtime)
+    if(UNIX AND NOT APPLE)
+        target_link_options(talos_m2_state_tests PRIVATE
+            -Wl,--dynamic-list=${TALOS_EXPORTS_LIST}
+            -static-libstdc++
+            -static-libgcc
+        )
+    endif()
+    add_test(NAME talos_m2_state_tests COMMAND talos_m2_state_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 endif()
