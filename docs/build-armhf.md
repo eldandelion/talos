@@ -24,12 +24,21 @@ docker run --rm --platform linux/arm/v7 -v "$PWD":/workspace -w /workspace talos
   bash -lc 'cd build-armhf && ctest --output-on-failure'
 ```
 
-Registered targets when `TALOS_BUILD_TESTS=ON`:
-- `talos_abi_tests`
-- `talos_runtime_tests`
+Registered CTest targets when `TALOS_BUILD_TESTS=ON` (13 cases total):
+- `talos_abi_tests` (Bionic ABI shims, ARM softfp, ABI struct sizes)
+- `talos_runtime_tests` (M2 UnityPlayer / IL2CPP boot)
 - `talos_graphics_tests` (uses Mesa surfaceless offscreen EGL/GLESv2)
 - `talos_audio_tests` (uses `TALOS_AUDIO_DUMMY` / SDL2 dummy driver)
 - `talos_input_tests`
+- `talos_ndk_tests`
+- `talos_apk_config_tests` (INI config, APK/AXML inspection, ZIP extraction)
+- `talos_cli_tests` (pure CLI parser)
+- `talos_runtime_prepare_tests` (INI merge, sidecar detection, library ordering)
+- `talos_loader_lifetime_tests` (unload/finalizers/atexit purge)
+- `talos_m2_state_tests` (M2 state reset and defaults)
+- `talos_cli_help`, `talos_cli_bad_flag` (CLI smoke tests, registered when `TALOS_BUILD_CLI=ON`)
+
+See the README's "Testing & Coverage" section for exact Release/Debug Docker commands and the gcov coverage runner (`bash tools/coverage.sh`, summary in `build-cov/coverage/summary.txt`).
 
 ## 3. Verifying ELF ABI & Dynamic Symbols
 

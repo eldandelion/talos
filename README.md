@@ -13,13 +13,13 @@ Talos loads unmodified 32-bit Android ARMv7 (`armeabi-v7a`, EABI soft-float ABI)
   - OpenGL ES 2.0/3.x and EGL 1.4 over SDL2 (`KMSDRM`/Mali GBM or desktop OpenGL) plus Mesa Surfaceless offscreen mode (`TALOS_OFFSCREEN=1`).
   - OpenSL ES 1.0.1 PCM output over SDL2 (`AUDIO_S16LSB`) with dummy/null mode (`TALOS_AUDIO_DUMMY=1`).
   - SDL2 GameController, keyboard, and touch translation to Android `KeyEvent`/`MotionEvent` (`M5_RSTICK_Z_RZ` or `M5_RSTICK_RX_RY`).
-  - Generic CLI runner (`talos-loader`) and embeddable `talos_run_cli(..., const talos_game_profile_t *)` C API for standalone game wrapper repositories.
+  - Drop-in `talos-loader` runner: pass `game.apk` (or `game.ini`) and it auto-configures from the APK manifest (package, activity, engine, ABI), extracts libraries into a stamped cache, discovers OBBs, applies sidecar INI settings (`[app]`, `[libraries]`, `[paths]`, `[jni.deny]`, `[jni.settings]`, `[jni.hooks]`), traces unimplemented JNI members with `--generate-config`, and boots the full M5 runtime; `talos_run_cli(..., const talos_game_profile_t *)` embeds the same runner in wrapper repositories.
 
 ## Repository Layout
 
 - `include/loader/` — Public headers (`so_util.h`, `abi_bionic.h`, `m2_runtime.h`, `m3_graphics.h`, `m4_audio.h`, `m5_input.h`, `talos_app.h`, `talos_jni_ext.hpp`)
 - `src/abi/` — Bionic-to-glibc ABI wrappers and ARM assembly helpers (`-fvisibility=hidden`)
-- `src/loader/` — ELF loader, dynamic symbol registry (`dynlib_table.c`), Boehm GC bridge, and `talos_app.c`
+- `src/loader/` — ELF loader, dynamic symbol registry (`dynlib_table.c`), Boehm GC bridge, runtime orchestration (`talos_runtime.c`), APK/INI auto-configuration (`apk_inspect.c`, `talos_config.c`), CLI parser (`talos_cli.c`), and `talos_app.c`
 - `src/jni/` — `libjnivm` Android/Unity class hierarchy, `softfp` JNI wrappers, and boot orchestrator
 - `src/graphics/`, `src/audio/`, `src/input/` — SDL2 EGL/GLES, OpenSL ES, and input backends
 - `src/stubs/` — M1 NDK/EGL diagnostic stubs
@@ -34,6 +34,28 @@ docker build -t talos-armhf-buster .
 docker run --rm --platform linux/arm/v7 -v "$PWD":/workspace -w /workspace talos-armhf-buster \
   bash -lc 'cmake -S . -B build-armhf -DCMAKE_BUILD_TYPE=Release && cmake --build build-armhf -j 4 && (cd build-armhf && ctest --output-on-failure)'
 ```
+
+## Running a Game (Drop-In APK / INI Runner)
+
+`talos-loader` takes an unmodified 32-bit Android APK and runs it without configuration:
+
+```sh
+./build-armhf/talos-loader game.apk
+```
+
+It parses `AndroidManifest.xml` automatically (package, activity, version, engine, ABI), extracts `armeabi-v7a` libraries into a stamped cache under `<data-dir>/lib_cache/<package>/` (default `./savedata`), discovers a matching OBB next to the APK or in `obb/<package>/`, sorts libraries by `DT_NEEDED`, and boots the full M3/M4/M5 runtime (frame limit defaults to continuous). Unity and NativeActivity APKs are routed automatically; SDLActivity APKs are rejected for now.
+
+For per-game tuning, drop a `game.ini` next to `game.apk` (or `talos.ini` in the APK directory); it is auto-loaded and can set the display/device profile, library order, JNI hooks, denied class prefixes, and Unity settings. When a game needs unimplemented JNI members, trace them into a starter INI:
+
+```sh
+# Trace missing JNI members and write a starter INI next to the APK
+./build-armhf/talos-loader --generate-config game.ini game.apk
+
+# Headless smoke test
+TALOS_OFFSCREEN=1 ./build-armhf/talos-loader --offscreen --audio dummy --frames 10 game.apk
+```
+
+See [docs/porting-guide.md](docs/porting-guide.md) for the INI reference, `[jni.hooks]` return-spec syntax, and the troubleshooting flow.
 
 ## Testing & Coverage
 
@@ -52,9 +74,9 @@ docker run --rm --platform linux/arm/v7 -v "$PWD":/src -w /src talos-armhf-buste
 docker run --rm --platform linux/arm/v7 -v "$PWD":/src -w /src talos-armhf-buster bash -c 'bash tools/coverage.sh'
 ```
 
-## Integrating a Game Wrapper Repository
+## Integrating a Game Wrapper Repository (Advanced)
 
-Downstream game ports stay in separate repositories and consume Talos via CMake (`add_subdirectory` or `FetchContent`):
+A separate wrapper repository is only needed for game-specific behavior that cannot be expressed in an INI (custom C++ Java hooks, binary patches, input filters, custom flags). Downstream game ports consume Talos via CMake (`add_subdirectory` or `FetchContent`):
 
 ```cmake
 set(TALOS_BUILD_CLI OFF CACHE BOOL "" FORCE)

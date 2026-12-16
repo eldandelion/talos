@@ -1,41 +1,175 @@
 # Porting an Android Game with Talos
 
-This guide outlines the workflow for inspecting a new Android `armeabi-v7a` game and building a standalone wrapper repository powered by `talos`.
+Talos is built around a drop-in workflow: point `talos-loader` at a 32-bit Android APK and it inspects the archive, configures the runtime, and launches the game on 32-bit `armhf` Linux. A small sidecar INI adds per-game tuning, and `--generate-config` can trace missing JNI calls into a starter INI without writing any C++.
 
-## Step 1: Audit the APK & Native Libraries
+A standalone wrapper repository is only needed for game-specific behavior that cannot be expressed in an INI (custom C++ Java hooks, binary patches, input filters, extra CLI flags). See [Advanced: Wrapper Repository](#advanced-wrapper-repository).
 
-Run the inspection suite against your APK (and optional OBB):
+## 1. Drop In the APK and Run
+
+```sh
+./build-armhf/talos-loader game.apk
+```
+
+The runner configures the launch automatically:
+
+- **Manifest parsing:** reads `AndroidManifest.xml` (AXML) and logs `[APK] package=... version=... activity=... engine=... abi=...`. Package name, version, and launch Activity are filled in automatically unless overridden.
+- **Engine detection:** Unity apps (`UnityPlayer`, `libunity`/`libil2cpp`) boot through the Unity runtime; `NativeActivity` APKs switch to `native_activity` mode automatically; `SDLActivity` / `libSDL2.so` APKs are detected and rejected with an explicit error for now.
+- **Library extraction + cache:** `lib/armeabi-v7a/*.so` (falling back to `armeabi` with a warning) is extracted to `<data-dir>/lib_cache/<package>/` (default `./savedata/lib_cache/<package>/`) and stamped with APK size, mtime, and ABI (`[CACHE] Hit/Miss`). Later launches reuse the cache until the APK or ABI changes.
+- **Module ordering:** the discovered `.so` files are sorted topologically by `DT_NEEDED`, replacing the built-in Unity list (`libmain.so`, `libunity.so`, `libil2cpp.so`) when libraries are found in the APK.
+- **OBB discovery:** `main.<versionCode>.<package>.obb` is located next to the APK or under `<apk_dir>/obb/<package>/`, falling back to other `main.*.obb` / `*.obb` archives. Embedded `assets/o` / `*.obb` archives are served directly from the APK. An explicit `--obb` always wins.
+- **Full runtime by default:** an APK (or INI) launch enables the full M5 stack (M3 graphics, M4 audio, M5 input) and changes the default frame limit from `5` to `0` (run until the game exits), unless you force `--m1-only`/`--m2` or disable subsystems.
+
+Useful launch flags (see `talos-loader --help` for the full list):
+
+```sh
+# Windowed with an explicit display profile
+./build-armhf/talos-loader --windowed --width 960 --height 544 --dpi 240 game.apk
+
+# Headless smoke test (offscreen renderer, dummy audio, 10 frames)
+TALOS_OFFSCREEN=1 ./build-armhf/talos-loader --offscreen --audio dummy --frames 10 game.apk
+
+# Keep saves and the library cache in a custom directory
+./build-armhf/talos-loader --data-dir /path/to/saves game.apk
+
+# M1-only ELF verification against an already extracted library directory
+./build-armhf/talos-loader --m1-only ./inspection_output/extracted/lib/armeabi-v7a
+```
+
+Environment variables: `TALOS_OFFSCREEN=1` selects the Mesa surfaceless renderer when no backend flag is given, and `TALOS_AUDIO_DUMMY=1` selects dummy audio.
+
+### Requirements and Limits
+
+- The APK must ship 32-bit `armeabi-v7a` (or `armeabi`) softfp native libraries; `arm64-v8a`-only APKs are not supported.
+- The host must be 32-bit `armhf` Linux with glibc >= 2.28 (Debian 10 Buster / ArkOS / PortMaster class devices).
+- Supported relocations are `R_ARM_RELATIVE`, `R_ARM_ABS32`, `R_ARM_GLOB_DAT`, and `R_ARM_JUMP_SLOT`; TLS is not supported and `R_ARM_IRELATIVE` is rejected.
+- Only 32-bit ZIP archives are supported (no ZIP64).
+
+## 2. Add a Sidecar INI When the Default Launch Needs Tweaks
+
+Place `game.ini` next to `game.apk` (or `talos.ini` in the same directory) and `talos-loader game.apk` picks it up automatically: the resolver checks `<apk-stem>.ini` first, then `<apk_dir>/talos.ini`. You can also pass it explicitly with `--config game.ini`, or as a positional (`talos-loader game.ini`, where the INI's `[paths] apk` supplies the APK).
+
+An INI is a flat `key = value` file; `#` and `;` start comments (an inline comment must follow whitespace and be outside quotes), and values may be double-quoted. Relative paths in `[paths]` resolve against the INI file's directory; absolute paths and the literal `./savedata` are kept as-is, and `~/` expands `$HOME`.
+
+```ini
+[app]
+package = "com.vendor.game"
+activity = "com.vendor.game.MainActivity"
+version_code = 100
+version_name = "1.0.0"
+runtime_mode = "unity"          # "unity" or "native_activity"
+width = 960
+height = 544
+dpi = 240
+gles = 2                        # 2 or 3
+frames = 600                    # positive = stop after N frames
+device_model = "Generic ARM Device"
+device_manufacturer = "Talos"
+device_hardware = "generic"
+device_abi = "armeabi-v7a"
+sdk_int = 30
+
+[libraries]
+order = ["libmain.so", "libunity.so", "libil2cpp.so"]
+il2cpp_lib = "libil2cpp.so"
+
+[paths]
+apk = "game.apk"
+obb = "main.100.com.vendor.game.obb"
+data_dir = "./savedata"
+assets_dir = "assets"
+
+[jni.deny]
+# Hide unused SDK classes from FindClass (class-name prefixes)
+com/google/android/gms/ = true
+
+[jni.settings]
+# Extra UnityPlayer.getSettings() entries (typed values)
+unity.settings.some_bool = true
+some_int = 42
+some_string = "value"
+
+[jni.hooks]
+# Stub missing Java/JNI members without native code (see section 3)
+com/vendor/sdk/LicenseCheck#isLicensed()Z = true
+static com/vendor/sdk/Util#getDeviceId()Ljava/lang/String; = "talos"
+field com/vendor/Game#level:I = 10
+```
+
+Sections and keys:
+
+| Section | Purpose |
+|---|---|
+| `[app]` | Identity (`package`, `activity`, `version_code`, `version_name`), runtime (`runtime_mode`, positive `frames`, `gles`), display (`width`, `height`, `dpi`), and device profile (`device_model`, `device_manufacturer`, `device_hardware`, `device_abi`, `sdk_int`). |
+| `[libraries]` | `order` (comma-separated or bracketed list of `.so` names to load, in order) and `il2cpp_lib`. |
+| `[paths]` | `apk`, `obb`, `data_dir`, `assets_dir`. |
+| `[jni.deny]` | Class-name prefixes hidden from `FindClass`; each key is a prefix (value ignored unless `false`/`0`). Appended after wrapper-profile denylist entries. |
+| `[jni.settings]` | Extra `UnityPlayer.getSettings()` entries; `true`/`false` parse as bool, integer literals (`strtol` base 0) as int, everything else as string. |
+| `[jni.hooks]` | Config-driven JNI stubs; see section 3. |
+
+Limits: 16 `[libraries] order` entries, 32 `[jni.deny]` prefixes, 64 `[jni.hooks]` entries, 32 `[jni.settings]` entries, 256 generic key/value entries, and 512-byte string values.
+
+Precedence notes:
+
+- `--apk`, `--obb`, `--package`, `--activity`, and `--lib` on the command line override the corresponding INI values (`[paths] apk/obb`, `[app] package/activity`, `[libraries] order`).
+- Other values from a loaded INI (`width`, `height`, `dpi`, `gles`, `frames`, `runtime_mode`, `version_code`/`version_name`, device profile, `data_dir`, `assets_dir`, `il2cpp_lib`) are applied during preparation and take precedence over CLI flags and profile defaults.
+- Keys parsed by the INI loader but not applied to the runtime yet: `[app] name`, `[app] vsync`, `[app] fullscreen`. Use `--title`, `--no-vsync`, and `--fullscreen`/`--windowed` on the command line instead.
+- Anything not set is inherited from the APK manifest (package/activity/version) and built-in defaults (`480x320`, `160` dpi, `./savedata`).
+
+## 3. Fix Missing JNI with `--generate-config`
+
+When a game calls Java/JNI members that Talos does not implement yet, let the probe tracer record them:
+
+```sh
+./build-armhf/talos-loader --generate-config game.ini game.apk
+```
+
+During the run every unimplemented JNI call is logged (`[JNI-GEN] probe ...`) and, on exit, a starter INI is written to the given path (`game.ini` here) containing:
+
+- `[app]` with the detected package/activity and `[paths] apk = "..."`,
+- a `[jni.deny]` hint comment,
+- a `[jni.hooks]` block with one commented entry per probed member, each ending in `= log`.
+
+The `[app]` and `[paths]` blocks are already valid; add whatever else you need (display, device, libraries, deny list). Then uncomment the hooks and set their return specs:
+
+| Hook kind | Key syntax |
+|---|---|
+| Instance method | `com/vendor/Cls#methodName(args)Ret = <return-spec>` |
+| Static method | `static com/vendor/Cls#methodName(args)Ret = <return-spec>` |
+| Instance field | `field com/vendor/Cls#fieldName:Type = <return-spec>` |
+| Static field | `static_field com/vendor/Cls#fieldName:Type = <return-spec>` |
+
+Dots in class names are normalized to `/`. Method signatures must match the exact JNI signature (including parentheses and return type, as emitted by `--generate-config`); fields use `:Type`. Supported return specs:
+
+| Spec | Result |
+|---|---|
+| `void` | no-op |
+| `null` | null object/array |
+| `true` / `false` | boolean |
+| `123`, `0x1F` | integer (base 0) |
+| `1.5f` | float |
+| `1.5` | double |
+| `"text"` | string (`\n`, `\t`, `\r` escapes) |
+| `log` (or empty) | log the call and return the default value for the return type |
+
+Save the edited file next to the APK as `game.ini` and re-run `./build-armhf/talos-loader game.apk`; the sidecar INI is auto-loaded and the hooks are installed (`[JNI-HOOK] registered ...`). Repeat the trace/run loop until no unknown JNI calls remain.
+
+## 4. Optional: Audit the APK
+
+If a drop-in run fails (missing symbol, unsupported engine, crash inside a specific library), the inspection pipeline produces a static report:
 
 ```sh
 ./tools/inspect_apk.sh path/to/game.apk path/to/main.obb ./inspection_output
 ```
 
 Review `inspection_output/audit_report.json` for:
+
 - Required `.so` load order inside `lib/armeabi-v7a/` (commonly `libmain.so`, `libunity.so`, `libil2cpp.so`, or `libmono.so`).
-- Undefined (`UND`) external symbols and whether any missing NDK/POSIX symbols must be added to `talos`.
-- Hardcoded Java/JNI classes, methods, and fields called from C++ or C#.
+- Undefined (`UND`) external symbols that may need new Talos ABI shims.
+- Hardcoded Java/JNI classes, methods, and fields — candidates for `[jni.hooks]` / `[jni.deny]`.
 
-## Step 2: Test Boot with `talos-loader`
+## 5. Advanced: Wrapper Repository
 
-You can test initial M1 ELF loading and M2/M3/M5 booting before writing C++ wrapper code:
-
-```sh
-# M1 ELF relocation + symbol check
-./build-armhf/talos-loader --m1-only ./inspection_output/extracted/lib/armeabi-v7a
-
-# M5 offscreen test boot with custom identity flags
-TALOS_OFFSCREEN=1 ./build-armhf/talos-loader --m5 --offscreen --audio dummy \
-  --package com.vendor.game \
-  --activity com.vendor.game.MainActivity \
-  --apk path/to/game.apk \
-  --obb path/to/main.obb \
-  --frames 10 \
-  ./inspection_output/extracted/lib/armeabi-v7a
-```
-
-## Step 3: Create a Standalone Wrapper Repository
-
-Keep game-specific JNI stubs, C# plugin mocks, binary hotfixes, and PortMaster launcher scripts in a separate repository (`talos-<game>`), linking `talos::core`.
+If game-specific behavior cannot be expressed in an INI — custom Java hooks written in C++, `on_modules_loaded` binary patches, input filtering, extra CLI flags — keep those in a separate repository (`talos-<game>`) that links `talos::core`.
 
 Minimal `CMakeLists.txt`:
 
@@ -82,3 +216,5 @@ int main(int argc, char **argv) {
     return talos_run_cli(argc, argv, &profile);
 }
 ```
+
+A wrapper binary built with `talos_run_cli` keeps the full `talos-loader` CLI and sidecar INI support. The profile supplies defaults and fallbacks (`package_name`, `activity_class`, `runtime_mode`, display/gamepad defaults, `default_libs`, `default_lib_dir`, `default_apk_path`, `default_obb_path`, `denied_class_prefixes`, `extra_settings`) and optionally hooks into the lifecycle via `on_modules_loaded`, `on_register_jni`, `on_boot_and_run`, `on_filter_input`, `on_parse_arg`, and `print_extra_usage` (see `include/loader/talos_app.h`).
