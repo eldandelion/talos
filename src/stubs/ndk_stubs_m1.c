@@ -1,6 +1,7 @@
 #include "loader/abi_bionic.h"
 #include "loader/jni_and_stubs.h"
 #include "loader/ndk_runtime.h"
+#include "loader/talos_defaults.h"
 #include "loader/talos_zip.h"
 
 #include <errno.h>
@@ -724,8 +725,8 @@ static void  ndk_AConfiguration_getCountry(void *cfg, char *outCountry) {
  * -------------------------------------------------------------------------- */
 static int g_dummy_window = 1;
 static int g_dummy_sensor_mgr = 1;
-static int32_t g_win_w = 480;
-static int32_t g_win_h = 320;
+static int32_t g_win_w = TALOS_DEFAULT_WIDTH;
+static int32_t g_win_h = TALOS_DEFAULT_HEIGHT;
 static int32_t g_win_fmt = 1; /* WINDOW_FORMAT_RGBA_8888 */
 
 void ndk_native_window_set_size(int32_t width, int32_t height) {

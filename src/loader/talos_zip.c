@@ -1,4 +1,5 @@
 #include "loader/talos_zip.h"
+#include "loader/talos_strutil.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,15 +11,6 @@
 #define ZIP_LFH_SIG    0x04034b50u
 #define ZIP_TAIL_MAX   (65536u + 22u)
 #define ZIP_CHUNK_SZ   65536u
-
-static uint16_t read_le16(const uint8_t *p) {
-    return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
-}
-
-static uint32_t read_le32(const uint8_t *p) {
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
-           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-}
 
 struct talos_zip {
     FILE             *fp;
@@ -56,9 +48,9 @@ talos_zip_t *talos_zip_open(const char *path) {
         free(tail); fclose(fp); return NULL;
     }
 
-    uint16_t total_entries = read_le16(&tail[eocd_rel + 10]);
-    uint32_t cd_size = read_le32(&tail[eocd_rel + 12]);
-    uint32_t cd_off  = read_le32(&tail[eocd_rel + 16]);
+    uint16_t total_entries = talos_read_le16(&tail[eocd_rel + 10]);
+    uint32_t cd_size = talos_read_le32(&tail[eocd_rel + 12]);
+    uint32_t cd_off  = talos_read_le32(&tail[eocd_rel + 16]);
     free(tail);
 
     if ((size_t)cd_off + (size_t)cd_size > fsize || cd_size < 46) {
@@ -79,15 +71,15 @@ talos_zip_t *talos_zip_open(const char *path) {
     size_t count = 0;
     size_t pos = 0;
     while (pos + 46 <= cd_size && count < total_entries) {
-        if (read_le32(&cd[pos]) != ZIP_CD_SIG) break;
-        uint16_t method      = read_le16(&cd[pos + 10]);
-        uint32_t crc         = read_le32(&cd[pos + 16]);
-        uint32_t comp_size   = read_le32(&cd[pos + 20]);
-        uint32_t uncomp_size = read_le32(&cd[pos + 24]);
-        uint16_t name_len    = read_le16(&cd[pos + 28]);
-        uint16_t extra_len   = read_le16(&cd[pos + 30]);
-        uint16_t comment_len = read_le16(&cd[pos + 32]);
-        uint32_t lfh_off     = read_le32(&cd[pos + 42]);
+        if (talos_read_le32(&cd[pos]) != ZIP_CD_SIG) break;
+        uint16_t method      = talos_read_le16(&cd[pos + 10]);
+        uint32_t crc         = talos_read_le32(&cd[pos + 16]);
+        uint32_t comp_size   = talos_read_le32(&cd[pos + 20]);
+        uint32_t uncomp_size = talos_read_le32(&cd[pos + 24]);
+        uint16_t name_len    = talos_read_le16(&cd[pos + 28]);
+        uint16_t extra_len   = talos_read_le16(&cd[pos + 30]);
+        uint16_t comment_len = talos_read_le16(&cd[pos + 32]);
+        uint32_t lfh_off     = talos_read_le32(&cd[pos + 42]);
         size_t next_pos = pos + 46u + name_len + extra_len + comment_len;
         if (next_pos > cd_size) break;
 
@@ -151,9 +143,9 @@ static int seek_to_entry_data(talos_zip_t *zip, const talos_zip_entry_t *entry) 
     uint8_t lfh[30];
     if (fseek(zip->fp, (long)entry->lfh_off, SEEK_SET) != 0) return -1;
     if (fread(lfh, 1, 30, zip->fp) != 30) return -1;
-    if (read_le32(lfh) != ZIP_LFH_SIG) return -1;
-    uint16_t l_name  = read_le16(&lfh[26]);
-    uint16_t l_extra = read_le16(&lfh[28]);
+    if (talos_read_le32(lfh) != ZIP_LFH_SIG) return -1;
+    uint16_t l_name  = talos_read_le16(&lfh[26]);
+    uint16_t l_extra = talos_read_le16(&lfh[28]);
     long data_off = (long)entry->lfh_off + 30L + (long)l_name + (long)l_extra;
     if (fseek(zip->fp, data_off, SEEK_SET) != 0) return -1;
     return 0;
@@ -243,43 +235,65 @@ int talos_zip_extract_to_file(talos_zip_t *zip, const talos_zip_entry_t *entry,
         return 0;
     }
 
-    /* DEFLATE: stream decompress in chunks */
-    uint8_t *cbuf = (uint8_t *)malloc(entry->comp_size > 0 ? entry->comp_size : 1u);
-    if (!cbuf) { fclose(out); return -1; }
-    if (entry->comp_size > 0 &&
-        fread(cbuf, 1, entry->comp_size, zip->fp) != entry->comp_size) {
-        free(cbuf); fclose(out); return -1;
-    }
-
-    z_stream zs;
-    memset(&zs, 0, sizeof(zs));
-    zs.next_in = cbuf;
-    zs.avail_in = entry->comp_size;
-
-    if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) {
-        free(cbuf); fclose(out); return -1;
+    /* DEFLATE: bounded streaming inflate through fixed-size input/output chunks. */
+    if (entry->comp_size == 0) {
+        /* Nothing to inflate: only a zero-length payload counts as success. */
+        fclose(out);
+        if (entry->uncomp_size != 0) return -1;
+        chmod(dest_path, (mode_t)mode);
+        return 0;
     }
 
     uint8_t obuf[ZIP_CHUNK_SZ];
+    uint8_t cbuf[ZIP_CHUNK_SZ];
+    z_stream zs;
+    memset(&zs, 0, sizeof(zs));
+    if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) {
+        fclose(out);
+        return -1;
+    }
+
+    uint32_t remaining = entry->comp_size;
     int zr = Z_OK;
-    while (zr != Z_STREAM_END) {
+    while (zr == Z_OK) {
+        if (zs.avail_in == 0 && remaining > 0) {
+            size_t want = remaining < sizeof(cbuf) ? remaining : sizeof(cbuf);
+            size_t got = fread(cbuf, 1, want, zip->fp);
+            if (got != want) {
+                inflateEnd(&zs);
+                fclose(out);
+                return -1;
+            }
+            remaining -= (uint32_t)got;
+            zs.next_in = cbuf;
+            zs.avail_in = (uInt)got;
+        }
         zs.next_out = obuf;
         zs.avail_out = ZIP_CHUNK_SZ;
-        zr = inflate(&zs, Z_NO_FLUSH);
-        if (zr != Z_OK && zr != Z_STREAM_END && zr != Z_BUF_ERROR) {
-            inflateEnd(&zs); free(cbuf); fclose(out); return -1;
+        /* Flush only once every compressed byte has been handed to zlib. */
+        zr = inflate(&zs, (zs.avail_in > 0 || remaining > 0) ? Z_NO_FLUSH : Z_FINISH);
+        if (zr != Z_OK && zr != Z_STREAM_END) {
+            inflateEnd(&zs);
+            fclose(out);
+            return -1;
         }
         size_t produced = ZIP_CHUNK_SZ - zs.avail_out;
         if (produced > 0 && fwrite(obuf, 1, produced, out) != produced) {
-            inflateEnd(&zs); free(cbuf); fclose(out); return -1;
+            inflateEnd(&zs);
+            fclose(out);
+            return -1;
         }
-        if (zr == Z_BUF_ERROR && zs.avail_in == 0 && produced == 0) break;
+        if (zr == Z_OK && produced == 0 && zs.avail_in == 0 && remaining == 0) {
+            inflateEnd(&zs);
+            fclose(out);
+            return -1;
+        }
     }
 
+    uLong total_out = zs.total_out;
     inflateEnd(&zs);
-    free(cbuf);
 
-    if (zs.total_out != entry->uncomp_size) {
+    if (zr != Z_STREAM_END || total_out != entry->uncomp_size) {
         fclose(out);
         return -1;
     }

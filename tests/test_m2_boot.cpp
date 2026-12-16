@@ -99,6 +99,16 @@ static void test_headless_egl_gles_softfp(void) {
     size_t n_egl = 0;
     TEST_CHECK(talos_dynlib_register(egl_gles_m2_get_entries(&n_egl), n_egl) == 0);
 
+    /* M2 EGL backend descriptor wraps the headless table accessors. */
+    const egl_backend_desc_t *m2_backend = egl_gles_m2_get_backend();
+    TEST_CHECK(m2_backend != nullptr && m2_backend->name != nullptr);
+    TEST_CHECK(m2_backend->get_entries == egl_gles_m2_get_entries);
+    TEST_CHECK(m2_backend->lookup == egl_gles_m2_lookup);
+    TEST_CHECK(m2_backend->reset_counters == egl_gles_m2_reset_counters);
+    size_t n_desc = 0;
+    TEST_CHECK(m2_backend->get_entries(&n_desc) == egl_gles_m2_get_entries(&n_egl));
+    TEST_CHECK(n_desc == n_egl);
+
     typedef void *(ABI_SOFTFP *get_disp_fn)(void *);
     typedef unsigned int (ABI_SOFTFP *init_fn)(void *, int *, int *);
     typedef void *(ABI_SOFTFP *create_pb_fn)(void *, void *, const int *);

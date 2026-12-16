@@ -1,4 +1,5 @@
 #include "loader/talos_config.h"
+#include "loader/talos_strutil.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -6,24 +7,6 @@
 #include <string.h>
 
 #define CFG_LINE_MAX 4096
-#define CFG_PATH_MAX 1024
-
-static char g_cfg_base_dir[CFG_PATH_MAX];
-
-static char *cfg_strdup(const char *s) {
-    if (!s) return NULL;
-    size_t n = strlen(s);
-    char *p = (char *)malloc(n + 1);
-    if (p) memcpy(p, s, n + 1);
-    return p;
-}
-
-static char *trim_inplace(char *s) {
-    while (*s && isspace((unsigned char)*s)) s++;
-    char *end = s + strlen(s);
-    while (end > s && isspace((unsigned char)end[-1])) *--end = '\0';
-    return s;
-}
 
 /* Find the first '=' that is not inside a quoted region. */
 static char *find_unquoted_eq(char *s) {
@@ -71,23 +54,12 @@ static void cfg_copy_str(char *dst, size_t dst_sz, const char *src) {
     snprintf(dst, dst_sz, "%s", src);
 }
 
-/* Append src to a bounded dst string without compiler truncation warnings. */
-static void cfg_append_str(char *dst, size_t dst_sz, const char *src) {
-    if (!dst || dst_sz == 0 || !src) return;
-    size_t cur = strlen(dst);
-    if (cur + 1 >= dst_sz) return;
-    size_t n = strlen(src);
-    size_t rem = dst_sz - 1 - cur;
-    if (n > rem) n = rem;
-    memcpy(dst + cur, src, n);
-    dst[cur + n] = '\0';
-}
-
 /*
  * Resolve [paths] entries: absolute paths and "./savedata" are kept as-is;
  * "~/..." expands $HOME; other relative paths resolve against the .ini dir.
  */
-static void cfg_resolve_path(const char *value, char *out, size_t out_sz) {
+static void cfg_resolve_path(const talos_config_t *cfg, const char *value,
+                             char *out, size_t out_sz) {
     if (!out || out_sz == 0) return;
     if (!value || !*value) {
         out[0] = '\0';
@@ -100,27 +72,30 @@ static void cfg_resolve_path(const char *value, char *out, size_t out_sz) {
     if (value[0] == '~' && (value[1] == '/' || value[1] == '\0')) {
         const char *home = getenv("HOME");
         out[0] = '\0';
-        cfg_append_str(out, out_sz, home ? home : "");
-        if (value[1] == '/') cfg_append_str(out, out_sz, value + 1);
+        talos_append_str(out, out_sz, home ? home : "");
+        if (value[1] == '/') talos_append_str(out, out_sz, value + 1);
         return;
     }
+    const char *base = (cfg && cfg->base_dir[0] && strcmp(cfg->base_dir, ".") != 0)
+                           ? cfg->base_dir
+                           : "";
     out[0] = '\0';
-    if (g_cfg_base_dir[0] && strcmp(g_cfg_base_dir, ".") != 0) {
-        cfg_append_str(out, out_sz, g_cfg_base_dir);
-        cfg_append_str(out, out_sz, "/");
-    } else if (!g_cfg_base_dir[0] || strcmp(g_cfg_base_dir, ".") == 0) {
+    if (base[0]) {
+        talos_append_str(out, out_sz, base);
+        talos_append_str(out, out_sz, "/");
+    } else {
         /* No directory component in the ini path: keep paths cwd-relative. */
     }
-    cfg_append_str(out, out_sz, value);
+    talos_append_str(out, out_sz, value);
 }
 
 static void cfg_store_kv(talos_config_t *cfg, const char *section,
                          const char *key, const char *value) {
     if (cfg->kv_count >= TALOS_CFG_MAX_KV) return;
     talos_config_kv_t *e = &cfg->kv[cfg->kv_count];
-    e->section = cfg_strdup(section);
-    e->key = cfg_strdup(key);
-    e->value = cfg_strdup(value);
+    e->section = talos_strdup(section);
+    e->key = talos_strdup(key);
+    e->value = talos_strdup(value);
     if (!e->section || !e->key || !e->value) {
         free(e->section);
         free(e->key);
@@ -133,7 +108,7 @@ static void cfg_store_kv(talos_config_t *cfg, const char *section,
 
 /* Split "a.so, b.so" or TOML-style ["a.so", "b.so"] into cfg->order[]. */
 static void cfg_split_order(talos_config_t *cfg, char *value) {
-    char *p = trim_inplace(value);
+    char *p = talos_trim_inplace(value);
     if (*p == '[') p++;
     size_t plen = strlen(p);
     while (plen > 0 && isspace((unsigned char)p[plen - 1])) p[--plen] = '\0';
@@ -142,13 +117,13 @@ static void cfg_split_order(talos_config_t *cfg, char *value) {
     while (*p && cfg->order_count < TALOS_CFG_MAX_LIBS) {
         char *comma = strchr(p, ',');
         if (comma) *comma = '\0';
-        char *tok = trim_inplace(p);
+        char *tok = talos_trim_inplace(p);
         size_t tl = strlen(tok);
         if (tl >= 2 && tok[0] == '"' && tok[tl - 1] == '"') {
             tok[tl - 1] = '\0';
             tok++;
         }
-        tok = trim_inplace(tok);
+        tok = talos_trim_inplace(tok);
         if (*tok) {
             cfg_copy_str(cfg->order[cfg->order_count],
                          sizeof(cfg->order[cfg->order_count]), tok);
@@ -161,7 +136,7 @@ static void cfg_split_order(talos_config_t *cfg, char *value) {
 
 static void cfg_add_deny(talos_config_t *cfg, const char *value) {
     if (cfg->deny_count >= TALOS_CFG_MAX_DENY) return;
-    char *dup = cfg_strdup(value);
+    char *dup = talos_strdup(value);
     if (!dup) return;
     cfg->deny_prefixes[cfg->deny_count++] = dup;
 }
@@ -170,9 +145,9 @@ static void cfg_add_setting(talos_config_t *cfg, const char *section,
                             const char *key, const char *value) {
     if (cfg->settings_count >= TALOS_CFG_MAX_SETTINGS) return;
     talos_config_kv_t *e = &cfg->settings[cfg->settings_count];
-    e->section = cfg_strdup(section);
-    e->key = cfg_strdup(key);
-    e->value = cfg_strdup(value);
+    e->section = talos_strdup(section);
+    e->key = talos_strdup(key);
+    e->value = talos_strdup(value);
     if (!e->section || !e->key || !e->value) {
         free(e->section);
         free(e->key);
@@ -202,7 +177,7 @@ static int cfg_parse_hook(talos_config_t *cfg, const char *key,
 
     char kbuf[1024];
     cfg_copy_str(kbuf, sizeof(kbuf), key);
-    char *p = trim_inplace(kbuf);
+    char *p = talos_trim_inplace(kbuf);
 
     if (strncmp(p, "static_field", 12) == 0 && isspace((unsigned char)p[12])) {
         h->kind = TALOS_HOOK_STATIC_FIELD;
@@ -216,7 +191,7 @@ static int cfg_parse_hook(talos_config_t *cfg, const char *key,
     } else {
         h->kind = TALOS_HOOK_METHOD;
     }
-    p = trim_inplace(p);
+    p = talos_trim_inplace(p);
 
     char *hash = strchr(p, '#');
     if (!hash) {
@@ -225,8 +200,8 @@ static int cfg_parse_hook(talos_config_t *cfg, const char *key,
         return -1;
     }
     *hash = '\0';
-    char *cls = trim_inplace(p);
-    char *member = trim_inplace(hash + 1);
+    char *cls = talos_trim_inplace(p);
+    char *member = talos_trim_inplace(hash + 1);
     if (!*cls || !*member) {
         fprintf(stderr, "[CFG] Error at line %d: empty class or member in hook key: %s\n",
                 line_no, key);
@@ -240,27 +215,27 @@ static int cfg_parse_hook(talos_config_t *cfg, const char *key,
         char *colon = strchr(member, ':');
         if (colon) {
             *colon = '\0';
-            h->member_name = cfg_strdup(trim_inplace(member));
-            h->signature = cfg_strdup(trim_inplace(colon + 1));
+            h->member_name = talos_strdup(talos_trim_inplace(member));
+            h->signature = talos_strdup(talos_trim_inplace(colon + 1));
         } else {
-            h->member_name = cfg_strdup(member);
-            h->signature = cfg_strdup("");
+            h->member_name = talos_strdup(member);
+            h->signature = talos_strdup("");
         }
     } else {
         char *paren = strchr(member, '(');
         if (paren) {
             *paren = '\0';
-            h->member_name = cfg_strdup(trim_inplace(member));
+            h->member_name = talos_strdup(talos_trim_inplace(member));
             char sigbuf[512];
             snprintf(sigbuf, sizeof(sigbuf), "(%s", paren + 1);
-            h->signature = cfg_strdup(sigbuf);
+            h->signature = talos_strdup(sigbuf);
         } else {
-            h->member_name = cfg_strdup(member);
-            h->signature = cfg_strdup("");
+            h->member_name = talos_strdup(member);
+            h->signature = talos_strdup("");
         }
     }
-    h->class_name = cfg_strdup(cls);
-    h->return_spec = cfg_strdup(value);
+    h->class_name = talos_strdup(cls);
+    h->return_spec = talos_strdup(value);
 
     if (!h->class_name || !h->member_name || !h->signature || !h->return_spec) {
         free(h->class_name);
@@ -302,10 +277,10 @@ static void cfg_apply_entry(talos_config_t *cfg, const char *section,
         if (strcmp(key, "order") == 0)               cfg_split_order(cfg, value);
         else if (strcmp(key, "il2cpp_lib") == 0)     cfg_copy_str(cfg->il2cpp_lib, sizeof(cfg->il2cpp_lib), value);
     } else if (strcmp(section, "paths") == 0) {
-        if (strcmp(key, "data_dir") == 0)            cfg_resolve_path(value, cfg->data_dir, sizeof(cfg->data_dir));
-        else if (strcmp(key, "obb") == 0)            cfg_resolve_path(value, cfg->obb, sizeof(cfg->obb));
-        else if (strcmp(key, "assets_dir") == 0)     cfg_resolve_path(value, cfg->assets_dir, sizeof(cfg->assets_dir));
-        else if (strcmp(key, "apk") == 0)            cfg_resolve_path(value, cfg->apk, sizeof(cfg->apk));
+        if (strcmp(key, "data_dir") == 0)            cfg_resolve_path(cfg, value, cfg->data_dir, sizeof(cfg->data_dir));
+        else if (strcmp(key, "obb") == 0)            cfg_resolve_path(cfg, value, cfg->obb, sizeof(cfg->obb));
+        else if (strcmp(key, "assets_dir") == 0)     cfg_resolve_path(cfg, value, cfg->assets_dir, sizeof(cfg->assets_dir));
+        else if (strcmp(key, "apk") == 0)            cfg_resolve_path(cfg, value, cfg->apk, sizeof(cfg->apk));
     } else if (strcmp(section, "jni.deny") == 0) {
         int disabled = (strcmp(value, "false") == 0 || strcmp(value, "0") == 0);
         if (!disabled) cfg_add_deny(cfg, key);
@@ -326,13 +301,13 @@ int talos_config_load(const char *path, talos_config_t *cfg) {
         return -1;
     }
 
-    g_cfg_base_dir[0] = '\0';
+    cfg->base_dir[0] = '\0';
     const char *last_slash = strrchr(path, '/');
     if (last_slash) {
         size_t dlen = (last_slash == path) ? 1 : (size_t)(last_slash - path);
-        if (dlen >= sizeof(g_cfg_base_dir)) dlen = sizeof(g_cfg_base_dir) - 1;
-        memcpy(g_cfg_base_dir, path, dlen);
-        g_cfg_base_dir[dlen] = '\0';
+        if (dlen >= sizeof(cfg->base_dir)) dlen = sizeof(cfg->base_dir) - 1;
+        memcpy(cfg->base_dir, path, dlen);
+        cfg->base_dir[dlen] = '\0';
     }
 
     char line[CFG_LINE_MAX];
@@ -354,7 +329,7 @@ int talos_config_load(const char *path, talos_config_t *cfg) {
         }
 
         s[strcspn(s, "\r\n")] = '\0';
-        char *t = trim_inplace(s);
+        char *t = talos_trim_inplace(s);
         if (!*t) continue;
 
         /* Whole-line comments */
@@ -368,7 +343,7 @@ int talos_config_load(const char *path, talos_config_t *cfg) {
                 continue;
             }
             *close = '\0';
-            char *name = trim_inplace(t + 1);
+            char *name = talos_trim_inplace(t + 1);
             if (!*name) {
                 fprintf(stderr, "[CFG] Error at line %d: empty section name\n", line_no);
                 continue;
@@ -388,7 +363,7 @@ int talos_config_load(const char *path, talos_config_t *cfg) {
         if (!eq) {
             if (strcmp(section, "jni.deny") == 0) {
                 strip_value_comment(t);
-                char *bare = trim_inplace(t);
+                char *bare = talos_trim_inplace(t);
                 if (*bare) {
                     cfg_store_kv(cfg, section, bare, "true");
                     cfg_add_deny(cfg, bare);
@@ -401,15 +376,15 @@ int talos_config_load(const char *path, talos_config_t *cfg) {
         }
         *eq = '\0';
 
-        char *key = trim_inplace(t);
-        char *value = trim_inplace(eq + 1);
+        char *key = talos_trim_inplace(t);
+        char *value = talos_trim_inplace(eq + 1);
         if (!*key) {
             fprintf(stderr, "[CFG] Error at line %d: empty key\n", line_no);
             continue;
         }
 
         strip_value_comment(value);
-        value = trim_inplace(value);
+        value = talos_trim_inplace(value);
         /* Hook return specs keep their quotes: "\"str\"" must stay quoted so
          * the runtime distinguishes a string literal from a bare token. */
         if (strcmp(section, "jni.hooks") != 0)

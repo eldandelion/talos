@@ -66,6 +66,7 @@ add_library(talos_loader STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src/loader/talos_zip.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/loader/apk_inspect.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/loader/talos_config.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/loader/talos_strutil.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/stubs/egl_stubs_m1.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/stubs/ndk_stubs_m1.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/jni_softfp_hooks.cpp

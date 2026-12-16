@@ -2,6 +2,7 @@
 #define LOADER_M2_RUNTIME_H
 
 #include "loader/so_util.h"
+#include "graphics/egl_common.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -121,6 +122,7 @@ uintptr_t egl_gles_m2_lookup(const char *name);
 uint32_t egl_m2_get_swap_count(void);
 uint32_t gl_m2_get_draw_count(void);
 void egl_gles_m2_reset_counters(void);
+const egl_backend_desc_t *egl_gles_m2_get_backend(void);
 
 /* Boehm GC bridge (il2cpp_init interposition + GC_add_roots + collection test). */
 int  gc_bridge_init(so_module *il2cpp_mod);

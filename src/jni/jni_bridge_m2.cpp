@@ -4,6 +4,7 @@
 #include "loader/abi_bionic.h"
 #include "loader/m2_runtime.h"
 #include "loader/ndk_runtime.h"
+#include "loader/talos_defaults.h"
 #include "loader/talos_jni_runtime.hpp"
 
 #include <jnivm.h>
@@ -203,9 +204,9 @@ int jni_m2_init(const m2_config_t *cfg) {
     }
     s.version_code = cfg->version_code > 0 ? cfg->version_code : 1;
     s.version_name = (cfg->version_name && *cfg->version_name) ? cfg->version_name : "1.0";
-    s.display_width = cfg->display_width > 0 ? cfg->display_width : 480;
-    s.display_height = cfg->display_height > 0 ? cfg->display_height : 320;
-    s.display_dpi = cfg->display_dpi > 0 ? cfg->display_dpi : 160;
+    s.display_width = cfg->display_width > 0 ? cfg->display_width : TALOS_DEFAULT_WIDTH;
+    s.display_height = cfg->display_height > 0 ? cfg->display_height : TALOS_DEFAULT_HEIGHT;
+    s.display_dpi = cfg->display_dpi > 0 ? cfg->display_dpi : TALOS_DEFAULT_DPI;
 
     if (cfg->device_profile) {
         const m2_device_profile_t *dp = cfg->device_profile;

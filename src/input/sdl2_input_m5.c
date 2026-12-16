@@ -1,4 +1,5 @@
 #include "loader/m5_input.h"
+#include "loader/talos_defaults.h"
 
 #include <SDL.h>
 #include <math.h>
@@ -448,8 +449,8 @@ static void handle_keyboard_event(const SDL_KeyboardEvent *e, int *out_quit) {
 
 static void scale_window_xy(int wx, int wy, Uint32 window_id, int cfg_w, int cfg_h,
                             float *out_x, float *out_y) {
-    int win_w = cfg_w > 0 ? cfg_w : 480;
-    int win_h = cfg_h > 0 ? cfg_h : 320;
+    int win_w = cfg_w > 0 ? cfg_w : TALOS_DEFAULT_WIDTH;
+    int win_h = cfg_h > 0 ? cfg_h : TALOS_DEFAULT_HEIGHT;
     if (window_id != 0) {
         SDL_Window *w = SDL_GetWindowFromID(window_id);
         if (w) {
@@ -461,8 +462,8 @@ static void scale_window_xy(int wx, int wy, Uint32 window_id, int cfg_w, int cfg
             }
         }
     }
-    float tw = (float)(cfg_w > 0 ? cfg_w : 480);
-    float th = (float)(cfg_h > 0 ? cfg_h : 320);
+    float tw = (float)(cfg_w > 0 ? cfg_w : TALOS_DEFAULT_WIDTH);
+    float th = (float)(cfg_h > 0 ? cfg_h : TALOS_DEFAULT_HEIGHT);
     float sx = ((float)wx / (float)win_w) * tw;
     float sy = ((float)wy / (float)win_h) * th;
     if (sx < 0.0f) sx = 0.0f;
@@ -487,8 +488,8 @@ int m5_input_init(const m5_input_config_t *cfg) {
     const char *db_path = (cfg && cfg->controller_db_path) ? cfg->controller_db_path : NULL;
     pthread_mutex_lock(&g_in_mtx);
     memset(&g_cfg, 0, sizeof(g_cfg));
-    g_cfg.width = (cfg && cfg->width > 0) ? cfg->width : 480;
-    g_cfg.height = (cfg && cfg->height > 0) ? cfg->height : 320;
+    g_cfg.width = (cfg && cfg->width > 0) ? cfg->width : TALOS_DEFAULT_WIDTH;
+    g_cfg.height = (cfg && cfg->height > 0) ? cfg->height : TALOS_DEFAULT_HEIGHT;
     g_cfg.stick_deadzone = (cfg && cfg->stick_deadzone >= 0.0f && cfg->stick_deadzone <= 0.5f)
                                ? cfg->stick_deadzone
                                : 0.08f;
@@ -678,8 +679,8 @@ void m5_input_poll_sdl_events(int *out_quit_requested) {
                 if (ev.type == SDL_FINGERDOWN) act = M5_ACTION_DOWN;
                 else if (ev.type == SDL_FINGERUP) act = M5_ACTION_UP;
                 pthread_mutex_lock(&g_in_mtx);
-                float tw = (float)(g_cfg.width > 0 ? g_cfg.width : 480);
-                float th = (float)(g_cfg.height > 0 ? g_cfg.height : 320);
+                float tw = (float)(g_cfg.width > 0 ? g_cfg.width : TALOS_DEFAULT_WIDTH);
+                float th = (float)(g_cfg.height > 0 ? g_cfg.height : TALOS_DEFAULT_HEIGHT);
                 push_touch_locked(act, (int32_t)ev.tfinger.fingerId,
                                   ev.tfinger.x * tw, ev.tfinger.y * th);
                 pthread_mutex_unlock(&g_in_mtx);

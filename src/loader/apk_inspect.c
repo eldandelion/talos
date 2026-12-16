@@ -4,6 +4,7 @@
 
 #include "loader/apk_inspect.h"
 #include "loader/talos_zip.h"
+#include "loader/talos_strutil.h"
 #include "loader/abi_bionic.h"
 
 #include <dirent.h>
@@ -45,23 +46,6 @@ typedef struct {
     size_t  alloc;
 } axml_pool_t;
 
-static uint16_t rd_u16(const uint8_t *p) {
-    return (uint16_t)((uint32_t)p[0] | ((uint32_t)p[1] << 8));
-}
-
-static uint32_t rd_u32(const uint8_t *p) {
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
-           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-}
-
-static char *axml_strdup(const char *s) {
-    if (!s) return NULL;
-    size_t n = strlen(s);
-    char *p = (char *)malloc(n + 1);
-    if (p) memcpy(p, s, n + 1);
-    return p;
-}
-
 static void bounded_copy(char *dst, size_t dst_sz, const char *src) {
     if (!dst || dst_sz == 0) return;
     if (!src) src = "";
@@ -69,26 +53,6 @@ static void bounded_copy(char *dst, size_t dst_sz, const char *src) {
     if (n >= dst_sz) n = dst_sz - 1;
     memcpy(dst, src, n);
     dst[n] = '\0';
-}
-
-static void bounded_append(char *dst, size_t dst_sz, const char *src) {
-    if (!dst || dst_sz == 0) return;
-    size_t cur = strlen(dst);
-    if (cur + 1 >= dst_sz) return;
-    if (!src) return;
-    size_t n = strlen(src);
-    size_t rem = dst_sz - 1 - cur;
-    if (n > rem) n = rem;
-    memcpy(dst + cur, src, n);
-    dst[cur + n] = '\0';
-}
-
-static void path_join_n(char *out, size_t out_sz, const char *dir, const char *name) {
-    if (!out || out_sz == 0) return;
-    out[0] = '\0';
-    bounded_copy(out, out_sz, dir);
-    bounded_append(out, out_sz, "/");
-    bounded_append(out, out_sz, name);
 }
 
 static const char *pool_str(const axml_pool_t *pool, uint32_t idx) {
@@ -108,10 +72,10 @@ static void utf16le_to_utf8(const uint8_t *p, size_t nchars, char *dst, size_t d
     size_t di = 0;
     if (dst_sz == 0) return;
     for (size_t i = 0; i < nchars && di + 4 < dst_sz; ) {
-        uint32_t cp = rd_u16(p + i * 2);
+        uint32_t cp = talos_read_le16(p + i * 2);
         i++;
         if (cp >= 0xD800u && cp <= 0xDBFFu && i < nchars) {
-            uint32_t lo = rd_u16(p + i * 2);
+            uint32_t lo = talos_read_le16(p + i * 2);
             if (lo >= 0xDC00u && lo <= 0xDFFFu) {
                 cp = 0x10000u + ((cp - 0xD800u) << 10) + (lo - 0xDC00u);
                 i++;
@@ -139,10 +103,10 @@ static void utf16le_to_utf8(const uint8_t *p, size_t nchars, char *dst, size_t d
 /* Parse a RES_STRING_POOL_TYPE chunk into pool. Supports UTF-8 and UTF-16LE. */
 static int axml_parse_pool(const uint8_t *chunk, size_t chunk_sz, axml_pool_t *pool) {
     if (chunk_sz < 28) return -1;
-    uint16_t header_sz   = rd_u16(chunk + 2);
-    uint32_t string_cnt  = rd_u32(chunk + 8);
-    uint32_t flags       = rd_u32(chunk + 16);
-    uint32_t str_start   = rd_u32(chunk + 20);
+    uint16_t header_sz   = talos_read_le16(chunk + 2);
+    uint32_t string_cnt  = talos_read_le32(chunk + 8);
+    uint32_t flags       = talos_read_le32(chunk + 16);
+    uint32_t str_start   = talos_read_le32(chunk + 20);
 
     if (header_sz < 28 || string_cnt > AXML_MAX_STRINGS) return -1;
     if ((size_t)header_sz + (size_t)string_cnt * 4 > chunk_sz) return -1;
@@ -158,7 +122,7 @@ static int axml_parse_pool(const uint8_t *chunk, size_t chunk_sz, axml_pool_t *p
     char buf[1024];
 
     for (uint32_t i = 0; i < string_cnt; i++) {
-        uint32_t off = rd_u32(chunk + header_sz + (size_t)i * 4);
+        uint32_t off = talos_read_le32(chunk + header_sz + (size_t)i * 4);
         if (off >= base_sz) continue;
         const uint8_t *p = base + off;
         const size_t rem = base_sz - off;
@@ -181,17 +145,17 @@ static int axml_parse_pool(const uint8_t *chunk, size_t chunk_sz, axml_pool_t *p
             buf[blen] = '\0';
         } else {
             size_t nchars;
-            if (rd_u16(p) & 0x8000u) {
-                nchars = ((size_t)(rd_u16(p) & 0x7FFFu) << 16) | (size_t)rd_u16(p + 2);
+            if (talos_read_le16(p) & 0x8000u) {
+                nchars = ((size_t)(talos_read_le16(p) & 0x7FFFu) << 16) | (size_t)talos_read_le16(p + 2);
                 idx = 4;
             } else {
-                nchars = (size_t)rd_u16(p);
+                nchars = (size_t)talos_read_le16(p);
                 idx = 2;
             }
             if (idx + nchars * 2 > rem) continue;
             utf16le_to_utf8(p + idx, nchars, buf, sizeof(buf));
         }
-        pool->strings[i] = axml_strdup(buf);
+        pool->strings[i] = talos_strdup(buf);
     }
     return 0;
 }
@@ -199,10 +163,10 @@ static int axml_parse_pool(const uint8_t *chunk, size_t chunk_sz, axml_pool_t *p
 /* Extract a typed attribute value as a string. */
 static void attr_value_str(const uint8_t *attr, const axml_pool_t *pool,
                            char *out, size_t out_sz) {
-    uint32_t raw = rd_u32(attr + 8);
+    uint32_t raw = talos_read_le32(attr + 8);
     const uint8_t *tv = attr + 12;
     uint8_t type = tv[3];
-    uint32_t data = rd_u32(tv + 4);
+    uint32_t data = talos_read_le32(tv + 4);
 
     if (out_sz == 0) return;
     out[0] = '\0';
@@ -222,10 +186,10 @@ static void attr_value_str(const uint8_t *attr, const axml_pool_t *pool,
 
 /* Extract a typed attribute value as an integer (with string fallback). */
 static int attr_value_int(const uint8_t *attr, const axml_pool_t *pool) {
-    uint32_t raw = rd_u32(attr + 8);
+    uint32_t raw = talos_read_le32(attr + 8);
     const uint8_t *tv = attr + 12;
     uint8_t type = tv[3];
-    uint32_t data = rd_u32(tv + 4);
+    uint32_t data = talos_read_le32(tv + 4);
 
     if (raw == 0xFFFFFFFFu &&
         (type == AXML_DATA_TYPE_INT_DEC || type == AXML_DATA_TYPE_INT_HEX ||
@@ -244,13 +208,13 @@ static void resolve_activity_name(const char *pkg, const char *raw,
         out[0] = '\0';
     } else if (raw[0] == '.') {
         out[0] = '\0';
-        bounded_append(out, out_sz, pkg);
-        bounded_append(out, out_sz, raw);
+        talos_append_str(out, out_sz, pkg);
+        talos_append_str(out, out_sz, raw);
     } else if (!strchr(raw, '.')) {
         out[0] = '\0';
-        bounded_append(out, out_sz, pkg);
-        bounded_append(out, out_sz, ".");
-        bounded_append(out, out_sz, raw);
+        talos_append_str(out, out_sz, pkg);
+        talos_append_str(out, out_sz, ".");
+        talos_append_str(out, out_sz, raw);
     } else {
         bounded_copy(out, out_sz, raw);
     }
@@ -258,7 +222,7 @@ static void resolve_activity_name(const char *pkg, const char *raw,
 
 static int axml_parse_manifest(const uint8_t *data, size_t len,
                                apk_manifest_info_t *info) {
-    if (len < 8 || rd_u16(data) != RES_XML_TYPE) {
+    if (len < 8 || talos_read_le16(data) != RES_XML_TYPE) {
         fprintf(stderr, "[APK] AndroidManifest.xml is not a binary AXML chunk\n");
         return -1;
     }
@@ -267,7 +231,7 @@ static int axml_parse_manifest(const uint8_t *data, size_t len,
     uint32_t *resmap = NULL;
     size_t resmap_count = 0;
 
-    size_t off = (size_t)rd_u16(data + 2); /* XML chunk header size */
+    size_t off = (size_t)talos_read_le16(data + 2); /* XML chunk header size */
     if (off < 8) off = 8;
 
     /* Element walk state */
@@ -281,9 +245,9 @@ static int axml_parse_manifest(const uint8_t *data, size_t len,
     int rc = -1;
 
     while (off + 8 <= len) {
-        uint16_t ctype = rd_u16(data + off);
-        uint16_t chdr = rd_u16(data + off + 2);
-        uint32_t csize = rd_u32(data + off + 4);
+        uint16_t ctype = talos_read_le16(data + off);
+        uint16_t chdr = talos_read_le16(data + off + 2);
+        uint32_t csize = talos_read_le32(data + off + 4);
         if (csize < 8 || off + csize > len) break;
         if (chdr < 8 || chdr > csize) break;
 
@@ -298,7 +262,7 @@ static int axml_parse_manifest(const uint8_t *data, size_t len,
                 resmap = (uint32_t *)malloc(ids * sizeof(uint32_t));
                 if (!resmap) goto done;
                 for (size_t i = 0; i < ids; i++)
-                    resmap[i] = rd_u32(data + off + chdr + i * 4);
+                    resmap[i] = talos_read_le32(data + off + chdr + i * 4);
                 resmap_count = ids;
             }
         } else if (ctype == RES_XML_START_ELEMENT_TYPE ||
@@ -307,7 +271,7 @@ static int axml_parse_manifest(const uint8_t *data, size_t len,
             size_t node_hdr = (size_t)chdr; /* typically 16 */
             if (node_hdr + 4 > csize) goto next;
             const uint8_t *ext = data + off + node_hdr;
-            uint32_t name_idx = rd_u32(ext + 4);
+            uint32_t name_idx = talos_read_le32(ext + 4);
             const char *el = pool_str(&pool, name_idx);
 
             if (ctype == RES_XML_END_ELEMENT_TYPE) {
@@ -325,9 +289,9 @@ static int axml_parse_manifest(const uint8_t *data, size_t len,
                 goto next;
             }
 
-            uint16_t attr_start = rd_u16(ext + 8);
-            uint16_t attr_size  = rd_u16(ext + 10);
-            uint16_t attr_count = rd_u16(ext + 12);
+            uint16_t attr_start = talos_read_le16(ext + 8);
+            uint16_t attr_size  = talos_read_le16(ext + 10);
+            uint16_t attr_count = talos_read_le16(ext + 12);
             if (attr_size == 0) attr_size = 20;
             if ((size_t)node_hdr + attr_start + (size_t)attr_count * attr_size > csize)
                 goto next;
@@ -340,9 +304,9 @@ static int axml_parse_manifest(const uint8_t *data, size_t len,
             if (strcmp(el, "manifest") == 0) {
                 for (uint16_t i = 0; i < attr_count; i++) {
                     const uint8_t *a = attrs + (size_t)i * attr_size;
-                    uint32_t aid_idx = rd_u32(a + 4);
+                    uint32_t aid_idx = talos_read_le32(a + 4);
                     uint32_t aid = (aid_idx < resmap_count) ? resmap[aid_idx] : 0;
-                    uint32_t ns = rd_u32(a);
+                    uint32_t ns = talos_read_le32(a);
                     if (ns == 0xFFFFFFFFu &&
                         strcmp(pool_str(&pool, aid_idx), "package") == 0) {
                         attr_value_str(a, &pool, attr_value_buf, sizeof(attr_value_buf));
@@ -359,7 +323,7 @@ static int axml_parse_manifest(const uint8_t *data, size_t len,
             } else if (strcmp(el, "application") == 0) {
                 for (uint16_t i = 0; i < attr_count; i++) {
                     const uint8_t *a = attrs + (size_t)i * attr_size;
-                    uint32_t aid_idx = rd_u32(a + 4);
+                    uint32_t aid_idx = talos_read_le32(a + 4);
                     uint32_t aid = (aid_idx < resmap_count) ? resmap[aid_idx] : 0;
                     if (aid == AXML_ATTR_HAS_CODE)
                         info->has_code = attr_value_int(a, &pool) ? 1 : 0;
@@ -371,7 +335,7 @@ static int axml_parse_manifest(const uint8_t *data, size_t len,
                 pending_activity[0] = '\0';
                 for (uint16_t i = 0; i < attr_count; i++) {
                     const uint8_t *a = attrs + (size_t)i * attr_size;
-                    uint32_t aid_idx = rd_u32(a + 4);
+                    uint32_t aid_idx = talos_read_le32(a + 4);
                     uint32_t aid = (aid_idx < resmap_count) ? resmap[aid_idx] : 0;
                     if (aid == AXML_ATTR_NAME) {
                         attr_value_str(a, &pool, attr_value_buf, sizeof(attr_value_buf));
@@ -387,7 +351,7 @@ static int axml_parse_manifest(const uint8_t *data, size_t len,
             } else if (strcmp(el, "action") == 0 && in_intent_filter) {
                 for (uint16_t i = 0; i < attr_count; i++) {
                     const uint8_t *a = attrs + (size_t)i * attr_size;
-                    uint32_t aid_idx = rd_u32(a + 4);
+                    uint32_t aid_idx = talos_read_le32(a + 4);
                     uint32_t aid = (aid_idx < resmap_count) ? resmap[aid_idx] : 0;
                     if (aid == AXML_ATTR_NAME) {
                         attr_value_str(a, &pool, attr_value_buf, sizeof(attr_value_buf));
@@ -398,7 +362,7 @@ static int axml_parse_manifest(const uint8_t *data, size_t len,
             } else if (strcmp(el, "category") == 0 && in_intent_filter) {
                 for (uint16_t i = 0; i < attr_count; i++) {
                     const uint8_t *a = attrs + (size_t)i * attr_size;
-                    uint32_t aid_idx = rd_u32(a + 4);
+                    uint32_t aid_idx = talos_read_le32(a + 4);
                     uint32_t aid = (aid_idx < resmap_count) ? resmap[aid_idx] : 0;
                     if (aid == AXML_ATTR_NAME) {
                         attr_value_str(a, &pool, attr_value_buf, sizeof(attr_value_buf));
@@ -411,7 +375,7 @@ static int axml_parse_manifest(const uint8_t *data, size_t len,
                 attr_value_buf[0] = '\0';
                 for (uint16_t i = 0; i < attr_count; i++) {
                     const uint8_t *a = attrs + (size_t)i * attr_size;
-                    uint32_t aid_idx = rd_u32(a + 4);
+                    uint32_t aid_idx = talos_read_le32(a + 4);
                     uint32_t aid = (aid_idx < resmap_count) ? resmap[aid_idx] : 0;
                     if (aid == AXML_ATTR_NAME)
                         attr_value_str(a, &pool, attr_name_buf, sizeof(attr_name_buf));
@@ -720,12 +684,12 @@ static int dir_find_obb(const char *dir, const char *pkg, int version_code,
     char entry_name[512];
     snprintf(vbuf, sizeof(vbuf), "%d", version_code);
     entry_name[0] = '\0';
-    bounded_append(entry_name, sizeof(entry_name), "main.");
-    bounded_append(entry_name, sizeof(entry_name), vbuf);
-    bounded_append(entry_name, sizeof(entry_name), ".");
-    bounded_append(entry_name, sizeof(entry_name), pkg);
-    bounded_append(entry_name, sizeof(entry_name), ".obb");
-    path_join_n(cand, sizeof(cand), dir, entry_name);
+    talos_append_str(entry_name, sizeof(entry_name), "main.");
+    talos_append_str(entry_name, sizeof(entry_name), vbuf);
+    talos_append_str(entry_name, sizeof(entry_name), ".");
+    talos_append_str(entry_name, sizeof(entry_name), pkg);
+    talos_append_str(entry_name, sizeof(entry_name), ".obb");
+    talos_join_path_bounded(cand, sizeof(cand), dir, entry_name);
     if (access(cand, R_OK) == 0) {
         bounded_copy(out, out_sz, cand);
         return 0;
@@ -737,9 +701,9 @@ static int dir_find_obb(const char *dir, const char *pkg, int version_code,
     char best_any[1280] = "";
     char suffix[300];
     suffix[0] = '\0';
-    bounded_append(suffix, sizeof(suffix), ".");
-    bounded_append(suffix, sizeof(suffix), pkg);
-    bounded_append(suffix, sizeof(suffix), ".obb");
+    talos_append_str(suffix, sizeof(suffix), ".");
+    talos_append_str(suffix, sizeof(suffix), pkg);
+    talos_append_str(suffix, sizeof(suffix), ".obb");
 
     DIR *d = opendir(dir);
     if (d) {
@@ -748,7 +712,7 @@ static int dir_find_obb(const char *dir, const char *pkg, int version_code,
             const char *n = de->d_name;
             if (!ends_with(n, ".obb")) continue;
             char full[1536];
-            path_join_n(full, sizeof(full), dir, n);
+            talos_join_path_bounded(full, sizeof(full), dir, n);
             if (access(full, R_OK) != 0) continue;
             int is_main = (strncmp(n, "main.", 5) == 0);
             if (is_main && pkg[0] != '\0' && ends_with(n, suffix) && !best_pkg[0])

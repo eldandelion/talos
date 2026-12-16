@@ -1,4 +1,5 @@
 #include "loader/talos_cli.h"
+#include "loader/talos_defaults.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,8 +41,8 @@ void talos_cli_options_init(talos_cli_options_t *opts,
     cfg->device_profile = &opts->device;
 
     m3_graphics_config_t *m3_cfg = &opts->m3;
-    m3_cfg->width = (profile && profile->default_width > 0) ? profile->default_width : 480;
-    m3_cfg->height = (profile && profile->default_height > 0) ? profile->default_height : 320;
+    m3_cfg->width = (profile && profile->default_width > 0) ? profile->default_width : TALOS_DEFAULT_WIDTH;
+    m3_cfg->height = (profile && profile->default_height > 0) ? profile->default_height : TALOS_DEFAULT_HEIGHT;
     m3_cfg->gles_major = (profile && profile->default_gles_major > 0) ? profile->default_gles_major : 3;
     m3_cfg->vsync = 1;
     m3_cfg->fullscreen = -1;
@@ -50,9 +51,9 @@ void talos_cli_options_init(talos_cli_options_t *opts,
 
     m4_audio_config_t *m4_cfg = &opts->m4;
     m4_cfg->backend = M4_AUDIO_AUTO;
-    m4_cfg->sample_rate_hz = 44100;
-    m4_cfg->channels = 2;
-    m4_cfg->buffer_frames = 512;
+    m4_cfg->sample_rate_hz = TALOS_DEFAULT_SAMPLE_RATE;
+    m4_cfg->channels = TALOS_DEFAULT_CHANNELS;
+    m4_cfg->buffer_frames = TALOS_DEFAULT_BUFFER_FRAMES;
 
     m5_input_config_t *m5_cfg = &opts->m5;
     m5_cfg->width = m3_cfg->width;

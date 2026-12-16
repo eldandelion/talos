@@ -2,6 +2,7 @@
 #define LOADER_M3_GRAPHICS_H
 
 #include "loader/so_util.h"
+#include "graphics/egl_common.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -43,6 +44,9 @@ const so_default_dynlib *m3_graphics_get_dynlib_entries(size_t *out_count);
 
 /* Unified EGL/GLES proc resolver for eglGetProcAddress() and abi_dlsym(libGLESv2). */
 uintptr_t m3_graphics_lookup_proc(const char *name);
+
+/* EGL backend descriptor sharing the M1/M2/M3 table seam. */
+const egl_backend_desc_t *m3_graphics_get_backend(void);
 
 /* Diagnostics & live SDL2 event polling. */
 uint32_t m3_graphics_get_swap_count(void);

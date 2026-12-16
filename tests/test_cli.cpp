@@ -1,4 +1,5 @@
 #include "loader/talos_cli.h"
+#include "loader/talos_defaults.h"
 #include "test_util.h"
 
 #include <cmath>
@@ -82,19 +83,19 @@ static void test_defaults(void) {
     TEST_CHECK(opts.config_path == nullptr && opts.generate_config_path == nullptr);
     TEST_CHECK(opts.apk_path_positional == nullptr && opts.ini_path_positional == nullptr);
 
-    TEST_CHECK(opts.m3.width == 480 && opts.m3.height == 320);
+    TEST_CHECK(opts.m3.width == TALOS_DEFAULT_WIDTH && opts.m3.height == TALOS_DEFAULT_HEIGHT);
     TEST_CHECK(opts.m3.gles_major == 3);
     TEST_CHECK(opts.m3.vsync == 1 && opts.m3.fullscreen == -1);
     TEST_CHECK(opts.m3.backend == M3_BACKEND_AUTO);
     TEST_CHECK(opts.m3.window_title && std::strcmp(opts.m3.window_title, "Talos") == 0);
 
     TEST_CHECK(opts.m4.backend == M4_AUDIO_AUTO);
-    TEST_CHECK(opts.m4.sample_rate_hz == 44100);
-    TEST_CHECK(opts.m4.channels == 2);
-    TEST_CHECK(opts.m4.buffer_frames == 512);
+    TEST_CHECK(opts.m4.sample_rate_hz == TALOS_DEFAULT_SAMPLE_RATE);
+    TEST_CHECK(opts.m4.channels == TALOS_DEFAULT_CHANNELS);
+    TEST_CHECK(opts.m4.buffer_frames == TALOS_DEFAULT_BUFFER_FRAMES);
     TEST_CHECK(opts.m4.muted == 0);
 
-    TEST_CHECK(opts.m5.width == 480 && opts.m5.height == 320);
+    TEST_CHECK(opts.m5.width == TALOS_DEFAULT_WIDTH && opts.m5.height == TALOS_DEFAULT_HEIGHT);
     TEST_CHECK(std::fabs(opts.m5.stick_deadzone - 0.08f) < 1e-6f);
     TEST_CHECK(opts.m5.enable_sdl == 1 && opts.m5.virtual_gamepad == 1);
     TEST_CHECK(opts.m5.gamepad_name && std::strcmp(opts.m5.gamepad_name, "Generic Gamepad") == 0);
@@ -103,7 +104,7 @@ static void test_defaults(void) {
     /* Empty argv keeps defaults and reports OK. */
     TEST_CHECK(parse_args(&opts, nullptr, {}) == TALOS_CLI_OK);
     TEST_CHECK(opts.use_m2 == 0 && opts.use_m3 == 0 && opts.use_m4 == 0 && opts.use_m5 == 0);
-    TEST_CHECK(opts.m3.width == 480 && opts.m3.height == 320);
+    TEST_CHECK(opts.m3.width == TALOS_DEFAULT_WIDTH && opts.m3.height == TALOS_DEFAULT_HEIGHT);
 
     std::printf("[PASS] test_defaults\n");
 }

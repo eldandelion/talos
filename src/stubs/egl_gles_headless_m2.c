@@ -1,5 +1,7 @@
 #include "loader/abi_bionic.h"
 #include "loader/m2_runtime.h"
+#include "loader/talos_defaults.h"
+#include "graphics/egl_common.h"
 
 #include <pthread.h>
 #include <stdint.h>
@@ -47,6 +49,7 @@ typedef void          *GLsync;
 #define EGL_SAMPLES            0x3031
 #define EGL_SAMPLE_BUFFERS     0x3032
 #define EGL_SURFACE_TYPE       0x3033
+#define EGL_NONE               TALOS_EGL_NONE
 #define EGL_RENDERABLE_TYPE    0x3040
 #define EGL_HEIGHT             0x3056
 #define EGL_WIDTH              0x3057
@@ -136,8 +139,8 @@ static __thread void *tls_cur_read = NULL;
 static __thread void *tls_cur_ctx = NULL;
 static __thread GLint tls_egl_err = EGL_SUCCESS;
 
-static __thread GLint  tls_viewport[4] = {0, 0, 480, 320};
-static __thread GLint  tls_scissor[4] = {0, 0, 480, 320};
+static __thread GLint  tls_viewport[4] = {0, 0, TALOS_DEFAULT_WIDTH, TALOS_DEFAULT_HEIGHT};
+static __thread GLint  tls_scissor[4] = {0, 0, TALOS_DEFAULT_WIDTH, TALOS_DEFAULT_HEIGHT};
 static __thread GLuint tls_cur_prog = 0;
 static __thread GLuint tls_cur_fbo = 0;
 static __thread GLuint tls_cur_rbo = 0;
@@ -251,14 +254,14 @@ static ABI_SOFTFP unsigned int m2_eglGetConfigAttrib(void *dpy, void *cfg, GLint
 static ABI_SOFTFP void *m2_eglCreateWindowSurface(void *dpy, void *cfg, void *win, const GLint *attr) {
     (void)dpy; (void)cfg; (void)win; (void)attr;
     tls_egl_err = EGL_SUCCESS;
-    return alloc_surface(480, 320);
+    return alloc_surface(TALOS_DEFAULT_WIDTH, TALOS_DEFAULT_HEIGHT);
 }
 
 static ABI_SOFTFP void *m2_eglCreatePbufferSurface(void *dpy, void *cfg, const GLint *attr) {
     (void)dpy; (void)cfg;
     int w = 1, h = 1;
     if (attr) {
-        for (size_t i = 0; i < 64 && attr[i] != 0x3038 /* EGL_NONE */; i += 2) {
+        for (size_t i = 0; i < TALOS_MAX_EGL_ATTRS && attr[i] != EGL_NONE; i += 2) {
             if (attr[i] == EGL_WIDTH) w = attr[i + 1];
             else if (attr[i] == EGL_HEIGHT) h = attr[i + 1];
         }
@@ -1056,4 +1059,15 @@ void egl_gles_m2_reset_counters(void) {
     tls_cur_read = NULL;
     tls_cur_ctx = NULL;
     tls_egl_err = EGL_SUCCESS;
+}
+
+static const egl_backend_desc_t k_egl_gles_m2_backend = {
+    "egl_gles_m2",
+    egl_gles_m2_get_entries,
+    egl_gles_m2_lookup,
+    egl_gles_m2_reset_counters,
+};
+
+const egl_backend_desc_t *egl_gles_m2_get_backend(void) {
+    return &k_egl_gles_m2_backend;
 }

@@ -28,9 +28,9 @@ void m2_runtime_reset_state(void) {
     s.activity_class = "com/unity3d/player/UnityPlayerActivity";
     s.version_code = 1;
     s.version_name = "1.0";
-    s.display_width = 480;
-    s.display_height = 320;
-    s.display_dpi = 160;
+    s.display_width = TALOS_DEFAULT_WIDTH;
+    s.display_height = TALOS_DEFAULT_HEIGHT;
+    s.display_dpi = TALOS_DEFAULT_DPI;
     s.default_gamepad_name = "Generic Gamepad";
     s.device_model = "ARM Linux";
     s.device_mfr = "Talos";

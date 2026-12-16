@@ -329,6 +329,16 @@ static void test_jnivm_and_dynlib_completeness(void) {
     assert(abi_dlerror() != NULL);
     assert(abi_dlerror() == NULL);
 
+    /* M1 EGL backend descriptor exposes the minimal stub table only. */
+    const egl_backend_desc_t *egl_desc = egl_m1_get_backend();
+    size_t egl_count = 0;
+    assert(egl_desc != NULL && egl_desc->name != NULL);
+    assert(egl_desc->get_entries != NULL);
+    assert(egl_desc->get_entries(&egl_count) == egl_m1_get_entries(NULL));
+    assert(egl_count == 19);
+    assert(egl_desc->lookup == NULL);
+    assert(egl_desc->reset_counters == NULL);
+
     jni_bridge_shutdown();
     printf("[PASS] test_jnivm_and_dynlib_completeness\n");
 }

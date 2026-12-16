@@ -2,6 +2,7 @@
 #define TALOS_ANDROID_CLASSES_M2_HPP
 
 #include "loader/m2_runtime.h"
+#include "loader/talos_defaults.h"
 #include <jnivm.h>
 #include <atomic>
 #include <memory>
@@ -46,9 +47,9 @@ struct M2RuntimeState {
     std::string activity_class = "com/unity3d/player/UnityPlayerActivity";
     int32_t     version_code = 1;
     std::string version_name = "1.0";
-    int32_t     display_width = 480;
-    int32_t     display_height = 320;
-    int32_t     display_dpi = 160;
+    int32_t     display_width = TALOS_DEFAULT_WIDTH;
+    int32_t     display_height = TALOS_DEFAULT_HEIGHT;
+    int32_t     display_dpi = TALOS_DEFAULT_DPI;
     std::string default_gamepad_name = "Generic Gamepad";
 
     std::string device_model = "ARM Linux";

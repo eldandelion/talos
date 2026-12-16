@@ -44,9 +44,9 @@ static void check_state_defaults(M2RuntimeState &s) {
     TEST_CHECK(s.activity_class == "com/unity3d/player/UnityPlayerActivity");
     TEST_CHECK(s.version_code == 1);
     TEST_CHECK(s.version_name == "1.0");
-    TEST_CHECK(s.display_width == 480);
-    TEST_CHECK(s.display_height == 320);
-    TEST_CHECK(s.display_dpi == 160);
+    TEST_CHECK(s.display_width == TALOS_DEFAULT_WIDTH);
+    TEST_CHECK(s.display_height == TALOS_DEFAULT_HEIGHT);
+    TEST_CHECK(s.display_dpi == TALOS_DEFAULT_DPI);
     TEST_CHECK(s.default_gamepad_name == "Generic Gamepad");
 
     TEST_CHECK(s.device_model == "ARM Linux");

@@ -303,6 +303,17 @@ static void test_m3_egl_and_softfp_shader_render(void) {
     TEST_CHECK(talos_dynlib_register(m3_graphics_get_dynlib_entries(&n_egl), n_egl) == 0);
     TEST_CHECK(n_egl == 19);
 
+    /* M3 EGL backend descriptor wraps the live backend accessors. */
+    const egl_backend_desc_t *m3_backend = m3_graphics_get_backend();
+    TEST_CHECK(m3_backend != nullptr && m3_backend->name != nullptr);
+    TEST_CHECK(m3_backend->get_entries == m3_graphics_get_dynlib_entries);
+    TEST_CHECK(m3_backend->lookup == m3_graphics_lookup_proc);
+    TEST_CHECK(m3_backend->reset_counters == m3_graphics_reset_counters);
+    size_t n_desc_egl = 0;
+    TEST_CHECK(m3_backend->get_entries(&n_desc_egl) == m3_graphics_get_dynlib_entries(nullptr));
+    TEST_CHECK(n_desc_egl == n_egl);
+    TEST_CHECK(m3_backend->lookup("eglGetDisplay") == m3_graphics_lookup_proc("eglGetDisplay"));
+
     worker_thread_args args{};
     pthread_t th;
     TEST_CHECK(pthread_create(&th, nullptr, worker_render_thread, &args) == 0);

@@ -1,5 +1,7 @@
 #include "loader/m3_graphics.h"
 #include "loader/abi_bionic.h"
+#include "loader/talos_defaults.h"
+#include "graphics/egl_common.h"
 
 #include <SDL.h>
 #include <dlfcn.h>
@@ -64,7 +66,7 @@ typedef void        *EGLNativeWindowType;
 #define M3_EGL_SAMPLES             0x3031
 #define M3_EGL_SAMPLE_BUFFERS      0x3032
 #define M3_EGL_SURFACE_TYPE        0x3033
-#define M3_EGL_NONE                0x3038
+#define M3_EGL_NONE                TALOS_EGL_NONE
 #define M3_EGL_RENDERABLE_TYPE     0x3040
 #define M3_EGL_VENDOR              0x3053
 #define M3_EGL_VERSION             0x3054
@@ -1131,7 +1133,7 @@ static ABI_SOFTFP EGLSurface m3_eglCreatePbufferSurface(EGLDisplay dpy, EGLConfi
     }
     int w = 1, h = 1;
     if (attrib_list) {
-        for (int i = 0; i < 64 && attrib_list[i] != M3_EGL_NONE; i += 2) {
+        for (int i = 0; i < TALOS_MAX_EGL_ATTRS && attrib_list[i] != M3_EGL_NONE; i += 2) {
             if (attrib_list[i] == M3_EGL_WIDTH && attrib_list[i + 1] > 0) w = attrib_list[i + 1];
             else if (attrib_list[i] == M3_EGL_HEIGHT && attrib_list[i + 1] > 0) h = attrib_list[i + 1];
         }
@@ -1208,7 +1210,7 @@ static ABI_SOFTFP EGLContext m3_eglCreateContext(EGLDisplay dpy, EGLConfig confi
     }
     int client_ver = 2;
     if (attrib_list) {
-        for (int i = 0; i < 64 && attrib_list[i] != M3_EGL_NONE; i += 2) {
+        for (int i = 0; i < TALOS_MAX_EGL_ATTRS && attrib_list[i] != M3_EGL_NONE; i += 2) {
             if (attrib_list[i] == M3_EGL_CONTEXT_CLIENT_VER) {
                 client_ver = attrib_list[i + 1];
             }
@@ -1848,13 +1850,24 @@ const so_default_dynlib *m3_graphics_get_dynlib_entries(size_t *out_count) {
     return k_m3_egl_table;
 }
 
+static const egl_backend_desc_t k_m3_graphics_backend = {
+    "m3_graphics",
+    m3_graphics_get_dynlib_entries,
+    m3_graphics_lookup_proc,
+    m3_graphics_reset_counters,
+};
+
+const egl_backend_desc_t *m3_graphics_get_backend(void) {
+    return &k_m3_graphics_backend;
+}
+
 int m3_graphics_init(const m3_graphics_config_t *cfg) {
     if (g_initialized) {
         m3_graphics_shutdown();
     }
     memset(&g_cfg, 0, sizeof(g_cfg));
-    g_cfg.width = (cfg && cfg->width > 0) ? cfg->width : 480;
-    g_cfg.height = (cfg && cfg->height > 0) ? cfg->height : 320;
+    g_cfg.width = (cfg && cfg->width > 0) ? cfg->width : TALOS_DEFAULT_WIDTH;
+    g_cfg.height = (cfg && cfg->height > 0) ? cfg->height : TALOS_DEFAULT_HEIGHT;
     g_cfg.gles_major = (cfg && cfg->gles_major >= 3) ? 3 : 2;
     g_cfg.vsync = cfg ? cfg->vsync : 1;
     g_cfg.fullscreen = cfg ? cfg->fullscreen : -1;

@@ -1,5 +1,7 @@
 #include "loader/abi_bionic.h"
 #include "loader/jni_and_stubs.h"
+#include "loader/talos_defaults.h"
+#include "graphics/egl_common.h"
 
 /* Milestone 1 placeholder EGL stubs (virtualized SDL2 KMSDRM/Mali GBM comes in M3). */
 
@@ -8,6 +10,8 @@
 #define EGL_NO_SURFACE ((void *)0)
 #define EGL_SUCCESS    0x3000
 #define EGL_TRUE       1
+#define EGL_WIDTH      0x3057
+#define EGL_HEIGHT     0x3056
 
 static int stub_eglGetError(void) { return EGL_SUCCESS; }
 static void *stub_eglGetDisplay(void *display_id) { (void)display_id; return (void *)1; }
@@ -45,8 +49,8 @@ static unsigned int stub_eglDestroySurface(void *dpy, void *surf) { (void)dpy; (
 static unsigned int stub_eglQuerySurface(void *dpy, void *surf, int attr, int *val) {
     (void)dpy; (void)surf;
     if (val) {
-        if (attr == 0x3057) *val = 480; /* EGL_WIDTH */
-        else if (attr == 0x3056) *val = 320; /* EGL_HEIGHT */
+        if (attr == EGL_WIDTH) *val = TALOS_DEFAULT_WIDTH;
+        else if (attr == EGL_HEIGHT) *val = TALOS_DEFAULT_HEIGHT;
         else *val = 0;
     }
     return EGL_TRUE;
@@ -96,4 +100,15 @@ const so_default_dynlib *egl_m1_get_entries(size_t *out_count) {
         *out_count = sizeof(k_egl_m1) / sizeof(k_egl_m1[0]);
     }
     return k_egl_m1;
+}
+
+static const egl_backend_desc_t k_egl_m1_backend = {
+    "egl_m1",
+    egl_m1_get_entries,
+    NULL,
+    NULL,
+};
+
+const egl_backend_desc_t *egl_m1_get_backend(void) {
+    return &k_egl_m1_backend;
 }

@@ -2,6 +2,7 @@
 #define LOADER_JNI_AND_STUBS_H
 
 #include "loader/so_util.h"
+#include "graphics/egl_common.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -17,6 +18,7 @@ void *jni_bridge_get_jnienv_softfp(void);
 
 /* Table accessors for EGL, NDK, and softfp math stubs. */
 const so_default_dynlib *egl_m1_get_entries(size_t *out_count);
+const egl_backend_desc_t *egl_m1_get_backend(void);
 const so_default_dynlib *ndk_m1_get_entries(size_t *out_count);
 const so_default_dynlib *softfp_math_get_entries(size_t *out_count);
 

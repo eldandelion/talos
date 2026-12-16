@@ -1,5 +1,6 @@
 #include "loader/talos_app.h"
 #include "loader/talos_cli.h"
+#include "loader/talos_defaults.h"
 #include "loader/talos_runtime_internal.h"
 
 #include <stdio.h>
@@ -57,9 +58,9 @@ static void print_usage(const char *prog, const talos_game_profile_t *profile) {
             "  --frames <N>          Frames to run (0 = continuous)\n"
             "  --dump-jni <path>     Dump jnivm class table (requires JNIVM_ENABLE_DEBUG)\n",
             title, prog,
-            (profile && profile->default_width > 0) ? profile->default_width : 480,
-            (profile && profile->default_height > 0) ? profile->default_height : 320,
-            (profile && profile->default_dpi > 0) ? profile->default_dpi : 160);
+            (profile && profile->default_width > 0) ? profile->default_width : TALOS_DEFAULT_WIDTH,
+            (profile && profile->default_height > 0) ? profile->default_height : TALOS_DEFAULT_HEIGHT,
+            (profile && profile->default_dpi > 0) ? profile->default_dpi : TALOS_DEFAULT_DPI);
     if (profile && profile->print_extra_usage) {
         profile->print_extra_usage(stderr, prog, profile->user_data);
     }

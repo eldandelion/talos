@@ -124,6 +124,18 @@ static std::string raw_deflate(const std::string &in) {
     return out;
 }
 
+/* Deterministic high-entropy bytes; deflate cannot shrink them meaningfully. */
+static std::string make_incompressible(size_t n, uint32_t seed) {
+    std::string out;
+    out.resize(n);
+    uint32_t st = seed;
+    for (size_t i = 0; i < out.size(); i++) {
+        st = st * 1664525u + 1013904223u;
+        out[i] = (char)(st >> 24);
+    }
+    return out;
+}
+
 /* ------------------------------------------------------------------ */
 /* ZIP builder                                                         */
 /* ------------------------------------------------------------------ */
@@ -132,6 +144,7 @@ struct ZipSpec {
     std::string name;
     std::string data;
     bool deflate = false;
+    bool no_compressed_bytes = false; /* method 8 with an empty stored stream */
 };
 
 static ZipSpec zip_store(const std::string &name, const std::string &data) {
@@ -150,6 +163,14 @@ static ZipSpec zip_deflate(const std::string &name, const std::string &data) {
     return s;
 }
 
+static ZipSpec zip_deflate_empty_stream(const std::string &name) {
+    ZipSpec s;
+    s.name = name;
+    s.deflate = true;
+    s.no_compressed_bytes = true;
+    return s;
+}
+
 static void write_test_zip(const std::string &path, const std::vector<ZipSpec> &specs) {
     struct BuiltEntry {
         std::string name;
@@ -163,7 +184,9 @@ static void write_test_zip(const std::string &path, const std::vector<ZipSpec> &
     std::string out;
     std::vector<BuiltEntry> built;
     for (const auto &sp : specs) {
-        std::string payload = sp.deflate ? raw_deflate(sp.data) : sp.data;
+        std::string payload = sp.no_compressed_bytes
+                                  ? std::string()
+                                  : (sp.deflate ? raw_deflate(sp.data) : sp.data);
         uLong crc = crc32(0L, Z_NULL, 0);
         if (!sp.data.empty()) {
             crc = crc32(crc, reinterpret_cast<const Bytef *>(sp.data.data()),
@@ -583,15 +606,23 @@ static void test_talos_zip_and_ndk_asset(void) {
     payload.push_back('\xFF');
     payload += "tail";
 
+    /* Incompressible payloads: one spanning several 64 KiB streaming chunks
+     * and one whose uncompressed size is an exact chunk multiple. */
+    std::string large_payload = make_incompressible(200000, 0x12345678u);
+    std::string edge_payload = make_incompressible(65536u * 3u, 0xC0FFEE11u);
+
     std::vector<ZipSpec> specs;
     specs.push_back(zip_store("assets/stored.txt", "hello store"));
     specs.push_back(zip_deflate("assets/deflated.bin", payload));
     specs.push_back(zip_store("assets/empty.bin", ""));
+    specs.push_back(zip_deflate("assets/large_deflated.bin", large_payload));
+    specs.push_back(zip_deflate("assets/edge_deflated.bin", edge_payload));
+    specs.push_back(zip_deflate_empty_stream("assets/empty_deflate.bin"));
     write_test_zip(zip_path, specs);
 
     talos_zip_t *zip = talos_zip_open(zip_path.c_str());
     TEST_CHECK(zip != nullptr);
-    TEST_CHECK(talos_zip_entry_count(zip) == 3);
+    TEST_CHECK(talos_zip_entry_count(zip) == 6);
 
     const talos_zip_entry_t *e_stored = talos_zip_find(zip, "assets/stored.txt");
     TEST_CHECK(e_stored != nullptr);
@@ -627,6 +658,32 @@ static void test_talos_zip_and_ndk_asset(void) {
     free(buf);
     TEST_CHECK(talos_zip_find(zip, "assets/missing.txt") == nullptr);
 
+    const talos_zip_entry_t *e_large = talos_zip_find(zip, "assets/large_deflated.bin");
+    TEST_CHECK(e_large != nullptr);
+    TEST_CHECK(e_large->method == 8);
+    TEST_CHECK(e_large->uncomp_size == large_payload.size());
+    TEST_CHECK(e_large->uncomp_size > 65536u);
+    TEST_CHECK(e_large->comp_size > 65536u);
+    buf = nullptr;
+    len = 0;
+    TEST_CHECK(talos_zip_read_entry(zip, e_large, &buf, &len) == 0);
+    TEST_CHECK(len == large_payload.size());
+    TEST_CHECK(buf != nullptr && std::memcmp(buf, large_payload.data(), large_payload.size()) == 0);
+    free(buf);
+
+    const talos_zip_entry_t *e_edge = talos_zip_find(zip, "assets/edge_deflated.bin");
+    TEST_CHECK(e_edge != nullptr);
+    TEST_CHECK(e_edge->method == 8);
+    TEST_CHECK(e_edge->uncomp_size == edge_payload.size());
+    TEST_CHECK(e_edge->uncomp_size % 65536u == 0u);
+    TEST_CHECK(e_edge->comp_size > 65536u);
+
+    const talos_zip_entry_t *e_edef = talos_zip_find(zip, "assets/empty_deflate.bin");
+    TEST_CHECK(e_edef != nullptr);
+    TEST_CHECK(e_edef->method == 8);
+    TEST_CHECK(e_edef->comp_size == 0);
+    TEST_CHECK(e_edef->uncomp_size == 0);
+
     std::string out_stored = tmp + "/out_stored.txt";
     TEST_CHECK(talos_zip_extract_to_file(zip, e_stored, out_stored.c_str(), 0755) == 0);
     TEST_CHECK(read_file(out_stored) == "hello store");
@@ -644,6 +701,26 @@ static void test_talos_zip_and_ndk_asset(void) {
     TEST_CHECK(talos_zip_extract_to_file(zip, e_empty, out_empty.c_str(), 0644) == 0);
     TEST_CHECK(stat(out_empty.c_str(), &st) == 0);
     TEST_CHECK(st.st_size == 0);
+
+    std::string out_large = tmp + "/out_large.bin";
+    TEST_CHECK(talos_zip_extract_to_file(zip, e_large, out_large.c_str(), 0600) == 0);
+    TEST_CHECK(stat(out_large.c_str(), &st) == 0);
+    TEST_CHECK(st.st_size == (off_t)large_payload.size());
+    TEST_CHECK((st.st_mode & 0777) == 0600);
+    TEST_CHECK(read_file(out_large) == large_payload);
+
+    /* Exact chunk multiple exercises the final Z_FINISH drain. */
+    std::string out_edge = tmp + "/out_edge.bin";
+    TEST_CHECK(talos_zip_extract_to_file(zip, e_edge, out_edge.c_str(), 0600) == 0);
+    TEST_CHECK(stat(out_edge.c_str(), &st) == 0);
+    TEST_CHECK(st.st_size == (off_t)edge_payload.size());
+    TEST_CHECK(read_file(out_edge) == edge_payload);
+
+    std::string out_edef = tmp + "/out_empty_deflate.bin";
+    TEST_CHECK(talos_zip_extract_to_file(zip, e_edef, out_edef.c_str(), 0604) == 0);
+    TEST_CHECK(stat(out_edef.c_str(), &st) == 0);
+    TEST_CHECK(st.st_size == 0);
+    TEST_CHECK((st.st_mode & 0777) == 0604);
     talos_zip_close(zip);
 
     /* NDK AAssetManager fallback to APK ZIP entries. */
@@ -1253,6 +1330,7 @@ static void test_talos_config_ini(void) {
     TEST_CHECK(std::string(cfg.obb) == exp_obb);
     TEST_CHECK(std::string(cfg.assets_dir) == tmp + "/assets");
     TEST_CHECK(std::string(cfg.apk) == tmp + "/game.apk");
+    TEST_CHECK(std::string(cfg.base_dir) == tmp);
 
     TEST_CHECK(cfg.deny_count == 4);
     TEST_CHECK(std::strcmp(cfg.deny_prefixes[0], "com/google/android/gms/") == 0);
@@ -1311,6 +1389,21 @@ static void test_talos_config_ini(void) {
     TEST_CHECK(talos_config_get_section(&cfg, "input.keymap", &items, 2) == 2);
     TEST_CHECK(items != nullptr && std::strcmp(items[1].key, "button_b") == 0);
     talos_config_free(&cfg);
+    TEST_CHECK(cfg.base_dir[0] == '\0');
+
+    /* Base dir is owned per config and freed with it: a later load from a
+     * different directory resolves against its own dir only. */
+    std::string subdir = tmp + "/sub";
+    TEST_CHECK(mkdir(subdir.c_str(), 0755) == 0);
+    std::string sub_ini = subdir + "/sub.ini";
+    write_file(sub_ini, "[paths]\napk = sub.apk\n");
+    talos_config_t scfg;
+    std::memset(&scfg, 0, sizeof(scfg));
+    TEST_CHECK(talos_config_load(sub_ini.c_str(), &scfg) == 0);
+    TEST_CHECK(std::string(scfg.base_dir) == subdir);
+    TEST_CHECK(std::string(scfg.apk) == subdir + "/sub.apk");
+    talos_config_free(&scfg);
+    TEST_CHECK(scfg.base_dir[0] == '\0');
 
     /* Second INI: quoted/absolute paths, plain comma library order. */
     std::string paths_ini = tmp + "/paths.ini";

@@ -1,6 +1,7 @@
 #include "loader/m4_audio.h"
 #include "loader/abi_bionic.h"
 #include "loader/so_util.h"
+#include "loader/talos_defaults.h"
 
 #include <SDL.h>
 #include <pthread.h>
@@ -473,10 +474,10 @@ static int probe_open_audio_driver(const char *driver, int sample_rate, int chan
     SDL_AudioSpec want;
     SDL_AudioSpec have;
     memset(&want, 0, sizeof(want));
-    want.freq = sample_rate > 0 ? sample_rate : 44100;
+    want.freq = sample_rate > 0 ? sample_rate : TALOS_DEFAULT_SAMPLE_RATE;
     want.format = AUDIO_S16LSB;
-    want.channels = (Uint8)(channels > 0 ? channels : 2);
-    want.samples = (Uint16)(frames > 0 ? frames : 512);
+    want.channels = (Uint8)(channels > 0 ? channels : TALOS_DEFAULT_CHANNELS);
+    want.samples = (Uint16)(frames > 0 ? frames : TALOS_DEFAULT_BUFFER_FRAMES);
     want.callback = sdl_audio_callback;
     want.userdata = NULL;
 
@@ -679,10 +680,10 @@ static ABI_SOFTFP SLresult sl_player_obj_realize(SLObjectItf self, SLboolean asy
     SDL_AudioSpec want;
     SDL_AudioSpec have;
     memset(&want, 0, sizeof(want));
-    want.freq = pl->sample_rate > 0 ? pl->sample_rate : 44100;
+    want.freq = pl->sample_rate > 0 ? pl->sample_rate : TALOS_DEFAULT_SAMPLE_RATE;
     want.format = AUDIO_S16LSB;
-    want.channels = (Uint8)(pl->channels > 0 ? pl->channels : 2);
-    want.samples = (Uint16)(g_cfg.buffer_frames > 0 ? g_cfg.buffer_frames : 512);
+    want.channels = (Uint8)(pl->channels > 0 ? pl->channels : TALOS_DEFAULT_CHANNELS);
+    want.samples = (Uint16)(g_cfg.buffer_frames > 0 ? g_cfg.buffer_frames : TALOS_DEFAULT_BUFFER_FRAMES);
     want.callback = sdl_audio_callback;
     want.userdata = pl;
 
@@ -790,7 +791,7 @@ static ABI_SOFTFP SLresult sl_play_get_position(SLPlayItf self, SLmillisecond *p
     if (!self || !pMsec) return SL_RESULT_PARAMETER_INVALID;
     m4_sl_player_t *pl = ((m4_play_iface_t *)self)->owner;
     pthread_mutex_lock(&g_audio_mtx);
-    uint64_t bps = (uint64_t)(pl ? pl->sample_rate : 44100) * (uint64_t)(pl ? pl->channels : 2) * 2u;
+    uint64_t bps = (uint64_t)(pl ? pl->sample_rate : TALOS_DEFAULT_SAMPLE_RATE) * (uint64_t)(pl ? pl->channels : TALOS_DEFAULT_CHANNELS) * 2u;
     *pMsec = bps > 0 ? (SLmillisecond)((g_stats.bytes_played * 1000u) / bps) : 0u;
     pthread_mutex_unlock(&g_audio_mtx);
     return SL_RESULT_SUCCESS;
@@ -1019,8 +1020,8 @@ static ABI_SOFTFP SLresult sl_eng_create_audio_player(SLEngineItf self, SLObject
     (void)self; (void)pAudioSnk; (void)numIfaces; (void)pIds; (void)pReq;
     if (!pPlayer) return SL_RESULT_PARAMETER_INVALID;
 
-    int rate = g_cfg.sample_rate_hz > 0 ? g_cfg.sample_rate_hz : 44100;
-    int ch = g_cfg.channels > 0 ? g_cfg.channels : 2;
+    int rate = g_cfg.sample_rate_hz > 0 ? g_cfg.sample_rate_hz : TALOS_DEFAULT_SAMPLE_RATE;
+    int ch = g_cfg.channels > 0 ? g_cfg.channels : TALOS_DEFAULT_CHANNELS;
     if (pAudioSrc && pAudioSrc->pFormat) {
         const SLDataFormat_PCM_t *pcm = (const SLDataFormat_PCM_t *)pAudioSrc->pFormat;
         if (pcm->formatType == SL_DATAFORMAT_PCM) {
@@ -1219,9 +1220,9 @@ int m4_audio_init(const m4_audio_config_t *cfg) {
     }
     memset(&g_cfg, 0, sizeof(g_cfg));
     g_cfg.backend = cfg ? cfg->backend : M4_AUDIO_AUTO;
-    g_cfg.sample_rate_hz = (cfg && cfg->sample_rate_hz > 0) ? cfg->sample_rate_hz : 44100;
-    g_cfg.channels = (cfg && cfg->channels > 0) ? cfg->channels : 2;
-    g_cfg.buffer_frames = (cfg && cfg->buffer_frames > 0) ? cfg->buffer_frames : 512;
+    g_cfg.sample_rate_hz = (cfg && cfg->sample_rate_hz > 0) ? cfg->sample_rate_hz : TALOS_DEFAULT_SAMPLE_RATE;
+    g_cfg.channels = (cfg && cfg->channels > 0) ? cfg->channels : TALOS_DEFAULT_CHANNELS;
+    g_cfg.buffer_frames = (cfg && cfg->buffer_frames > 0) ? cfg->buffer_frames : TALOS_DEFAULT_BUFFER_FRAMES;
     g_cfg.muted = cfg ? cfg->muted : 0;
 
     m4_audio_reset_stats();
@@ -1302,8 +1303,8 @@ void m4_audio_get_stats(m4_audio_stats_t *out_stats) {
 void m4_audio_reset_stats(void) {
     pthread_mutex_lock(&g_audio_mtx);
     memset(&g_stats, 0, sizeof(g_stats));
-    g_stats.sample_rate_hz = g_cfg.sample_rate_hz > 0 ? g_cfg.sample_rate_hz : 44100;
-    g_stats.channels = g_cfg.channels > 0 ? g_cfg.channels : 2;
+    g_stats.sample_rate_hz = g_cfg.sample_rate_hz > 0 ? g_cfg.sample_rate_hz : TALOS_DEFAULT_SAMPLE_RATE;
+    g_stats.channels = g_cfg.channels > 0 ? g_cfg.channels : TALOS_DEFAULT_CHANNELS;
     g_stats.play_state = (int)SL_PLAYSTATE_STOPPED;
     pthread_mutex_unlock(&g_audio_mtx);
 }

@@ -36,6 +36,9 @@ typedef struct {
 } talos_config_kv_t;
 
 typedef struct {
+    /* Directory part of the loaded INI path (anchors relative [paths]). */
+    char base_dir[1024];
+
     /* [app] */
     char name[TALOS_CFG_MAX_STRING];
     char package[TALOS_CFG_MAX_STRING];
