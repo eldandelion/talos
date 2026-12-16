@@ -216,6 +216,35 @@ static void test_prepare_ini_merge_and_order(void) {
     std::printf("[PASS] test_prepare_ini_merge_and_order\n");
 }
 
+static void test_prepare_cocos2dx_ini_routing(void) {
+    std::string dir = make_temp_dir("talos_rt_prep_cocos");
+    std::string ini_path = dir + "/cocos.ini";
+    write_file(ini_path,
+               "[app]\n"
+               "runtime_mode = cocos2dx\n"
+               "width = 960\n"
+               "height = 544\n"
+               "dpi = 240\n");
+    talos_game_profile_t profile;
+    std::memset(&profile, 0, sizeof(profile));
+    talos_cli_options_t opts;
+    talos_cli_options_init(&opts, &profile);
+    opts.m2.lib_dir = dir.c_str();
+    opts.config_path = ini_path.c_str();
+
+    talos_runtime_ctx_t ctx;
+    TEST_CHECK(talos_runtime_prepare(&ctx, &opts, &profile) == 0);
+    TEST_CHECK(ctx.tcfg_loaded == 1);
+    TEST_CHECK(opts.m2.runtime_mode == M2_RUNTIME_COCOS2DX);
+    TEST_CHECK(opts.m3.width == 960 && opts.m3.height == 544);
+    TEST_CHECK(opts.m2.display_width == 960 && opts.m2.display_height == 544);
+    TEST_CHECK(opts.m2.display_dpi == 240);
+    talos_runtime_shutdown(&ctx);
+    TEST_CHECK(ctx.tcfg_loaded == 0);
+    rm_rf_dir(dir.c_str());
+    std::printf("[PASS] test_prepare_cocos2dx_ini_routing\n");
+}
+
 static void test_prepare_sidecar_ini_detection(void) {
     std::string dir = make_temp_dir("talos_rt_prep_sidecar");
     std::string apk = dir + "/game.apk";
@@ -364,6 +393,7 @@ static void test_runtime_lifecycle_stages(void) {
 int main(void) {
     test_prepare_default_libs_from_libdir();
     test_prepare_ini_merge_and_order();
+    test_prepare_cocos2dx_ini_routing();
     test_prepare_sidecar_ini_detection();
     test_prepare_missing_apk_error();
     test_prepare_missing_libdir_requests_usage();

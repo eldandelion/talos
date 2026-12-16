@@ -1,7 +1,7 @@
-# Implementation Report: Cocos2d-x Runtime Support (Tasks 1–8)
+# Implementation Report: Cocos2d-x Runtime Support (Tasks 1–9)
 
 ## Summary
-Implemented the Cocos2d-x runtime foundation for Talos through Task 8 of `cocos2dx-runtime-support.plan.md`:
+Implemented the Cocos2d-x runtime foundation for Talos through Task 9 of `cocos2dx-runtime-support.plan.md`:
 
 - NDK asset JNI entrypoints (`AAssetManager_fromJava`, `AAsset_openFileDescriptor`).
 - Android framework extensions: public shared-prefs accessors, `JavaAssetManager` proxy, `Context.getAssets()`, `JavaCocos2dxActivity` proxy, `hook_cocos2dx_framework`, and Cocos2d-x runtime object instantiation branch.
@@ -10,8 +10,9 @@ Implemented the Cocos2d-x runtime foundation for Talos through Task 8 of `cocos2
 - JNI bridge dispatch for `M2_RUNTIME_COCOS2DX` and Cocos default activity class.
 - CMake source registration and `--help` usage text updates.
 - New unit tests for Cocos2d-x state/hooks, init defaults, invalid-module rejection, and a synthetic mock-module M2 frame loop.
+- Task 9: extended CLI mode-transition, runtime-prepare Cocos2d-x INI routing, APK engine-detection precedence, and NDK asset fd tests.
 
-Tasks 9–11 (CLI/runtime-prepare/APK-config/NDK tests, docs, full HCR validation sweep) were not part of the requested scope and remain pending; the plan is intentionally **not** archived.
+Tasks 10–11 (docs, full HCR validation sweep) were not part of the requested scope and remain pending; the plan is intentionally **not** archived.
 
 ## Assessment vs Reality
 
@@ -33,20 +34,21 @@ Tasks 9–11 (CLI/runtime-prepare/APK-config/NDK tests, docs, full HCR validatio
 | 6 | Wire JNI bridge dispatch and default activity | [done] Complete | Added internal-header include, Cocos default activity fallback, `M2_RUNTIME_COCOS2DX` dispatch to `talos_boot_cocos2dx`. |
 | 7 | Add new TU to CMake and update CLI help | [done] Complete | Added source to `talos_runtime`; updated `--m2` text and added `--cocos2dx` help line. Deviated — also linked `talos_graphics` into `talos_runtime` (see Deviations). |
 | 8 | Extend M2 state and M2 boot tests | [done] Complete | Added `test_cocos2dx_state_and_hooks` + `test_cocos2dx_init_defaults` (state) and `test_cocos2dx_boot_rejects_invalid_modules` + `test_cocos2dx_boot_loop_m2` (boot). Deviated — added internal-header include and leading-NUL mock string table (see Deviations). |
+| 9 | Extend CLI, runtime-prepare, APK-config, and NDK tests | [done] Complete | Extended `test_mode_transitions` (last-flag-wins `--cocos2dx`/`--native-activity`), added `test_prepare_cocos2dx_ini_routing`, added engine-detection cases (i)–(k) to `test_axml_utf8_and_utf16_manifest`, and extended `test_asset_manager_and_config` with `AAssetManager_fromJava` + `AAsset_openFileDescriptor` fd checks. Existing test counts preserved (`all 8 tests passed`, `all 7 tests passed`). |
 
 ## Validation Results
 
 | Level | Status | Notes |
 |---|---|---|
 | Static Analysis | [done] Pass | Zero warnings from modified test TUs (`-Wall -Wextra`); pre-existing libjnivm header warnings unchanged. Release + Debug builds clean. |
-| Unit Tests | [done] Pass | 4 new tests (2 state, 2 boot) pass. Full CTest: 13/13 in Release and Debug. |
+| Unit Tests | [done] Pass | 4 new tests (2 state, 2 boot) pass. Task 9 extended 4 existing suites (CLI, runtime prepare, APK config, NDK assets). Full CTest: 13/13 in Release and Debug. |
 | Build | [done] Pass | Release and Debug full builds succeed in `talos-armhf-buster` (linux/arm/v7). |
 | Integration | [done] Pass (M3 smoke) | HCR APK smoke on M3: `JNI_OnLoad -> 0x00010004`, EGL 1.4 M3 init, `nativeSetPaths`, `nativeInit`, 3 nativeRender frames (swaps=3 draws=8), `[M5] PASS: Cocos2d-x boot + 3 live GLES frame(s) succeeded`. Mock-module M2 loop test also passes. |
-| Edge Cases | [done] Partial (Task 8 scope) | Covered: null/empty/cfg-less module rejection, `JNI_OnLoad` 1.4 acceptance, softfp touch float exactness, multi-touch MOVE array contents, key DOWN dispatch, `nativeSetPaths` APK path, 3-frame loop with swap/render counters, lifecycle resume/pause, no Unity `playerprefs` seeding. Remaining plan edge-case items live in Tasks 9–11. |
+| Edge Cases | [done] Partial (Tasks 8–9 scope) | Covered: null/empty/cfg-less module rejection, `JNI_OnLoad` 1.4 acceptance, softfp touch float exactness, multi-touch MOVE array contents, key DOWN dispatch, `nativeSetPaths` APK path, 3-frame loop with swap/render counters, lifecycle resume/pause, no Unity `playerprefs` seeding; Task 9 adds last-flag-wins CLI mode transitions, Cocos INI routing/dimension propagation, engine-detection precedence (Unity > Cocos dex marker), and NDK asset fd extraction. Remaining plan edge-case items live in Tasks 10–11. |
 
 Additional checks:
 - `talos-loader --help` lists `--cocos2dx` and updated `--m2` description.
-- HCR M2 smoke (`--m2 --cocos2dx`) currently fails at module load with pre-existing missing `glUniform2f` in the M2 headless GLES stub (`src/stubs/egl_gles_headless_m2.c` only defines `glUniform2fv`); unrelated to Tasks 1–8. Note for Task 11 follow-up.
+- HCR M2 smoke (`--m2 --cocos2dx`) currently fails at module load with pre-existing missing `glUniform2f` in the M2 headless GLES stub (`src/stubs/egl_gles_headless_m2.c` only defines `glUniform2fv`); unrelated to Tasks 1–9. Note for Task 11 follow-up.
 
 ## Files Changed
 
@@ -62,6 +64,10 @@ Additional checks:
 | `src/loader/talos_app.c` | UPDATED | +2 / -1 |
 | `tests/test_m2_state.cpp` | UPDATED | +147 |
 | `tests/test_m2_boot.cpp` | UPDATED | +275 |
+| `tests/test_cli.cpp` | UPDATED | +13 |
+| `tests/test_runtime_prepare.cpp` | UPDATED | +29 |
+| `tests/test_apk_config.cpp` | UPDATED | +39 |
+| `tests/test_ndk_runtime.cpp` | UPDATED | +18 |
 
 Pre-existing 11 prerequisite edits were left untouched; `Testing/` and `savedata/` remain unmodified.
 
@@ -85,9 +91,12 @@ Pre-existing 11 prerequisite edits were left untouched; `Testing/` and `savedata
 |---|---|---|
 | `tests/test_m2_state.cpp` | 2 (`test_cocos2dx_state_and_hooks`, `test_cocos2dx_init_defaults`) | Cocos runtime instantiation (no Unity singletons, no `playerprefs` bucket), custom activity baseclass, Cocos2dxActivity static hooks, `Cocos2dxHelper.getAssetManager`, UserDefault set/get/has/flush persistence to `cocos2dxprefs.tsv`, `end`/`terminateProcess` state flags, init defaults and clean reset |
 | `tests/test_m2_boot.cpp` | 2 (`test_cocos2dx_boot_rejects_invalid_modules`, `test_cocos2dx_boot_loop_m2`) | Null/empty/cfg-less module rejection; synthetic `libgame.so` dynsym/dynstr module with softfp JNI exports (`JNI_OnLoad` 1.4, nativeInit/Render/Resize/Resume/Pause, touchesBegin/Move, keyDown, nativeSetPaths) driving M2 EGL 3-frame loop, input injection counts, frame and swap counters |
+| `tests/test_cli.cpp` | 1 extended (`test_mode_transitions`) | `--cocos2dx` selects `M2_RUNTIME_COCOS2DX`; last mode flag wins across `--native-activity` combinations |
+| `tests/test_runtime_prepare.cpp` | 1 new (`test_prepare_cocos2dx_ini_routing`) | INI `runtime_mode = cocos2dx` routing, 960x544 + dpi 240 propagation to `opts.m2`/`opts.m3` |
+| `tests/test_apk_config.cpp` | 1 extended (`test_axml_utf8_and_utf16_manifest`, cases i–k) | Cocos2d-x detection via `libcocos2dcpp.so` and `classes.dex` marker; Unity precedence over Cocos dex marker; armeabi-v7a selection |
+| `tests/test_ndk_runtime.cpp` | 1 extended (`test_asset_manager_and_config`) | `AAssetManager_fromJava` returns default manager; `AAsset_openFileDescriptor` temp fd holds `HELLO_STORED` with start=0 length=12 |
 
 ## Next Steps
-- [ ] Implement Task 9: extend `tests/test_cli.cpp`, `tests/test_runtime_prepare.cpp`, `tests/test_apk_config.cpp`, `tests/test_ndk_runtime.cpp`.
 - [ ] Implement Task 10: update `README.md` and `docs/porting-guide.md`.
 - [ ] Implement Task 11: full Release/Debug CTest and HCR smoke validation (resolve M2 `glUniform2f` gap for M2 smoke).
 - [ ] Code review via `/code-review`; commit via `/prp-commit`.

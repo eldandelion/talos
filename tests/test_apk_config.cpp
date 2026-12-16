@@ -922,6 +922,45 @@ static void test_axml_utf8_and_utf16_manifest(void) {
         TEST_CHECK(apk_inspect_archive((tmp + "/missing.apk").c_str(), &info) == -1);
     }
 
+    /* (i) Cocos2d-x via libcocos2dcpp.so. */
+    {
+        std::string apk = tmp + "/i.apk";
+        ManifestSpec ms;
+        ms.package = "com.test.cocos";
+        ms.activity_name = "org.cocos2dx.lib.Cocos2dxActivity";
+        write_test_zip(apk, {zip_store("AndroidManifest.xml", build_axml_manifest(ms)),
+                             zip_store("lib/armeabi-v7a/libcocos2dcpp.so", "cocos")});
+        apk_manifest_info_t info{};
+        TEST_CHECK(apk_inspect_archive(apk.c_str(), &info) == 0);
+        TEST_CHECK(info.engine_kind == APK_ENGINE_COCOS2DX);
+        TEST_CHECK(std::strcmp(info.selected_abi, "armeabi-v7a") == 0);
+    }
+    /* (j) Cocos2d-x via classes.dex marker only. */
+    {
+        std::string apk = tmp + "/j.apk";
+        ManifestSpec ms;
+        ms.package = "com.test.cocosdex";
+        ms.activity_name = ".MainActivity";
+        write_test_zip(apk, {zip_store("AndroidManifest.xml", build_axml_manifest(ms)),
+                             zip_store("classes.dex", "Lorg/cocos2dx/lib/Cocos2dxRenderer;")});
+        apk_manifest_info_t info{};
+        TEST_CHECK(apk_inspect_archive(apk.c_str(), &info) == 0);
+        TEST_CHECK(info.engine_kind == APK_ENGINE_COCOS2DX);
+    }
+    /* (k) Unity takes precedence over Cocos dex marker. */
+    {
+        std::string apk = tmp + "/k.apk";
+        ManifestSpec ms;
+        ms.package = "com.test.uniprec";
+        ms.activity_name = ".MainActivity";
+        write_test_zip(apk, {zip_store("AndroidManifest.xml", build_axml_manifest(ms)),
+                             zip_store("lib/armeabi-v7a/libunity.so", "unity"),
+                             zip_store("classes.dex", "Lorg/cocos2dx/lib/Cocos2dxRenderer;")});
+        apk_manifest_info_t info{};
+        TEST_CHECK(apk_inspect_archive(apk.c_str(), &info) == 0);
+        TEST_CHECK(info.engine_kind == APK_ENGINE_UNITY);
+    }
+
     rm_rf_dir(tmp.c_str());
     std::printf("[PASS] test_axml_utf8_and_utf16_manifest\n");
 }

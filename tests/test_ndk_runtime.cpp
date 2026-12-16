@@ -385,6 +385,24 @@ static void test_asset_manager_and_config(const char *tmp_dir) {
 
     TEST_CHECK(f_open(mgr, "nonexistent.bin", 3) == nullptr);
 
+    typedef void *(*asset_mgr_from_java_fn)(void *, void *);
+    typedef int (*asset_open_fd_fn)(void *, long *, long *);
+    auto f_from_java = (asset_mgr_from_java_fn)talos_lookup_dynlib("AAssetManager_fromJava");
+    auto f_open_fd = (asset_open_fd_fn)talos_lookup_dynlib("AAsset_openFileDescriptor");
+    TEST_CHECK(f_from_java && f_open_fd);
+    TEST_CHECK(f_from_java(nullptr, mgr) == mgr);
+    void *a4 = f_open(mgr, "stored.txt", 3);
+    TEST_CHECK(a4 != nullptr);
+    long start = -1, length = -1;
+    int fd = f_open_fd(a4, &start, &length);
+    TEST_CHECK(fd >= 0);
+    TEST_CHECK(start == 0 && length == 12);
+    char fdbuf[16]{};
+    TEST_CHECK(pread(fd, fdbuf, 12, 0) == 12);
+    TEST_CHECK(std::strcmp(fdbuf, "HELLO_STORED") == 0);
+    close(fd);
+    f_close(a4);
+
     void *cfg = f_cnew();
     char lang[2]{}, country[2]{};
     f_clang(cfg, lang);

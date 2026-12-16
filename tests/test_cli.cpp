@@ -275,6 +275,19 @@ static void test_mode_transitions(void) {
     TEST_CHECK(parse_args(&opts, nullptr, {"--mute"}) == TALOS_CLI_OK);
     TEST_CHECK(opts.m4.muted == 1);
 
+    /* --cocos2dx selects Cocos2d-x runtime mode; last mode flag wins. */
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"--cocos2dx"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.m2.runtime_mode == M2_RUNTIME_COCOS2DX);
+
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"--native-activity", "--cocos2dx"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.m2.runtime_mode == M2_RUNTIME_COCOS2DX);
+
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"--cocos2dx", "--native-activity"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.m2.runtime_mode == M2_RUNTIME_NATIVE_ACTIVITY);
+
     std::printf("[PASS] test_mode_transitions\n");
 }
 
