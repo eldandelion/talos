@@ -360,12 +360,159 @@ static void test_repeated_jni_init_shutdown_cycles(void) {
     std::printf("[PASS] test_repeated_jni_init_shutdown_cycles\n");
 }
 
+static void test_cocos2dx_state_and_hooks(void) {
+    M2RuntimeState &s = m2_runtime_state();
+    m2_runtime_reset_state();
+    std::string tmp = make_temp_dir("talos_m2_cocos_state");
+    s.runtime_mode = M2_RUNTIME_COCOS2DX;
+    s.activity_class = "com/test/cocos/MainActivity";
+    s.package_name = "com.test.cocos";
+    s.data_dir = tmp + "/data";
+    s.files_dir = s.data_dir + "/files";
+    s.cache_dir = s.data_dir + "/cache";
+    s.ext_files_dir = s.data_dir + "/external_files";
+    s.ext_cache_dir = s.data_dir + "/external_cache";
+    s.device_model = "TestModel";
+    s.build_release = "9.0";
+
+    auto vm = std::unique_ptr<jnivm::VM>(new jnivm::VM(true, false));
+    vm->initialize();
+    auto env = vm->GetEnv();
+    TEST_CHECK(env != nullptr);
+    m2_register_all_classes(env.get());
+    JNIEnv *jenv = env->GetJNIEnv();
+    TEST_CHECK(jenv != nullptr);
+
+    /* Cocos instantiation populates native_activity, not Unity singletons. */
+    TEST_CHECK(s.native_activity != nullptr);
+    TEST_CHECK(s.activity == nullptr);
+    TEST_CHECK(s.unity_player == nullptr);
+    TEST_CHECK(g_unity_current_activity != nullptr);
+    TEST_CHECK(m2_get_activity_obj() == s.native_activity);
+    TEST_CHECK(m2_get_unity_player_obj() == nullptr);
+    jobject gref = m2_get_activity_global_ref(jenv);
+    TEST_CHECK(gref != nullptr);
+    jenv->DeleteGlobalRef(gref);
+    {
+        std::lock_guard<std::mutex> lock(s.prefs_mtx);
+        TEST_CHECK(s.prefs_buckets.find("playerprefs") == s.prefs_buckets.end());
+    }
+
+    /* Custom activity inherits Cocos2dxActivity. */
+    auto main_cl = env->GetClass("com/test/cocos/MainActivity");
+    auto cocos_base_cl = env->GetClass("org/cocos2dx/lib/Cocos2dxActivity");
+    TEST_CHECK(main_cl != nullptr && cocos_base_cl != nullptr);
+    TEST_CHECK(main_cl->baseclasses != nullptr);
+    bool has_cocos_base = false;
+    for (auto &b : main_cl->baseclasses(env.get())) {
+        if (b == cocos_base_cl) has_cocos_base = true;
+    }
+    TEST_CHECK(has_cocos_base);
+
+    /* Static hook behavior. */
+    jclass act_cls = jenv->FindClass("org/cocos2dx/lib/Cocos2dxActivity");
+    TEST_CHECK(act_cls != nullptr);
+    jmethodID m_pkg = jenv->GetStaticMethodID(act_cls, "getCocos2dxPackageName", "()Ljava/lang/String;");
+    jmethodID m_files = jenv->GetStaticMethodID(act_cls, "getFilesDirectory", "()Ljava/lang/String;");
+    jmethodID m_lang = jenv->GetStaticMethodID(act_cls, "getCurrentLanguage", "()Ljava/lang/String;");
+    jmethodID m_ver = jenv->GetStaticMethodID(act_cls, "getAndroidVersion", "()Ljava/lang/String;");
+    jmethodID m_model = jenv->GetStaticMethodID(act_cls, "getAndroidModel", "()Ljava/lang/String;");
+    TEST_CHECK(m_pkg && m_files && m_lang && m_ver && m_model);
+    auto jstr_eq = [&](jstring js, const char *expected) {
+        if (!js) return false;
+        const char *utf = jenv->GetStringUTFChars(js, nullptr);
+        bool ok = utf && std::strcmp(utf, expected) == 0;
+        if (utf) jenv->ReleaseStringUTFChars(js, utf);
+        return ok;
+    };
+    TEST_CHECK(jstr_eq((jstring)jenv->CallStaticObjectMethod(act_cls, m_pkg), "com.test.cocos"));
+    TEST_CHECK(jstr_eq((jstring)jenv->CallStaticObjectMethod(act_cls, m_files),
+                       (s.data_dir + "/files").c_str()));
+    TEST_CHECK(jstr_eq((jstring)jenv->CallStaticObjectMethod(act_cls, m_lang), "en"));
+    TEST_CHECK(jstr_eq((jstring)jenv->CallStaticObjectMethod(act_cls, m_ver), "9.0"));
+    TEST_CHECK(jstr_eq((jstring)jenv->CallStaticObjectMethod(act_cls, m_model), "TestModel"));
+
+    /* AssetManager helper proxy. */
+    jclass helper_cls = jenv->FindClass("org/cocos2dx/lib/Cocos2dxHelper");
+    TEST_CHECK(helper_cls != nullptr);
+    jmethodID m_am = jenv->GetStaticMethodID(helper_cls, "getAssetManager",
+                                             "()Landroid/content/res/AssetManager;");
+    TEST_CHECK(m_am != nullptr);
+    TEST_CHECK(jenv->CallStaticObjectMethod(helper_cls, m_am) != nullptr);
+
+    /* UserDefault persistence into <data_dir>/shared_prefs/cocos2dxprefs.tsv. */
+    jclass ud_cls = jenv->FindClass("org/cocos2dx/lib/Cocos2dxUserDefault");
+    TEST_CHECK(ud_cls != nullptr);
+    jmethodID ud_seti = jenv->GetStaticMethodID(ud_cls, "setIntegerForKey", "(Ljava/lang/String;I)V");
+    jmethodID ud_geti = jenv->GetStaticMethodID(ud_cls, "getIntegerForKey", "(Ljava/lang/String;I)I");
+    jmethodID ud_has = jenv->GetStaticMethodID(ud_cls, "hasValue", "(Ljava/lang/String;)Z");
+    jmethodID ud_flush = jenv->GetStaticMethodID(ud_cls, "flush", "()V");
+    TEST_CHECK(ud_seti && ud_geti && ud_has && ud_flush);
+    jstring jk = jenv->NewStringUTF("best_distance");
+    jenv->CallStaticVoidMethod(ud_cls, ud_seti, jk, (jint)1234);
+    TEST_CHECK(jenv->CallStaticBooleanMethod(ud_cls, ud_has, jk) == JNI_TRUE);
+    TEST_CHECK(jenv->CallStaticIntMethod(ud_cls, ud_geti, jk, (jint)-1) == 1234);
+    jenv->CallStaticVoidMethod(ud_cls, ud_flush);
+    {
+        std::FILE *f = std::fopen((s.data_dir + "/shared_prefs/cocos2dxprefs.tsv").c_str(), "rb");
+        TEST_CHECK(f != nullptr);
+        char buf[512]{};
+        size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);
+        std::fclose(f);
+        TEST_CHECK(std::string(buf, n).find("I\tbest_distance\t1234") != std::string::npos);
+    }
+
+    /* Lifecycle hooks flip state flags. */
+    jmethodID m_end = jenv->GetStaticMethodID(act_cls, "end", "()V");
+    jmethodID m_term = jenv->GetStaticMethodID(act_cls, "terminateProcess", "()V");
+    TEST_CHECK(m_end && m_term);
+    jenv->CallStaticVoidMethod(act_cls, m_end);
+    TEST_CHECK(s.finishing.load());
+    jenv->CallStaticVoidMethod(act_cls, m_term);
+    TEST_CHECK(s.quit_requested.load());
+
+    m2_runtime_reset_state();
+    vm.reset();
+    check_state_defaults(s);
+    rm_rf_dir(tmp.c_str());
+    std::printf("[PASS] test_cocos2dx_state_and_hooks\n");
+}
+
+static void test_cocos2dx_init_defaults(void) {
+    std::string tmp = make_temp_dir("talos_m2_cocos_init");
+    std::string data_dir = tmp + "/data";
+    m2_config_t cfg{};
+    cfg.data_dir = data_dir.c_str();
+    cfg.package_name = "com.example.cocos";
+    cfg.runtime_mode = M2_RUNTIME_COCOS2DX;
+    cfg.frames = 1;
+
+    M2RuntimeState &s = m2_runtime_state();
+    TEST_CHECK(jni_m2_init(&cfg) == 0);
+    TEST_CHECK(s.runtime_mode == M2_RUNTIME_COCOS2DX);
+    TEST_CHECK(s.activity_class == "org/cocos2dx/lib/Cocos2dxActivity");
+    TEST_CHECK(s.native_activity != nullptr);
+    TEST_CHECK(s.activity == nullptr);
+    TEST_CHECK(s.unity_player == nullptr);
+    TEST_CHECK(g_unity_current_activity != nullptr);
+    {
+        std::lock_guard<std::mutex> lock(s.prefs_mtx);
+        TEST_CHECK(s.prefs_buckets.find("playerprefs") == s.prefs_buckets.end());
+    }
+    jni_m2_shutdown();
+    check_state_defaults(s);
+    rm_rf_dir(tmp.c_str());
+    std::printf("[PASS] test_cocos2dx_init_defaults\n");
+}
+
 int main(void) {
     test_reset_before_init_is_safe();
     test_reset_state_restores_all_fields();
     test_reset_m2_class_globals_audit();
     test_sdk_int_hook_tracks_state();
     test_repeated_jni_init_shutdown_cycles();
+    test_cocos2dx_state_and_hooks();
+    test_cocos2dx_init_defaults();
     std::printf("ALL TALOS M2 STATE TESTS PASSED\n");
     return 0;
 }

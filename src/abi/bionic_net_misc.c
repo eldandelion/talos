@@ -401,3 +401,5 @@ ABI_HIDDEN void abi___cxa_pure_virtual(void) {
 ABI_HIDDEN void abi_operator_delete(void *ptr) {
     free(ptr);
 }
+
+ABI_HIDDEN int abi___page_size = 4096;

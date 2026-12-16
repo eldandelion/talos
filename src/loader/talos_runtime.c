@@ -196,6 +196,8 @@ int talos_runtime_prepare(talos_runtime_ctx_t *ctx, talos_cli_options_t *opts,
                     opts->m2.runtime_mode = M2_RUNTIME_NATIVE_ACTIVITY;
                 else if (strcmp(tcfg->runtime_mode, "unity") == 0)
                     opts->m2.runtime_mode = M2_RUNTIME_UNITY;
+                else if (strcmp(tcfg->runtime_mode, "cocos2dx") == 0)
+                    opts->m2.runtime_mode = M2_RUNTIME_COCOS2DX;
             }
             if (tcfg->width > 0) opts->m3.width = tcfg->width;
             if (tcfg->height > 0) opts->m3.height = tcfg->height;
@@ -287,6 +289,10 @@ int talos_runtime_prepare(talos_runtime_ctx_t *ctx, talos_cli_options_t *opts,
         if (ctx->manifest.engine_kind == APK_ENGINE_NATIVE_ACTIVITY &&
             opts->m2.runtime_mode != M2_RUNTIME_NATIVE_ACTIVITY) {
             opts->m2.runtime_mode = M2_RUNTIME_NATIVE_ACTIVITY;
+        }
+        if (ctx->manifest.engine_kind == APK_ENGINE_COCOS2DX &&
+            opts->m2.runtime_mode != M2_RUNTIME_COCOS2DX) {
+            opts->m2.runtime_mode = M2_RUNTIME_COCOS2DX;
         }
 
         if (apk_extract_libs_cached(opts->m2.apk_path, opts->m2.data_dir, &ctx->manifest,
@@ -610,14 +616,20 @@ int talos_runtime_run(talos_runtime_ctx_t *ctx) {
                        ist.controller_count, ist.sdl_events_polled, ist.key_events_queued,
                        ist.motion_events_queued, ist.touch_events_queued, ist.events_injected);
             }
+            const char *mode_label =
+                opts->m2.runtime_mode == M2_RUNTIME_NATIVE_ACTIVITY ? "NativeActivity" :
+                (opts->m2.runtime_mode == M2_RUNTIME_COCOS2DX ? "Cocos2d-x" : "UnityPlayer");
             if (opts->use_m3) {
                 printf("[%s] PASS: %s boot + %d live GLES frame(s) succeeded "
                        "(backend=%s, renderer=\"%s\", swaps=%u, draws=%u)!\n",
                        opts->use_m5 ? "M5" : (opts->use_m4 ? "M4" : "M3"),
-                       opts->m2.runtime_mode == M2_RUNTIME_NATIVE_ACTIVITY ? "NativeActivity" : "UnityPlayer",
+                       mode_label,
                        rendered, m3_graphics_get_backend_name(),
                        m3_graphics_get_renderer_string(),
                        m3_graphics_get_swap_count(), m3_graphics_get_draw_count());
+            } else if (opts->m2.runtime_mode == M2_RUNTIME_COCOS2DX) {
+                printf("[M2] PASS: Cocos2d-x boot and %d nativeRender() frame(s) succeeded!\n",
+                       rendered);
             } else {
                 printf("[M2] PASS: UnityPlayer boot, IL2CPP + metadata init, Boehm GC cycle, "
                        "and %d nativeRender() frame(s) succeeded!\n", rendered);

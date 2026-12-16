@@ -708,6 +708,36 @@ static void ndk_AAsset_close(void *asset) {
     free(a);
 }
 
+static void *ndk_AAssetManager_fromJava(void *env, void *mgr) {
+    (void)env;
+    (void)mgr;
+    return &g_dummy_asset_mgr;
+}
+
+static int ndk_AAsset_openFileDescriptor(void *asset, long *outStart, long *outLength) {
+    talos_asset_t *a = (talos_asset_t *)asset;
+    if (!a || !outStart || !outLength) return -1;
+    char tmpl[] = "/tmp/talos_asset_XXXXXX";
+    int fd = mkstemp(tmpl);
+    if (fd < 0) return -1;
+    unlink(tmpl);
+    size_t off = 0;
+    while (off < a->len) {
+        ssize_t n = write(fd, a->data + off, a->len - off);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return -1;
+        }
+        if (n == 0) { close(fd); return -1; }
+        off += (size_t)n;
+    }
+    if (lseek(fd, 0, SEEK_SET) < 0) { close(fd); return -1; }
+    *outStart = 0;
+    *outLength = (long)a->len;
+    return fd;
+}
+
 static void *ndk_AConfiguration_new(void) { return calloc(1, 64); }
 static void  ndk_AConfiguration_delete(void *cfg) { free(cfg); }
 static void  ndk_AConfiguration_fromAssetManager(void *out, void *am) { (void)out; (void)am; }
@@ -777,6 +807,8 @@ static ABI_SOFTFP float stub_ASensor_getResolution(const void *s) { (void)s; ret
 static int stub_ASensor_getMinDelay(const void *s) { (void)s; return 10000; }
 
 static const so_default_dynlib k_ndk_m1[] = {
+    {"AAssetManager_fromJava",                   (uintptr_t)ndk_AAssetManager_fromJava},
+    {"AAsset_openFileDescriptor",                (uintptr_t)ndk_AAsset_openFileDescriptor},
     {"AAssetManager_open",                       (uintptr_t)ndk_AAssetManager_open},
     {"AAsset_close",                             (uintptr_t)ndk_AAsset_close},
     {"AAsset_getBuffer",                         (uintptr_t)ndk_AAsset_getBuffer},

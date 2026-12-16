@@ -291,6 +291,23 @@ void hook_unity_player(jnivm::ENV *env);
 void hook_unity_core(jnivm::ENV *env);
 void m2_instantiate_runtime_objects(jnivm::ENV *env);
 
+/* Shared-prefs accessors shared with the Cocos2d-x runtime TU. */
+bool        m2_prefs_contains(const char *prefs_key, const char *key);
+int32_t     m2_prefs_get_int(const char *prefs_key, const char *key, int32_t def);
+float       m2_prefs_get_float(const char *prefs_key, const char *key, float def);
+std::string m2_prefs_get_string(const char *prefs_key, const char *key, const char *def);
+void        m2_prefs_set_int(const char *prefs_key, const char *key, int32_t value);
+void        m2_prefs_set_float(const char *prefs_key, const char *key, float value);
+void        m2_prefs_set_string(const char *prefs_key, const char *key, const char *value);
+bool        m2_prefs_flush(const char *prefs_key);
+
+/* Cocos2d-x JNI bridge (android_cocos2dx_m2.cpp). */
+void register_cocos2dx_types(jnivm::ENV *env);
+void hook_cocos2dx(jnivm::ENV *env);
+void hook_cocos2dx_framework(jnivm::ENV *env);
+int  talos_boot_cocos2dx(so_module *mods, size_t mod_count, const m2_config_t *cfg,
+                         void *jnivm_env, void *user_data);
+
 /* Relaxed reflection lookup helpers (defined in android_framework_m2.cpp). */
 std::shared_ptr<jnivm::Method> find_method_relaxed(jnivm::ENV *e,
                                                    const std::shared_ptr<jnivm::Class> &root,

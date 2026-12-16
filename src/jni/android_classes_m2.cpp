@@ -125,9 +125,11 @@ void m2_register_all_classes(jnivm::ENV *env) {
     register_java_lang_types(env);
     register_framework_types(env);
     register_unity_core_types(env);
+    register_cocos2dx_types(env);
     hook_java_lang_and_util(env);
     hook_android_framework(env);
     hook_unity_player(env);
     hook_unity_core(env);
+    hook_cocos2dx(env);
     m2_instantiate_runtime_objects(env);
 }

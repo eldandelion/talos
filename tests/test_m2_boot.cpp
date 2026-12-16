@@ -1,12 +1,15 @@
 #include "loader/abi_bionic.h"
 #include "loader/abi_functions.h"
 #include "loader/m2_runtime.h"
+#include "loader/m5_input.h"
 #include "loader/so_util.h"
 #include "loader/talos_config.h"
 #include "loader/talos_jni_ext.hpp"
 #include "jni/android_classes_m2.hpp"
+#include "jni/android_classes_m2_internal.hpp"
 #include "test_util.h"
 
+#include <elf.h>
 #include <jnivm.h>
 #include <cmath>
 #include <cstdint>
@@ -16,6 +19,7 @@
 #include <pthread.h>
 #include <string>
 #include <sys/stat.h>
+#include <vector>
 
 static void test_bionic_path_and_dirs(void) {
     std::string base = make_temp_dir("sg_m2_dirs");
@@ -547,12 +551,283 @@ static void test_partial_jni_hook_install_warns_and_boots(void) {
     std::printf("[PASS] test_partial_jni_hook_install_warns_and_boots\n");
 }
 
+static int g_cocos_onload = 0;
+static int g_cocos_init_calls = 0;
+static int g_cocos_init_w = 0;
+static int g_cocos_init_h = 0;
+static int g_cocos_render_calls = 0;
+static int g_cocos_resize_calls = 0;
+static int g_cocos_resize_w = 0;
+static int g_cocos_resize_h = 0;
+static int g_cocos_resume_calls = 0;
+static int g_cocos_pause_calls = 0;
+static int g_cocos_touch_begin_calls = 0;
+static int g_cocos_touch_id = -1;
+static float g_cocos_touch_x = 0.0f;
+static float g_cocos_touch_y = 0.0f;
+static int g_cocos_touch_move_calls = 0;
+static int g_cocos_move_count = 0;
+static int g_cocos_move_id = -1;
+static float g_cocos_move_x = 0.0f;
+static float g_cocos_move_y = 0.0f;
+static int g_cocos_key_calls = 0;
+static int g_cocos_key_code = -1;
+static int g_cocos_input_injected = 0;
+static int g_cocos_paths_calls = 0;
+static std::string g_cocos_paths_value;
+
+static ABI_SOFTFP jint fake_cocos_jni_onload(JavaVM *, void *) {
+    g_cocos_onload++;
+    return JNI_VERSION_1_4;
+}
+static ABI_SOFTFP void fake_cocos_native_init(JNIEnv *, jclass, jint w, jint h) {
+    g_cocos_init_calls++;
+    g_cocos_init_w = w;
+    g_cocos_init_h = h;
+}
+static ABI_SOFTFP void fake_cocos_native_render(JNIEnv *, jclass) {
+    g_cocos_render_calls++;
+}
+static ABI_SOFTFP void fake_cocos_native_resize(JNIEnv *, jclass, jint w, jint h) {
+    g_cocos_resize_calls++;
+    g_cocos_resize_w = w;
+    g_cocos_resize_h = h;
+}
+static ABI_SOFTFP void fake_cocos_native_resume(JNIEnv *, jclass) {
+    g_cocos_resume_calls++;
+}
+static ABI_SOFTFP void fake_cocos_native_pause(JNIEnv *, jclass) {
+    g_cocos_pause_calls++;
+}
+static ABI_SOFTFP void fake_cocos_touch_begin(JNIEnv *, jclass, jint pointer_id, jfloat x, jfloat y) {
+    g_cocos_touch_begin_calls++;
+    g_cocos_touch_id = pointer_id;
+    g_cocos_touch_x = x;
+    g_cocos_touch_y = y;
+}
+static ABI_SOFTFP void fake_cocos_touch_move(JNIEnv *jenv, jclass, jintArray ids,
+                                             jfloatArray xs, jfloatArray ys) {
+    g_cocos_touch_move_calls++;
+    jsize n = jenv->GetArrayLength(ids);
+    g_cocos_move_count = (int)n;
+    if (n > 0) {
+        jint id0 = -1;
+        jfloat x0 = 0.0f;
+        jfloat y0 = 0.0f;
+        jenv->GetIntArrayRegion(ids, 0, 1, &id0);
+        jenv->GetFloatArrayRegion(xs, 0, 1, &x0);
+        jenv->GetFloatArrayRegion(ys, 0, 1, &y0);
+        g_cocos_move_id = (int)id0;
+        g_cocos_move_x = x0;
+        g_cocos_move_y = y0;
+    }
+}
+static ABI_SOFTFP jboolean fake_cocos_key_down(JNIEnv *, jclass, jint keycode) {
+    g_cocos_key_calls++;
+    g_cocos_key_code = keycode;
+    return JNI_TRUE;
+}
+static ABI_SOFTFP void fake_cocos_set_paths(JNIEnv *jenv, jclass, jstring jpath) {
+    g_cocos_paths_calls++;
+    const char *utf = jpath ? jenv->GetStringUTFChars(jpath, nullptr) : nullptr;
+    if (utf) {
+        g_cocos_paths_value = utf;
+        jenv->ReleaseStringUTFChars(jpath, utf);
+    }
+}
+
+static std::vector<m2_input_event_t> g_cocos_input_events;
+static size_t g_cocos_input_idx = 0;
+
+static int fake_cocos_pop_input_event(m2_input_event_t *out_ev) {
+    if (!out_ev || g_cocos_input_idx >= g_cocos_input_events.size()) return 0;
+    *out_ev = g_cocos_input_events[g_cocos_input_idx++];
+    return 1;
+}
+static int fake_cocos_pop_focus_event(int *out_has_focus) {
+    if (out_has_focus) *out_has_focus = 1;
+    return 0;
+}
+static void fake_cocos_on_input_injected(void) {
+    g_cocos_input_injected++;
+}
+
+static void add_fake_cocos_sym(std::vector<Elf32_Sym> &syms, std::string &strtab,
+                               const char *name, void *fn) {
+    Elf32_Sym s{};
+    s.st_name = (Elf32_Word)strtab.size();
+    strtab += name;
+    strtab.push_back('\0');
+    s.st_value = (Elf32_Addr)(uintptr_t)fn;
+    s.st_size = 0;
+    s.st_info = ELF32_ST_INFO(STB_GLOBAL, STT_FUNC);
+    s.st_other = 0;
+    s.st_shndx = 1;
+    syms.push_back(s);
+}
+
+static void reset_cocos_mock_counters(void) {
+    g_cocos_onload = 0;
+    g_cocos_init_calls = 0;
+    g_cocos_init_w = 0;
+    g_cocos_init_h = 0;
+    g_cocos_render_calls = 0;
+    g_cocos_resize_calls = 0;
+    g_cocos_resize_w = 0;
+    g_cocos_resize_h = 0;
+    g_cocos_resume_calls = 0;
+    g_cocos_pause_calls = 0;
+    g_cocos_touch_begin_calls = 0;
+    g_cocos_touch_id = -1;
+    g_cocos_touch_x = 0.0f;
+    g_cocos_touch_y = 0.0f;
+    g_cocos_touch_move_calls = 0;
+    g_cocos_move_count = 0;
+    g_cocos_move_id = -1;
+    g_cocos_move_x = 0.0f;
+    g_cocos_move_y = 0.0f;
+    g_cocos_key_calls = 0;
+    g_cocos_key_code = -1;
+    g_cocos_input_injected = 0;
+    g_cocos_paths_calls = 0;
+    g_cocos_paths_value.clear();
+    g_cocos_input_events.clear();
+    g_cocos_input_idx = 0;
+}
+
+static void test_cocos2dx_boot_rejects_invalid_modules(void) {
+    m2_config_t cfg{};
+    cfg.runtime_mode = M2_RUNTIME_COCOS2DX;
+    so_module dummy{};
+    TEST_CHECK(talos_boot_cocos2dx(nullptr, 0, &cfg, nullptr, nullptr) == -1);
+    TEST_CHECK(talos_boot_cocos2dx(&dummy, 1, nullptr, nullptr, nullptr) == -1);
+    TEST_CHECK(talos_boot_cocos2dx(&dummy, 1, &cfg, nullptr, nullptr) == -1);
+    std::printf("[PASS] test_cocos2dx_boot_rejects_invalid_modules\n");
+}
+
+static void test_cocos2dx_boot_loop_m2(void) {
+    std::string tmp = make_temp_dir("talos_m2_cocos_boot");
+    std::string data_dir = tmp + "/data";
+    std::string apk = tmp + "/game.apk";
+    {
+        std::FILE *af = std::fopen(apk.c_str(), "wb");
+        TEST_CHECK(af != nullptr);
+        std::fputs("fake apk", af);
+        std::fclose(af);
+    }
+
+    std::vector<Elf32_Sym> syms;
+    std::string strtab(1, '\0');
+    add_fake_cocos_sym(syms, strtab, "JNI_OnLoad", (void *)&fake_cocos_jni_onload);
+    add_fake_cocos_sym(syms, strtab, "Java_org_cocos2dx_lib_Cocos2dxRenderer_nativeInit",
+                       (void *)&fake_cocos_native_init);
+    add_fake_cocos_sym(syms, strtab, "Java_org_cocos2dx_lib_Cocos2dxRenderer_nativeRender",
+                       (void *)&fake_cocos_native_render);
+    add_fake_cocos_sym(syms, strtab, "Java_org_cocos2dx_lib_Cocos2dxRenderer_nativeResize",
+                       (void *)&fake_cocos_native_resize);
+    add_fake_cocos_sym(syms, strtab, "Java_org_cocos2dx_lib_Cocos2dxRenderer_nativeOnResume",
+                       (void *)&fake_cocos_native_resume);
+    add_fake_cocos_sym(syms, strtab, "Java_org_cocos2dx_lib_Cocos2dxRenderer_nativeOnPause",
+                       (void *)&fake_cocos_native_pause);
+    add_fake_cocos_sym(syms, strtab, "Java_org_cocos2dx_lib_Cocos2dxRenderer_nativeTouchesBegin",
+                       (void *)&fake_cocos_touch_begin);
+    add_fake_cocos_sym(syms, strtab, "Java_org_cocos2dx_lib_Cocos2dxRenderer_nativeTouchesMove",
+                       (void *)&fake_cocos_touch_move);
+    add_fake_cocos_sym(syms, strtab, "Java_org_cocos2dx_lib_Cocos2dxRenderer_nativeKeyDown",
+                       (void *)&fake_cocos_key_down);
+    add_fake_cocos_sym(syms, strtab, "Java_org_cocos2dx_lib_Cocos2dxActivity_nativeSetPaths",
+                       (void *)&fake_cocos_set_paths);
+
+    so_module fake{};
+    std::strcpy(fake.name, "libgame.so");
+    fake.dynsym = syms.data();
+    fake.num_dynsym = syms.size();
+    fake.dynstr = strtab.c_str();
+    fake.dynstr_size = strtab.size();
+    fake.load_base = 0;
+
+    reset_cocos_mock_counters();
+    m2_input_event_t touch_down{};
+    touch_down.type = M2_INPUT_MOTION;
+    touch_down.source = M5_SOURCE_TOUCHSCREEN;
+    touch_down.action = M5_ACTION_DOWN;
+    touch_down.pointer_count = 1;
+    touch_down.pointer_ids[0] = 7;
+    touch_down.x[0] = 123.5f;
+    touch_down.y[0] = 234.25f;
+    touch_down.tool_type = 1;
+    g_cocos_input_events.push_back(touch_down);
+
+    m2_input_event_t touch_move{};
+    touch_move.type = M2_INPUT_MOTION;
+    touch_move.source = M5_SOURCE_TOUCHSCREEN;
+    touch_move.action = M5_ACTION_MOVE;
+    touch_move.pointer_count = 1;
+    touch_move.pointer_ids[0] = 7;
+    touch_move.x[0] = 130.5f;
+    touch_move.y[0] = 240.25f;
+    g_cocos_input_events.push_back(touch_move);
+
+    m2_input_event_t key_down{};
+    key_down.type = M2_INPUT_KEY;
+    key_down.source = M5_SOURCE_KEYBOARD;
+    key_down.action = M5_ACTION_DOWN;
+    key_down.keycode = 4;
+    g_cocos_input_events.push_back(key_down);
+
+    m2_config_t cfg{};
+    cfg.runtime_mode = M2_RUNTIME_COCOS2DX;
+    cfg.data_dir = data_dir.c_str();
+    cfg.apk_path = apk.c_str();
+    cfg.package_name = "com.test.cocos";
+    cfg.activity_class = "com/test/CocosActivity";
+    cfg.display_width = 640;
+    cfg.display_height = 480;
+    cfg.frames = 3;
+    cfg.use_external_egl = 0;
+    cfg.pop_input_event = fake_cocos_pop_input_event;
+    cfg.pop_focus_event = fake_cocos_pop_focus_event;
+    cfg.on_input_injected = fake_cocos_on_input_injected;
+
+    egl_gles_m2_reset_counters();
+    TEST_CHECK(jni_m2_init(&cfg) == 0);
+    TEST_CHECK(talos_boot_cocos2dx(&fake, 1, &cfg, nullptr, nullptr) == 0);
+    TEST_CHECK(g_cocos_onload == 1);
+    TEST_CHECK(g_cocos_init_calls == 1);
+    TEST_CHECK(g_cocos_init_w == 640 && g_cocos_init_h == 480);
+    TEST_CHECK(g_cocos_resize_calls >= 1);
+    TEST_CHECK(g_cocos_resize_w == 640 && g_cocos_resize_h == 480);
+    TEST_CHECK(g_cocos_render_calls == 3);
+    TEST_CHECK(g_cocos_resume_calls >= 1);
+    TEST_CHECK(g_cocos_pause_calls >= 1);
+    TEST_CHECK(g_cocos_touch_begin_calls == 1);
+    TEST_CHECK(g_cocos_touch_id == 7);
+    TEST_CHECK(std::fabs(g_cocos_touch_x - 123.5f) < 0.001f);
+    TEST_CHECK(std::fabs(g_cocos_touch_y - 234.25f) < 0.001f);
+    TEST_CHECK(g_cocos_touch_move_calls == 1);
+    TEST_CHECK(g_cocos_move_count == 1);
+    TEST_CHECK(g_cocos_move_id == 7);
+    TEST_CHECK(std::fabs(g_cocos_move_x - 130.5f) < 0.001f);
+    TEST_CHECK(std::fabs(g_cocos_move_y - 240.25f) < 0.001f);
+    TEST_CHECK(g_cocos_key_calls == 1 && g_cocos_key_code == 4);
+    TEST_CHECK(g_cocos_input_injected == 3);
+    TEST_CHECK(g_cocos_paths_calls == 1);
+    TEST_CHECK(g_cocos_paths_value == apk);
+    TEST_CHECK(jni_m2_get_rendered_frames() == 3);
+    TEST_CHECK(egl_m2_get_swap_count() >= 3);
+    jni_m2_shutdown();
+    rm_rf_dir(tmp.c_str());
+    std::printf("[PASS] test_cocos2dx_boot_loop_m2\n");
+}
+
 int main(void) {
     test_bionic_path_and_dirs();
     test_dlsym_interposer_and_system_handles();
     test_headless_egl_gles_softfp();
     test_libjnivm_surface_concurrency_and_softfp();
     test_partial_jni_hook_install_warns_and_boots();
+    test_cocos2dx_boot_rejects_invalid_modules();
+    test_cocos2dx_boot_loop_m2();
     std::printf("ALL TALOS RUNTIME UNIT TESTS PASSED\n");
     return 0;
 }

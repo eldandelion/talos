@@ -813,6 +813,8 @@ struct JavaMimeTypeMap : jnivm::Extends<jnivm::Object> {};
 
 } /* namespace */
 
+struct JavaAssetManager : jnivm::Extends<jnivm::Object> {};
+
 struct JavaContext : jnivm::Extends<jnivm::Object> {
     std::shared_ptr<jnivm::String> getPackageName(jnivm::ENV *env) {
         return make_jstr(env, m2_runtime_state().package_name);
@@ -856,6 +858,9 @@ struct JavaContext : jnivm::Extends<jnivm::Object> {
     }
     std::shared_ptr<JavaClassLoader> getClassLoader(jnivm::ENV *env) {
         return make_jobj<JavaClassLoader>(env, "java/lang/ClassLoader");
+    }
+    std::shared_ptr<JavaAssetManager> getAssets(jnivm::ENV *env) {
+        return make_jobj<JavaAssetManager>(env, "android/content/res/AssetManager");
     }
     std::shared_ptr<JavaContext> getApplicationContext(jnivm::ENV *) {
         return std::dynamic_pointer_cast<JavaContext>(shared_from_this());
@@ -937,6 +942,9 @@ struct JavaUnityPlayerActivity : jnivm::Extends<JavaActivity> {
 };
 
 struct JavaNativeActivity : jnivm::Extends<JavaActivity> {
+};
+
+struct JavaCocos2dxActivity : jnivm::Extends<JavaActivity> {
 };
 
 struct JavaUnityPlayer : jnivm::Extends<JavaView> {
@@ -1178,9 +1186,11 @@ void register_framework_types(jnivm::ENV *env) {
 
     env->GetClass<JavaServiceConnection>("android/content/ServiceConnection");
     env->GetClass<JavaLog>("android/util/Log");
+    env->GetClass<JavaAssetManager>("android/content/res/AssetManager");
     env->GetClass<JavaContext>("android/content/Context");
     env->GetClass<JavaActivity>("android/app/Activity");
     env->GetClass<JavaNativeActivity>("android/app/NativeActivity");
+    env->GetClass<JavaCocos2dxActivity>("org/cocos2dx/lib/Cocos2dxActivity");
     env->GetClass<JavaApplicationErrorReport>("android/app/ApplicationErrorReport");
     env->GetClass<JavaUnityPlayer>("com/unity3d/player/UnityPlayer");
     env->GetClass<JavaUnityPlayerActivity>("com/unity3d/player/UnityPlayerActivity");
@@ -1571,6 +1581,7 @@ void hook_android_framework(jnivm::ENV *env) {
     ctx_cl->Hook(env, "getApplicationInfo", &JavaContext::getApplicationInfo);
     ctx_cl->Hook(env, "getContentResolver", &JavaContext::getContentResolver);
     ctx_cl->Hook(env, "getClassLoader", &JavaContext::getClassLoader);
+    ctx_cl->Hook(env, "getAssets", &JavaContext::getAssets);
     ctx_cl->Hook(env, "getApplicationContext", &JavaContext::getApplicationContext);
     ctx_cl->Hook(env, "getSharedPreferences", &JavaContext::getSharedPreferences);
     ctx_cl->Hook(env, "getSystemService", &JavaContext::getSystemService);
@@ -1766,6 +1777,31 @@ void m2_instantiate_runtime_objects(jnivm::ENV *env) {
         return;
     }
 
+    if (s.runtime_mode == M2_RUNTIME_COCOS2DX) {
+        std::string act_cls = s.activity_class.empty()
+                                  ? std::string("org/cocos2dx/lib/Cocos2dxActivity")
+                                  : s.activity_class;
+        auto act_obj = make_jobj<JavaCocos2dxActivity>(env, act_cls.c_str());
+        if (act_cls != "org/cocos2dx/lib/Cocos2dxActivity") {
+            auto act_cl = env->GetClass(act_cls.c_str());
+            if (!act_cl->baseclasses) {
+                act_cl->baseclasses = [](jnivm::ENV *e) -> std::vector<std::shared_ptr<jnivm::Class>> {
+                    return {e->GetClass("org/cocos2dx/lib/Cocos2dxActivity")};
+                };
+            }
+            if (!act_cl->Instantiate) {
+                act_cl->Instantiate = [](jnivm::ENV *) -> std::shared_ptr<jnivm::Object> {
+                    return std::make_shared<JavaCocos2dxActivity>();
+                };
+            }
+        }
+        s.native_activity = act_obj;
+        s.activity.reset();
+        s.unity_player.reset();
+        g_unity_current_activity = act_obj;
+        return;
+    }
+
     std::string act_cls = s.activity_class.empty()
                               ? std::string("com/unity3d/player/UnityPlayerActivity")
                               : s.activity_class;
@@ -1858,4 +1894,103 @@ jobject m2_get_activity_global_ref(JNIEnv *jenv) {
 
 std::shared_ptr<jnivm::Object> m2_get_unity_player_obj(void) {
     return m2_runtime_state().unity_player;
+}
+
+bool m2_prefs_contains(const char *prefs_key, const char *key) {
+    if (!key) return false;
+    M2RuntimeState &s = m2_runtime_state();
+    std::string bucket = normalize_prefs_key(prefs_key ? prefs_key : "");
+    ensure_shared_prefs_loaded(s, bucket);
+    std::lock_guard<std::mutex> lock(s.prefs_mtx);
+    auto bit = s.prefs_buckets.find(bucket);
+    if (bit == s.prefs_buckets.end()) return false;
+    const auto &b = bit->second;
+    return b.bools.count(key) || b.ints.count(key) ||
+           b.floats.count(key) || b.strings.count(key);
+}
+
+int32_t m2_prefs_get_int(const char *prefs_key, const char *key, int32_t def) {
+    if (!key) return def;
+    M2RuntimeState &s = m2_runtime_state();
+    std::string bucket = normalize_prefs_key(prefs_key ? prefs_key : "");
+    ensure_shared_prefs_loaded(s, bucket);
+    std::lock_guard<std::mutex> lock(s.prefs_mtx);
+    auto bit = s.prefs_buckets.find(bucket);
+    if (bit == s.prefs_buckets.end()) return def;
+    auto it = bit->second.ints.find(key);
+    return it != bit->second.ints.end() ? it->second : def;
+}
+
+float m2_prefs_get_float(const char *prefs_key, const char *key, float def) {
+    if (!key) return def;
+    M2RuntimeState &s = m2_runtime_state();
+    std::string bucket = normalize_prefs_key(prefs_key ? prefs_key : "");
+    ensure_shared_prefs_loaded(s, bucket);
+    std::lock_guard<std::mutex> lock(s.prefs_mtx);
+    auto bit = s.prefs_buckets.find(bucket);
+    if (bit == s.prefs_buckets.end()) return def;
+    auto it = bit->second.floats.find(key);
+    return it != bit->second.floats.end() ? it->second : def;
+}
+
+std::string m2_prefs_get_string(const char *prefs_key, const char *key, const char *def) {
+    std::string fallback = def ? def : "";
+    if (!key) return fallback;
+    M2RuntimeState &s = m2_runtime_state();
+    std::string bucket = normalize_prefs_key(prefs_key ? prefs_key : "");
+    ensure_shared_prefs_loaded(s, bucket);
+    std::lock_guard<std::mutex> lock(s.prefs_mtx);
+    auto bit = s.prefs_buckets.find(bucket);
+    if (bit == s.prefs_buckets.end()) return fallback;
+    auto it = bit->second.strings.find(key);
+    return it != bit->second.strings.end() ? it->second : fallback;
+}
+
+void m2_prefs_set_int(const char *prefs_key, const char *key, int32_t value) {
+    if (!key) return;
+    M2RuntimeState &s = m2_runtime_state();
+    std::string bucket = normalize_prefs_key(prefs_key ? prefs_key : "");
+    ensure_shared_prefs_loaded(s, bucket);
+    std::lock_guard<std::mutex> lock(s.prefs_mtx);
+    s.prefs_buckets[bucket].ints[key] = value;
+}
+
+void m2_prefs_set_float(const char *prefs_key, const char *key, float value) {
+    if (!key) return;
+    M2RuntimeState &s = m2_runtime_state();
+    std::string bucket = normalize_prefs_key(prefs_key ? prefs_key : "");
+    ensure_shared_prefs_loaded(s, bucket);
+    std::lock_guard<std::mutex> lock(s.prefs_mtx);
+    s.prefs_buckets[bucket].floats[key] = value;
+}
+
+void m2_prefs_set_string(const char *prefs_key, const char *key, const char *value) {
+    if (!key) return;
+    M2RuntimeState &s = m2_runtime_state();
+    std::string bucket = normalize_prefs_key(prefs_key ? prefs_key : "");
+    ensure_shared_prefs_loaded(s, bucket);
+    std::lock_guard<std::mutex> lock(s.prefs_mtx);
+    s.prefs_buckets[bucket].strings[key] = value ? value : "";
+}
+
+bool m2_prefs_flush(const char *prefs_key) {
+    M2RuntimeState &s = m2_runtime_state();
+    std::string bucket = normalize_prefs_key(prefs_key ? prefs_key : "");
+    ensure_shared_prefs_loaded(s, bucket);
+    return save_shared_prefs_to_disk(s, bucket);
+}
+
+void hook_cocos2dx_framework(jnivm::ENV *env) {
+    auto helper_cl = env->GetClass("org/cocos2dx/lib/Cocos2dxHelper");
+    helper_cl->Hook(env, "init", +[](std::shared_ptr<JavaContext>) {});
+    helper_cl->Hook(env, "getAssetManager",
+                    +[](jnivm::ENV *e) -> std::shared_ptr<JavaAssetManager> {
+                        return make_jobj<JavaAssetManager>(e, "android/content/res/AssetManager");
+                    });
+
+    auto bmp_cl = env->GetClass("org/cocos2dx/lib/Cocos2dxBitmap");
+    bmp_cl->Hook(env, "setContext", +[](std::shared_ptr<JavaContext>) {});
+
+    auto ud_cl = env->GetClass("org/cocos2dx/lib/Cocos2dxUserDefault");
+    ud_cl->Hook(env, "initPreferences", +[](std::shared_ptr<JavaContext>) {});
 }

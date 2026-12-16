@@ -1,4 +1,5 @@
 #include "jni/android_classes_m2.hpp"
+#include "jni/android_classes_m2_internal.hpp"
 #include "jni/jni_softfp_hooks.h"
 #include "jni/jni_vm_common.hpp"
 #include "loader/abi_bionic.h"
@@ -199,6 +200,8 @@ int jni_m2_init(const m2_config_t *cfg) {
             if (ch == '.') ch = '/';
         }
         s.activity_class = std::move(cls);
+    } else if (s.runtime_mode == M2_RUNTIME_COCOS2DX) {
+        s.activity_class = "org/cocos2dx/lib/Cocos2dxActivity";
     } else {
         s.activity_class = "com/unity3d/player/UnityPlayerActivity";
     }
@@ -400,6 +403,9 @@ int jni_m2_boot_and_run(so_module *mods, size_t mod_count, const m2_config_t *cf
     }
     if (cfg->runtime_mode == M2_RUNTIME_NATIVE_ACTIVITY) {
         return talos_boot_native_activity(mods, mod_count, cfg, env.get(), cfg->hook_user_data);
+    }
+    if (cfg->runtime_mode == M2_RUNTIME_COCOS2DX) {
+        return talos_boot_cocos2dx(mods, mod_count, cfg, env.get(), cfg->hook_user_data);
     }
 
     JNIEnv *jenv = env->GetJNIEnv();

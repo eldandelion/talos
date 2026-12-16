@@ -95,13 +95,14 @@ add_library(talos_runtime STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/android_unity_m2.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/jni_bridge_m2.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/native_activity_m2.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/android_cocos2dx_m2.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/talos_jni_runtime.cpp
 )
 target_compile_options(talos_runtime PRIVATE
     ${TALOS_ARM_TARGET_FLAGS}
     -Wall -Wextra -Wno-unused-parameter
 )
-target_link_libraries(talos_runtime PUBLIC talos_loader)
+target_link_libraries(talos_runtime PUBLIC talos_loader talos_graphics)
 
 # 4. SDL2 graphics, audio, and input backends
 find_package(PkgConfig QUIET)

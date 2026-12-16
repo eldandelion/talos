@@ -30,6 +30,7 @@ static ABI_SOFTFP float  s_expf(float x) { return expf(x); }
 static ABI_SOFTFP float  s_fabsf(float x) { return fabsf(x); }
 static ABI_SOFTFP double s_floor(double x) { return floor(x); }
 static ABI_SOFTFP float  s_floorf(float x) { return floorf(x); }
+static ABI_SOFTFP float  s_fminf(float x, float y) { return fminf(x, y); }
 static ABI_SOFTFP double s_fmod(double x, double y) { return fmod(x, y); }
 static ABI_SOFTFP float  s_fmodf(float x, float y) { return fmodf(x, y); }
 static ABI_SOFTFP double s_frexp(double x, int *exp_out) { return frexp(x, exp_out); }
@@ -39,11 +40,13 @@ static ABI_SOFTFP double s_log10(double x) { return log10(x); }
 static ABI_SOFTFP float  s_log10f(float x) { return log10f(x); }
 static ABI_SOFTFP float  s_logf(float x) { return logf(x); }
 static ABI_SOFTFP long   s_lrintf(float x) { return lrintf(x); }
+static ABI_SOFTFP long   s_lroundf(float x) { return lroundf(x); }
 static ABI_SOFTFP double s_modf(double x, double *iptr) { return modf(x, iptr); }
 static ABI_SOFTFP float  s_modff(float x, float *iptr) { return modff(x, iptr); }
 static ABI_SOFTFP double s_pow(double x, double y) { return pow(x, y); }
 static ABI_SOFTFP float  s_powf(float x, float y) { return powf(x, y); }
 static ABI_SOFTFP double s_rint(double x) { return rint(x); }
+static ABI_SOFTFP double s_round(double x) { return round(x); }
 static ABI_SOFTFP float  s_roundf(float x) { return roundf(x); }
 static ABI_SOFTFP double s_sin(double x) { return sin(x); }
 static ABI_SOFTFP float  s_sinf(float x) { return sinf(x); }
@@ -52,6 +55,7 @@ static ABI_SOFTFP double s_sqrt(double x) { return sqrt(x); }
 static ABI_SOFTFP float  s_sqrtf(float x) { return sqrtf(x); }
 static ABI_SOFTFP double s_tan(double x) { return tan(x); }
 static ABI_SOFTFP float  s_tanf(float x) { return tanf(x); }
+static ABI_SOFTFP double s_trunc(double x) { return trunc(x); }
 static ABI_SOFTFP float  s_truncf(float x) { return truncf(x); }
 static ABI_SOFTFP double s_tanh(double x) { return tanh(x); }
 static ABI_SOFTFP double s_strtod(const char *nptr, char **endptr) { return strtod(nptr, endptr); }
@@ -80,6 +84,7 @@ static const so_default_dynlib k_softfp_math[] = {
     {"fabsf",       (uintptr_t)s_fabsf},
     {"floor",       (uintptr_t)s_floor},
     {"floorf",      (uintptr_t)s_floorf},
+    {"fminf",       (uintptr_t)s_fminf},
     {"fmod",        (uintptr_t)s_fmod},
     {"fmodf",       (uintptr_t)s_fmodf},
     {"frexp",       (uintptr_t)s_frexp},
@@ -89,11 +94,13 @@ static const so_default_dynlib k_softfp_math[] = {
     {"log10f",      (uintptr_t)s_log10f},
     {"logf",        (uintptr_t)s_logf},
     {"lrintf",      (uintptr_t)s_lrintf},
+    {"lroundf",     (uintptr_t)s_lroundf},
     {"modf",        (uintptr_t)s_modf},
     {"modff",       (uintptr_t)s_modff},
     {"pow",         (uintptr_t)s_pow},
     {"powf",        (uintptr_t)s_powf},
     {"rint",        (uintptr_t)s_rint},
+    {"round",       (uintptr_t)s_round},
     {"roundf",      (uintptr_t)s_roundf},
     {"sin",         (uintptr_t)s_sin},
     {"sinf",        (uintptr_t)s_sinf},
@@ -103,6 +110,7 @@ static const so_default_dynlib k_softfp_math[] = {
     {"tan",         (uintptr_t)s_tan},
     {"tanf",        (uintptr_t)s_tanf},
     {"tanh",        (uintptr_t)s_tanh},
+    {"trunc",       (uintptr_t)s_trunc},
     {"truncf",      (uintptr_t)s_truncf},
     {"strtod",      (uintptr_t)s_strtod},
     {"wcstod",      (uintptr_t)s_wcstod},

@@ -5,6 +5,7 @@
 
 #include <arpa/inet.h>
 #include <dirent.h>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <locale.h>
 #include <netdb.h>
@@ -126,6 +127,7 @@ static const so_default_dynlib k_talos_dynlib[] = {
     {"__gnu_unwind_frame",                      (uintptr_t)__gnu_unwind_frame},
     {"__google_potentially_blocking_region_begin",(uintptr_t)abi___google_potentially_blocking_region_begin},
     {"__google_potentially_blocking_region_end",(uintptr_t)abi___google_potentially_blocking_region_end},
+    {"__page_size",                             (uintptr_t)&abi___page_size},
     {"__pthread_cleanup_pop",                   (uintptr_t)abi___pthread_cleanup_pop},
     {"__pthread_cleanup_push",                  (uintptr_t)abi___pthread_cleanup_push},
     {"__sF",                                    (uintptr_t)abi_bionic_sF},
@@ -224,6 +226,7 @@ static const so_default_dynlib k_talos_dynlib[] = {
     {"abort",                                   (uintptr_t)abort},
     {"accept",                                  (uintptr_t)accept},
     {"access",                                  (uintptr_t)abi_access},
+    {"atoll",                                   (uintptr_t)atoll},
     {"atoi",                                    (uintptr_t)atoi},
     {"atol",                                    (uintptr_t)atol},
     {"bind",                                    (uintptr_t)bind},
@@ -241,6 +244,7 @@ static const so_default_dynlib k_talos_dynlib[] = {
     {"closedir",                                (uintptr_t)abi_closedir},
     {"connect",                                 (uintptr_t)connect},
     {"div",                                     (uintptr_t)div},
+    {"dladdr",                                  (uintptr_t)dladdr},
     {"dlclose",                                 (uintptr_t)abi_dlclose},
     {"dlerror",                                 (uintptr_t)abi_dlerror},
     {"dlopen",                                  (uintptr_t)abi_dlopen},
@@ -281,6 +285,7 @@ static const so_default_dynlib k_talos_dynlib[] = {
     {"gethostbyname",                           (uintptr_t)gethostbyname},
     {"gethostname",                             (uintptr_t)gethostname},
     {"getnameinfo",                             (uintptr_t)abi_getnameinfo},
+    {"getopt",                                  (uintptr_t)getopt},
     {"getpeername",                             (uintptr_t)getpeername},
     {"getpid",                                  (uintptr_t)getpid},
     {"getpwuid",                                (uintptr_t)abi_getpwuid},
@@ -321,6 +326,8 @@ static const so_default_dynlib k_talos_dynlib[] = {
     {"munmap",                                  (uintptr_t)munmap},
     {"nanosleep",                               (uintptr_t)nanosleep},
     {"open",                                    (uintptr_t)abi_open},
+    {"optarg",                                  (uintptr_t)&optarg},
+    {"optind",                                  (uintptr_t)&optind},
     {"opendir",                                 (uintptr_t)abi_opendir},
     {"pclose",                                  (uintptr_t)pclose},
     {"perror",                                  (uintptr_t)abi_perror},
@@ -391,6 +398,7 @@ static const so_default_dynlib k_talos_dynlib[] = {
     {"strxfrm",                                 (uintptr_t)strxfrm},
     {"swscanf",                                 (uintptr_t)swscanf},
     {"syscall",                                 (uintptr_t)abi_syscall},
+    {"sys_siglist",                             (uintptr_t)&sys_siglist},
     {"sysconf",                                 (uintptr_t)abi_sysconf},
     {"time",                                    (uintptr_t)time},
     {"towlower",                                (uintptr_t)towlower},
@@ -404,6 +412,7 @@ static const so_default_dynlib k_talos_dynlib[] = {
     {"usleep",                                  (uintptr_t)usleep},
     {"utime",                                   (uintptr_t)abi_utime},
     {"vasprintf",                               (uintptr_t)abi_vasprintf},
+    {"vfprintf",                                (uintptr_t)abi_vfprintf},
     {"vprintf",                                 (uintptr_t)vprintf},
     {"vsnprintf",                               (uintptr_t)vsnprintf},
     {"vsprintf",                                (uintptr_t)vsprintf},

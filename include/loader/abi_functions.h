@@ -19,6 +19,7 @@ ABI_HIDDEN extern const char *abi__ctype_;
 ABI_HIDDEN extern const int16_t *abi__tolower_tab_;
 ABI_HIDDEN extern const int16_t *abi__toupper_tab_;
 ABI_HIDDEN extern uintptr_t abi___stack_chk_guard;
+ABI_HIDDEN extern int abi___page_size;
 ABI_HIDDEN void abi___stack_chk_fail(void);
 
 ABI_HIDDEN void *abi_fopen(const char *path, const char *mode);
@@ -42,6 +43,7 @@ ABI_HIDDEN void abi_clearerr(void *fp);
 ABI_HIDDEN int abi_ferror(void *fp);
 ABI_HIDDEN int abi_setvbuf(void *fp, char *buf, int mode, size_t size);
 ABI_HIDDEN int abi_fprintf(void *fp, const char *fmt, ...);
+ABI_HIDDEN int abi_vfprintf(void *fp, const char *fmt, va_list ap);
 ABI_HIDDEN int abi_fscanf(void *fp, const char *fmt, ...);
 ABI_HIDDEN void abi_perror(const char *s);
 ABI_HIDDEN wint_t abi_getwc(void *fp);

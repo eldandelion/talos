@@ -64,7 +64,8 @@ typedef struct {
 
 typedef enum {
     M2_RUNTIME_UNITY           = 0,
-    M2_RUNTIME_NATIVE_ACTIVITY = 1
+    M2_RUNTIME_NATIVE_ACTIVITY = 1,
+    M2_RUNTIME_COCOS2DX        = 2
 } m2_runtime_mode_t;
 
 typedef struct m2_config_s {

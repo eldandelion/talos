@@ -417,10 +417,32 @@ static int ends_with(const char *s, const char *suffix) {
     return ls >= lf && strcmp(s + ls - lf, suffix) == 0;
 }
 
+static int apk_dex_has_cocos2dx(talos_zip_t *zip, const talos_zip_entry_t *e) {
+    uint8_t *buf = NULL;
+    size_t len = 0;
+    if (talos_zip_read_entry(zip, e, &buf, &len) != 0 || !buf) return 0;
+    static const char k_marker[] = "Lorg/cocos2dx/lib/";
+    const size_t marker_len = sizeof(k_marker) - 1;
+    int found = 0;
+    if (len >= marker_len) {
+        const uint8_t *end = buf + len - marker_len + 1;
+        for (const uint8_t *p = buf; p < end; p++) {
+            if (p[0] == 'L' && memcmp(p, k_marker, marker_len) == 0) {
+                found = 1;
+                break;
+            }
+        }
+    }
+    free(buf);
+    return found;
+}
+
 static void apk_detect_engine(talos_zip_t *zip, apk_manifest_info_t *info) {
     int unity_lib = 0;
     int unity_assets = 0;
     int sdl_lib = 0;
+    int cocos_lib = 0;
+    int cocos_dex = 0;
     int abi_v7a = 0;
     int abi_arm = 0;
 
@@ -433,12 +455,17 @@ static void apk_detect_engine(talos_zip_t *zip, apk_manifest_info_t *info) {
         if (strncmp(name, "lib/", 4) == 0) {
             if (ends_with(name, "libunity.so")) unity_lib = 1;
             if (ends_with(name, "libSDL2.so")) sdl_lib = 1;
+            if (strstr(name, "/libcocos2d") != NULL) cocos_lib = 1;
             if (strncmp(name, "lib/armeabi-v7a/", 16) == 0 && ends_with(name, ".so"))
                 abi_v7a = 1;
             else if (strncmp(name, "lib/armeabi/", 12) == 0 && ends_with(name, ".so"))
                 abi_arm = 1;
         }
         if (strncmp(name, "assets/bin/Data/", 16) == 0) unity_assets = 1;
+        if (ends_with(name, ".dex") && strchr(name, '/') == NULL &&
+            !cocos_dex && apk_dex_has_cocos2dx(zip, e)) {
+            cocos_dex = 1;
+        }
         if (strcmp(name, "assets/o") == 0) {
             info->has_embedded_obb = 1;
         } else if (strncmp(name, "assets/", 7) == 0 && ends_with(name, ".obb")) {
@@ -460,6 +487,8 @@ static void apk_detect_engine(talos_zip_t *zip, apk_manifest_info_t *info) {
 
     if (unity_lib || unity_assets) {
         info->engine_kind = APK_ENGINE_UNITY;
+    } else if (cocos_lib || cocos_dex) {
+        info->engine_kind = APK_ENGINE_COCOS2DX;
     } else if (strstr(info->activity_class, "SDLActivity") || sdl_lib) {
         info->engine_kind = APK_ENGINE_SDL;
     } else if (strstr(info->activity_class, "NativeActivity") ||
@@ -475,6 +504,7 @@ static const char *engine_kind_name(apk_engine_kind_t kind) {
     case APK_ENGINE_UNITY:           return "unity";
     case APK_ENGINE_NATIVE_ACTIVITY: return "native-activity";
     case APK_ENGINE_SDL:             return "sdl";
+    case APK_ENGINE_COCOS2DX:        return "cocos2dx";
     default:                         return "unknown";
     }
 }

@@ -29,7 +29,7 @@ typedef struct {
     const char                *default_apk_path;          /* Optional fallback APK path */
     const char                *default_obb_path;          /* Optional fallback OBB path */
     const char                *default_assets_dir;        /* Optional fallback APK assets/ dir */
-    m2_runtime_mode_t          runtime_mode;              /* UnityPlayer vs ANativeActivity boot mode */
+    m2_runtime_mode_t          runtime_mode;              /* UnityPlayer, ANativeActivity, or Cocos2d-x boot mode */
     int                        default_gles_major;        /* <= 0 defaults to 3 */
     const char                *il2cpp_lib_name;           /* Optional IL2CPP lib name for GC bridge */
     const char                *gamepad_name;              /* Reported Android InputDevice name */

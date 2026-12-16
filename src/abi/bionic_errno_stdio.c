@@ -134,6 +134,10 @@ ABI_HIDDEN int abi_fprintf(void *fp, const char *fmt, ...) {
     return r;
 }
 
+ABI_HIDDEN int abi_vfprintf(void *fp, const char *fmt, va_list ap) {
+    return vfprintf(translate_file(fp), fmt, ap);
+}
+
 ABI_HIDDEN int abi_fscanf(void *fp, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);

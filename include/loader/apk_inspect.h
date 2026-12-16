@@ -12,7 +12,8 @@ typedef enum {
     APK_ENGINE_UNKNOWN = 0,
     APK_ENGINE_UNITY   = 1,
     APK_ENGINE_NATIVE_ACTIVITY = 2,
-    APK_ENGINE_SDL     = 3
+    APK_ENGINE_SDL     = 3,
+    APK_ENGINE_COCOS2DX = 4
 } apk_engine_kind_t;
 
 typedef struct {
