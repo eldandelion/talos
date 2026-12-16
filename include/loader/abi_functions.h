@@ -127,6 +127,9 @@ ABI_HIDDEN int abi_sem_post(bionic_sem_t *sem);
 ABI_HIDDEN int abi_sem_getvalue(bionic_sem_t *sem, int *sval);
 ABI_HIDDEN int abi_tkill(int tid, int sig);
 ABI_HIDDEN int abi_gettid(void);
+/* Guest-thread slot registry inspection/reset (reset only when no guest threads run). */
+ABI_HIDDEN size_t abi_pthread_active_guest_count(void);
+ABI_HIDDEN void abi_pthread_reset_registry(void);
 
 /* Signals & ARM setjmp/longjmp */
 ABI_HIDDEN int abi_sigaction(int signum, const bionic_sigaction *act, bionic_sigaction *oldact);
@@ -148,6 +151,7 @@ ABI_HIDDEN uintptr_t abi___gnu_Unwind_Find_exidx(uintptr_t pc, int *pcount);
 ABI_HIDDEN long abi_sysconf(int name);
 ABI_HIDDEN int abi___cxa_atexit(void (*func)(void *), void *arg, void *dso_handle);
 ABI_HIDDEN void abi___cxa_finalize(void *dso_handle);
+ABI_HIDDEN int abi_cxa_atexit_purge_range(uintptr_t lo, uintptr_t hi);
 ABI_HIDDEN int abi___aeabi_atexit(void *arg, void (*func)(void *), void *dso_handle);
 ABI_HIDDEN void abi___cxa_pure_virtual(void) __attribute__((noreturn));
 ABI_HIDDEN void abi_operator_delete(void *ptr);

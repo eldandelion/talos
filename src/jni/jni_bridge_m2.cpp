@@ -284,6 +284,7 @@ int jni_m2_init(const m2_config_t *cfg) {
 
 void jni_m2_shutdown(void) {
     talos_jni_trace_flush_to_file();
+    /* M2 owns the dlsym interposer registry: drop hooks once the VM is shut down. */
     abi_dlsym_clear_interposers();
     m2_runtime_reset_state();
     g_m2_rendered_frames = 0;

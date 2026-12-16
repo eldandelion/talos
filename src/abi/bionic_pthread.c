@@ -118,6 +118,32 @@ static int lookup_host_thread(bionic_pthread_t gid, pthread_t *out_host) {
     return ok;
 }
 
+ABI_HIDDEN size_t abi_pthread_active_guest_count(void) {
+    size_t count = 0;
+    /* Compare slot addresses rather than host_thread: a freshly allocated slot
+     * is marked active before its trampoline publishes host_thread, so reading
+     * host_thread here could compare an uninitialized pthread_t. */
+    guest_thread_slot *self_slot = tls_current_slot;
+    pthread_mutex_lock(&g_slots_mtx);
+    for (int i = 1; i < MAX_GUEST_THREADS; i++) {
+        /* Skip the calling thread's own slot: it is the one running this check. */
+        if (g_slots[i].active && &g_slots[i] != self_slot) {
+            count++;
+        }
+    }
+    pthread_mutex_unlock(&g_slots_mtx);
+    return count;
+}
+
+ABI_HIDDEN void abi_pthread_reset_registry(void) {
+    pthread_once(&g_slot_key_once, init_slot_key);
+    pthread_setspecific(g_slot_tls_key, NULL);
+    pthread_mutex_lock(&g_slots_mtx);
+    memset(g_slots, 0, sizeof(g_slots));
+    pthread_mutex_unlock(&g_slots_mtx);
+    tls_current_slot = NULL;
+}
+
 typedef struct {
     void *(*start_routine)(void *);
     void               *arg;

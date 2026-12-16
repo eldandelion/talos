@@ -347,3 +347,115 @@ ABI_HIDDEN void abi___cxa_finalize(void *dso_handle) {
     }
     pthread_mutex_unlock(&g_cxa_mtx);
 }
+
+#define CXA_PURGE_BATCH 32
+#define CXA_PURGE_MAX_PASSES 4
+
+typedef struct {
+    void (*func)(void *);
+    void *arg;
+} cxa_dtor_call;
+
+static int cxa_dtor_in_range(const cxa_dtor_entry *e, uintptr_t lo, uintptr_t hi) {
+    uintptr_t handle = (uintptr_t)e->dso_handle;
+    uintptr_t func = (uintptr_t)e->func;
+    return (handle >= lo && handle < hi) || (func >= lo && func < hi);
+}
+
+/* Compact active entries toward the front and clear the vacated tail so
+ * concurrent or reentrant readers never see stale copies of retired entries.
+ * Caller holds g_cxa_mtx. */
+static void cxa_atexit_compact_locked(void) {
+    size_t old_count = g_cxa_dtor_count;
+    size_t live = 0;
+    for (size_t i = 0; i < old_count; i++) {
+        if (g_cxa_dtors[i].active) {
+            if (live != i) {
+                g_cxa_dtors[live] = g_cxa_dtors[i];
+            }
+            live++;
+        }
+    }
+    if (live < old_count) {
+        memset(&g_cxa_dtors[live], 0, (old_count - live) * sizeof(g_cxa_dtors[0]));
+    }
+    g_cxa_dtor_count = live;
+}
+
+/* One drain pass: snapshot matching entries in small batches under g_cxa_mtx
+ * and invoke them outside the lock in reverse registration order. The per-pass
+ * budget (registry size at pass start) bounds invocations even if a destructor
+ * keeps re-registering new in-range entries. Returns the number of destructors
+ * invoked. */
+static int cxa_atexit_purge_pass(uintptr_t lo, uintptr_t hi) {
+    pthread_mutex_lock(&g_cxa_mtx);
+    size_t budget = g_cxa_dtor_count;
+    pthread_mutex_unlock(&g_cxa_mtx);
+
+    int invoked = 0;
+    while ((size_t)invoked < budget) {
+        cxa_dtor_call calls[CXA_PURGE_BATCH];
+        size_t want = budget - (size_t)invoked;
+        if (want > CXA_PURGE_BATCH) {
+            want = CXA_PURGE_BATCH;
+        }
+        size_t call_count = 0;
+
+        pthread_mutex_lock(&g_cxa_mtx);
+        for (size_t i = g_cxa_dtor_count; i > 0 && call_count < want; i--) {
+            cxa_dtor_entry *e = &g_cxa_dtors[i - 1];
+            if (!e->active || !cxa_dtor_in_range(e, lo, hi)) {
+                continue;
+            }
+            calls[call_count].func = e->func;
+            calls[call_count].arg = e->arg;
+            call_count++;
+            e->active = 0;
+        }
+        if (call_count > 0) {
+            cxa_atexit_compact_locked();
+        }
+        pthread_mutex_unlock(&g_cxa_mtx);
+
+        if (call_count == 0) {
+            break;
+        }
+        /* Guest destructors run outside the lock, in reverse registration order. */
+        for (size_t i = 0; i < call_count; i++) {
+            calls[i].func(calls[i].arg);
+        }
+        invoked += (int)call_count;
+    }
+    return invoked;
+}
+
+/* Run and retire every active destructor whose handle or function pointer lies
+ * in [lo, hi); used by so_unload() before a module's pages are unmapped.
+ * Destructors run outside the lock; the registry is re-scanned after them so
+ * entries registered during a callback are also retired before unmapping.
+ * Returns the number of destructors invoked. */
+ABI_HIDDEN int abi_cxa_atexit_purge_range(uintptr_t lo, uintptr_t hi) {
+    if (lo >= hi) return 0;
+
+    int total = 0;
+    for (int pass = 0; pass < CXA_PURGE_MAX_PASSES; pass++) {
+        int n = cxa_atexit_purge_pass(lo, hi);
+        total += n;
+        if (n == 0) {
+            return total;
+        }
+    }
+
+    /* A destructor kept re-registering in-range entries: retire the rest
+     * without invoking them so no stale entry survives into unmapped pages. */
+    pthread_mutex_lock(&g_cxa_mtx);
+    for (size_t i = g_cxa_dtor_count; i > 0; i--) {
+        cxa_dtor_entry *e = &g_cxa_dtors[i - 1];
+        if (e->active && cxa_dtor_in_range(e, lo, hi)) {
+            e->active = 0;
+        }
+    }
+    cxa_atexit_compact_locked();
+    pthread_mutex_unlock(&g_cxa_mtx);
+    return total;
+}

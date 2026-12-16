@@ -105,8 +105,32 @@ int so_is_loaded_module(const void *handle) {
     return 0;
 }
 
+void so_run_fini(so_module *mod) {
+    /* Finalizers only run for modules that reached so_initialize(); clearing the
+     * flag keeps repeated calls (e.g. so_unload after an explicit fini) idempotent. */
+    if (!mod || !mod->initialized) return;
+    mod->initialized = 0;
+    if (mod->fini_array) {
+        for (size_t i = mod->fini_array_count; i > 0; i--) {
+            uintptr_t fn = mod->fini_array[i - 1];
+            if (fn != 0 && fn != (uintptr_t)-1) {
+                ((void (*)(void))fn)();
+            }
+        }
+    }
+    if (mod->fini_func) {
+        mod->fini_func();
+    }
+}
+
 void so_unload(so_module *mod) {
     if (!mod) return;
+    /* Guest finalizers and DSO-scoped destructors must run while code is still mapped. */
+    so_run_fini(mod);
+    if (mod->map_size > 0 && mod->load_base != (uintptr_t)0) {
+        uintptr_t map_lo = mod->load_base + mod->min_vaddr;
+        abi_cxa_atexit_purge_range(map_lo, map_lo + mod->map_size);
+    }
     unregister_module(mod);
     if (mod->map_size > 0 && mod->load_base != (uintptr_t)0) {
         void *base = (void *)(mod->load_base + mod->min_vaddr);
@@ -534,6 +558,7 @@ void so_initialize(so_module *mod) {
             ((void (*)(void))fn)();
         }
     }
+    mod->initialized = 1;
 }
 
 uintptr_t so_symbol(const so_module *mod, const char *symbol) {

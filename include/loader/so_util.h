@@ -40,6 +40,7 @@ typedef struct so_module {
     void     (*fini_func)(void);
     uintptr_t *fini_array;
     size_t     fini_array_count;
+    int        initialized;    /* Set by so_initialize(); gates so_run_fini() */
 
     const Elf32_Sym *dynsym;
     size_t           num_dynsym;
@@ -69,6 +70,9 @@ typedef struct so_module {
 int so_load(so_module *mod, const char *path, uintptr_t prefer_base);
 void so_unload(so_module *mod);
 int so_is_loaded_module(const void *handle);
+
+/* Run ELF finalizers for a module: DT_FINI_ARRAY entries in reverse order, then DT_FINI. */
+void so_run_fini(so_module *mod);
 
 /* Apply R_ARM_RELATIVE and internal relocations, then resolve external UND symbols. */
 int so_relocate(so_module *mod);

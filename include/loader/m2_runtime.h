@@ -124,6 +124,7 @@ void egl_gles_m2_reset_counters(void);
 
 /* Boehm GC bridge (il2cpp_init interposition + GC_add_roots + collection test). */
 int  gc_bridge_init(so_module *il2cpp_mod);
+void gc_bridge_shutdown(void);
 int  gc_bridge_is_initialized(void);
 int  gc_bridge_verify_roots_and_collect(void);
 

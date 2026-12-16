@@ -93,6 +93,22 @@ int gc_bridge_init(so_module *il2cpp_mod) {
     return 0;
 }
 
+void gc_bridge_shutdown(void) {
+    pthread_mutex_lock(&g_gc_mtx);
+    g_real_il2cpp_init = NULL;
+    g_gc_add_roots = NULL;
+    g_gc_roots_present = NULL;
+    g_gc_get_heap_size = NULL;
+    g_il2cpp_gc_collect = NULL;
+    g_gc_initialized = 0;
+    g_roots_registered = 0;
+    /* Drop interposer hooks that point into guest code; cxa atexit entries are
+     * purged separately by the loader on module unload. */
+    abi_dlsym_clear_interposers();
+    pthread_mutex_unlock(&g_gc_mtx);
+    __sync_synchronize();
+}
+
 int gc_bridge_is_initialized(void) {
     __sync_synchronize();
     return g_gc_initialized;

@@ -1,5 +1,6 @@
 #include "loader/talos_runtime_internal.h"
 #include "loader/abi_bionic.h"
+#include "loader/abi_functions.h"
 #include "loader/jni_and_stubs.h"
 #include "loader/ndk_runtime.h"
 #include "loader/talos_jni_runtime.hpp"
@@ -559,6 +560,8 @@ int talos_runtime_run(talos_runtime_ctx_t *ctx) {
             so_resolve(&ctx->mods[i], table, total_n, 1 /* strict */) != 0 ||
             so_finalize_protections(&ctx->mods[i]) != 0) {
             fprintf(stderr, "[%s] FAIL loading/resolving %s\n", tag, ctx->mod_paths[i]);
+            /* Modules that never reached so_initialize() keep initialized == 0,
+             * so shutdown's so_unload() skips their ELF finalizers. */
             disarm_watchdog(ctx);
             return 2;
         }
@@ -673,6 +676,14 @@ void talos_runtime_shutdown(talos_runtime_ctx_t *ctx) {
         ctx->stages &= ~(unsigned)TALOS_STAGE_M3;
     }
     if (!guest_thread_alive) {
+        /* Guest code/VM is stopped: drop process-wide GC interposer state before
+         * any module code pages are unmapped, and surface stray guest threads. */
+        gc_bridge_shutdown();
+        size_t active_guest_threads = abi_pthread_active_guest_count();
+        if (active_guest_threads > 0) {
+            fprintf(stderr, "[TALOS] WARN: %zu guest thread slot(s) still active before module unload\n",
+                    active_guest_threads);
+        }
         for (size_t i = ctx->lib_count; i > 0; i--) {
             so_unload(&ctx->mods[i - 1]);
         }
