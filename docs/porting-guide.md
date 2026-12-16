@@ -13,7 +13,7 @@ A standalone wrapper repository is only needed for game-specific behavior that c
 The runner configures the launch automatically:
 
 - **Manifest parsing:** reads `AndroidManifest.xml` (AXML) and logs `[APK] package=... version=... activity=... engine=... abi=...`. Package name, version, and launch Activity are filled in automatically unless overridden.
-- **Engine detection:** Unity apps (`UnityPlayer`, `libunity`/`libil2cpp`) boot through the Unity runtime; `NativeActivity` APKs switch to `native_activity` mode automatically; `SDLActivity` / `libSDL2.so` APKs are detected and rejected with an explicit error for now.
+- **Engine detection:** Unity apps (`UnityPlayer`, `libunity`/`libil2cpp`) boot through the Unity runtime; Cocos2d-x APKs (a `libcocos2d*` library or an `org/cocos2dx/lib/` marker in a root `.dex`) route to `cocos2dx` mode and boot through the Cocos2d-x Java/JNI bridge; `NativeActivity` APKs switch to `native_activity` mode automatically; `SDLActivity` / `libSDL2.so` APKs are detected and rejected with an explicit error for now. Unity detection takes precedence over Cocos2d-x markers.
 - **Library extraction + cache:** `lib/armeabi-v7a/*.so` (falling back to `armeabi` with a warning) is extracted to `<data-dir>/lib_cache/<package>/` (default `./savedata/lib_cache/<package>/`) and stamped with APK size, mtime, and ABI (`[CACHE] Hit/Miss`). Later launches reuse the cache until the APK or ABI changes.
 - **Module ordering:** the discovered `.so` files are sorted topologically by `DT_NEEDED`, replacing the built-in Unity list (`libmain.so`, `libunity.so`, `libil2cpp.so`) when libraries are found in the APK.
 - **OBB discovery:** `main.<versionCode>.<package>.obb` is located next to the APK or under `<apk_dir>/obb/<package>/`, falling back to other `main.*.obb` / `*.obb` archives. Embedded `assets/o` / `*.obb` archives are served directly from the APK. An explicit `--obb` always wins.
@@ -31,6 +31,12 @@ TALOS_OFFSCREEN=1 ./build-armhf/talos-loader --offscreen --audio dummy --frames 
 # Keep saves and the library cache in a custom directory
 ./build-armhf/talos-loader --data-dir /path/to/saves game.apk
 
+# Force the Cocos2d-x Java/JNI bridge (auto-detected from the APK normally)
+./build-armhf/talos-loader --cocos2dx game.apk
+
+# Headless M2 JNI boot check for a Cocos2d-x APK
+./build-armhf/talos-loader --m2 --cocos2dx --frames 5 game.apk
+
 # M1-only ELF verification against an already extracted library directory
 ./build-armhf/talos-loader --m1-only ./inspection_output/extracted/lib/armeabi-v7a
 ```
@@ -44,6 +50,17 @@ Environment variables: `TALOS_OFFSCREEN=1` selects the Mesa surfaceless renderer
 - Supported relocations are `R_ARM_RELATIVE`, `R_ARM_ABS32`, `R_ARM_GLOB_DAT`, and `R_ARM_JUMP_SLOT`; TLS is not supported and `R_ARM_IRELATIVE` is rejected.
 - Only 32-bit ZIP archives are supported (no ZIP64).
 
+### Cocos2d-x Runtime Notes
+
+Cocos2d-x APKs boot through the `M2_RUNTIME_COCOS2DX` path (`cocos2dx` mode):
+
+- **Java/JNI bridge:** Talos registers proxy classes for `Cocos2dxActivity`, `Cocos2dxRenderer`, `Cocos2dxHelper`, `Cocos2dxUserDefault`, `Cocos2dxBitmap`, `Cocos2dxGLSurfaceView`, and `MessageRunInUIThread`; the launch Activity defaults to `org.cocos2dx.lib.Cocos2dxActivity`, and a game's own `MainActivity` subclasses it automatically. Guest `JNI_OnLoad` accepts `JNI_VERSION_1_1`, `1_2`, `1_4`, and `1_6` (Cocos2d-x commonly returns `1.4`). A primary module without `JNI_OnLoad` only warns; an invalid primary return value is fatal, while a missing or failing `JNI_OnLoad` in an auxiliary library is a warning and boot continues.
+- **Boot sequence and frame loop:** Talos calls `nativeSetPaths(apk_path)`, `nativeInit(width, height)`, `nativeResize`, and `nativeOnResume`, then drives the guest `nativeRender()` export from a host frame loop that feeds touch/key events and focus pause/resume, and finally calls `nativeOnPause()` and tears down EGL. Optional exports (`nativeResize`, pause/resume, touch/key handlers, `nativeSetPaths`) are used when present; a module set without `nativeInit`/`nativeRender` is rejected.
+- **EGL backend:** the host owns the EGL display, surface, and context over the active backend. Under `--m2` it uses the M2 headless stub, whose surface is fixed at 480x320 (a warning is logged when another size is configured); use the M3/M5 runtime for other resolutions.
+- **User defaults:** `Cocos2dxUserDefault` getters, setters, and `hasValue` are backed by `<data-dir>/shared_prefs/cocos2dxprefs.tsv` and flushed to disk on `flush()`.
+- **Game-specific Java:** members Talos does not implement (your `MainActivity` helpers, ad/IAP/cloud SDKs, Firebase helpers, etc.) go through the normal JNI trace path: run with `--generate-config` and fill `[jni.hooks]` / `[jni.deny]` entries (see section 3), or add C++ hooks in a wrapper's `on_register_jni` (see section 5).
+- **Not implemented:** IME/text input (`nativeInsertText`, `nativeDeleteBackward`, `nativeGetContentText`), accelerometer event wiring, `Cocos2dxBitmap.createTextBitmap` bitmap-text rendering, and Java audio hooks (`Cocos2dxActivity` music/effect methods are no-ops; the M4 audio backend remains available to guest NDK/OpenSL ES audio).
+
 ## 2. Add a Sidecar INI When the Default Launch Needs Tweaks
 
 Place `game.ini` next to `game.apk` (or `talos.ini` in the same directory) and `talos-loader game.apk` picks it up automatically: the resolver checks `<apk-stem>.ini` first, then `<apk_dir>/talos.ini`. You can also pass it explicitly with `--config game.ini`, or as a positional (`talos-loader game.ini`, where the INI's `[paths] apk` supplies the APK).
@@ -56,7 +73,7 @@ package = "com.vendor.game"
 activity = "com.vendor.game.MainActivity"
 version_code = 100
 version_name = "1.0.0"
-runtime_mode = "unity"          # "unity" or "native_activity"
+runtime_mode = "unity"          # "unity", "native_activity", or "cocos2dx"
 width = 960
 height = 544
 dpi = 240
@@ -105,6 +122,8 @@ Sections and keys:
 | `[jni.deny]` | Class-name prefixes hidden from `FindClass`; each key is a prefix (value ignored unless `false`/`0`). Appended after wrapper-profile denylist entries. |
 | `[jni.settings]` | Extra `UnityPlayer.getSettings()` entries; `true`/`false` parse as bool, integer literals (`strtol` base 0) as int, everything else as string. |
 | `[jni.hooks]` | Config-driven JNI stubs; see section 3. |
+
+For Cocos2d-x APKs, set `runtime_mode = "cocos2dx"` in `[app]` (also selected automatically when engine detection reports `cocos2dx`). Game-specific Java members (`MainActivity` helpers, ad/IAP/cloud SDKs, etc.) are not implemented in Talos; trace them with `--generate-config` and fill `[jni.hooks]`/`[jni.deny]`, or add C++ hooks via a wrapper's `on_register_jni`.
 
 Limits: 16 `[libraries] order` entries, 32 `[jni.deny]` prefixes, 64 `[jni.hooks]` entries, 32 `[jni.settings]` entries, 256 generic key/value entries, and 512-byte string values.
 

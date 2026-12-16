@@ -733,6 +733,15 @@ static ABI_SOFTFP GLenum m2_glClientWaitSync(GLsync sync, GLbitfield flags, GLui
 }
 
 static ABI_SOFTFP void m2_glUniform1f(GLint loc, GLfloat v) { (void)loc; (void)v; }
+static ABI_SOFTFP void m2_glUniform2f(GLint loc, GLfloat v0, GLfloat v1) {
+    (void)loc; (void)v0; (void)v1;
+}
+static ABI_SOFTFP void m2_glUniform3f(GLint loc, GLfloat v0, GLfloat v1, GLfloat v2) {
+    (void)loc; (void)v0; (void)v1; (void)v2;
+}
+static ABI_SOFTFP void m2_glUniform4f(GLint loc, GLfloat v0, GLfloat v1, GLfloat v2, GLfloat v3) {
+    (void)loc; (void)v0; (void)v1; (void)v2; (void)v3;
+}
 static ABI_SOFTFP void m2_glNoop(void) {}
 
 static const so_default_dynlib k_egl_gles_m2[] = {
@@ -909,6 +918,7 @@ static const so_default_dynlib k_egl_gles_m2[] = {
     {"glGetVertexAttribPointerv",              (uintptr_t)m2_glGetVertexAttribPointerv},
     {"glGetVertexAttribfv",                    (uintptr_t)m2_glGetVertexAttribfv},
     {"glGetVertexAttribiv",                    (uintptr_t)m2_glGetVertexAttribiv},
+    {"glHint",                                 (uintptr_t)m2_glNoop},
     {"glInvalidateFramebuffer",                (uintptr_t)m2_glNoop},
     {"glIsEnabled",                            (uintptr_t)m2_glIsEnabled},
     {"glIsVertexArray",                        (uintptr_t)m2_glIsTrue},
@@ -1000,10 +1010,13 @@ static const so_default_dynlib k_egl_gles_m2[] = {
     {"glUniform1fv",                           (uintptr_t)m2_glNoop},
     {"glUniform1i",                            (uintptr_t)m2_glNoop},
     {"glUniform1iv",                           (uintptr_t)m2_glNoop},
+    {"glUniform2f",                            (uintptr_t)m2_glUniform2f},
     {"glUniform2fv",                           (uintptr_t)m2_glNoop},
     {"glUniform2iv",                           (uintptr_t)m2_glNoop},
+    {"glUniform3f",                            (uintptr_t)m2_glUniform3f},
     {"glUniform3fv",                           (uintptr_t)m2_glNoop},
     {"glUniform3iv",                           (uintptr_t)m2_glNoop},
+    {"glUniform4f",                            (uintptr_t)m2_glUniform4f},
     {"glUniform4fv",                           (uintptr_t)m2_glNoop},
     {"glUniform4iv",                           (uintptr_t)m2_glNoop},
     {"glUniformBlockBinding",                  (uintptr_t)m2_glNoop},
