@@ -23,7 +23,7 @@ Talos loads unmodified 32-bit Android ARMv7 (`armeabi-v7a`, EABI soft-float ABI)
 - `src/jni/` — `libjnivm` Android/Unity class hierarchy, `softfp` JNI wrappers, and boot orchestrator
 - `src/graphics/`, `src/audio/`, `src/input/` — SDL2 EGL/GLES, OpenSL ES, and input backends
 - `src/stubs/` — M1 NDK/EGL diagnostic stubs
-- `tools/` — APK/ELF/IL inspection scripts (`inspect_apk.sh`, `audit_android_unity.py`)
+- `tools/` — APK/ELF/IL inspection scripts (`inspect_apk.sh`, `audit_android_unity.py`) and the gcov coverage runner (`coverage.sh`)
 - `tests/` — Asset-free CTest unit and synthetic integration suite
 - `docs/` — Architecture, Bionic ABI, ARMhf cross-build, and game porting documentation
 
@@ -33,6 +33,23 @@ Talos loads unmodified 32-bit Android ARMv7 (`armeabi-v7a`, EABI soft-float ABI)
 docker build -t talos-armhf-buster .
 docker run --rm --platform linux/arm/v7 -v "$PWD":/workspace -w /workspace talos-armhf-buster \
   bash -lc 'cmake -S . -B build-armhf -DCMAKE_BUILD_TYPE=Release && cmake --build build-armhf -j 4 && (cd build-armhf && ctest --output-on-failure)'
+```
+
+## Testing & Coverage
+
+The asset-free CTest suite (ABI shims, config/APK/ZIP, loader lifetime, CLI parser, runtime preparation, M2 runtime/boot, M2 state, M3/M4/M5 backends, NDK runtime) must run inside the 32-bit `armhf` Docker image; the host cannot execute the produced ARM binaries. All 13 CTest cases (11 unit suites plus `talos_cli_help` / `talos_cli_bad_flag` smoke tests) run in both configurations, and Release builds keep the `tests/test_m1_abi.c` assertions active:
+
+```sh
+# Release
+docker run --rm --platform linux/arm/v7 -v "$PWD":/src -w /src talos-armhf-buster bash -c \
+  'cmake -B build-armhf -DCMAKE_BUILD_TYPE=Release -DTALOS_BUILD_TESTS=ON -DTALOS_BUILD_CLI=ON && cmake --build build-armhf --parallel 4 && (cd build-armhf && ctest --output-on-failure)'
+
+# Debug
+docker run --rm --platform linux/arm/v7 -v "$PWD":/src -w /src talos-armhf-buster bash -c \
+  'cmake -B build-dbg -DCMAKE_BUILD_TYPE=Debug -DTALOS_BUILD_TESTS=ON -DTALOS_BUILD_CLI=ON && cmake --build build-dbg --parallel 4 && (cd build-dbg && ctest --output-on-failure)'
+
+# gcov line/branch coverage (summary: build-cov/coverage/summary.txt)
+docker run --rm --platform linux/arm/v7 -v "$PWD":/src -w /src talos-armhf-buster bash -c 'bash tools/coverage.sh'
 ```
 
 ## Integrating a Game Wrapper Repository

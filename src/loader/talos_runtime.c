@@ -27,7 +27,7 @@ typedef struct {
     uintptr_t base;      /* load_base + min_vaddr: first mapped byte */
     uintptr_t end;       /* base + map_size */
     uintptr_t load_base; /* module load base used for "+offset" diagnostics */
-    char      name[64];
+    char      name[256]; /* matches so_module.name so snprintf cannot truncate */
 } talos_watchdog_range_t;
 
 static volatile sig_atomic_t g_wd_range_count = 0;

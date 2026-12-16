@@ -47,6 +47,24 @@ Guest Android `.so` binaries never link against host glibc symbols directly for 
 3. `src/loader/dynlib_table.c` maps Android Bionic symbol names to `abi_*` host wrappers, POSIX/glibc functions, softfp math wrappers, and dynamic module tables (`talos_dynlib_register`).
 4. `so_resolve(..., strict=1)` resolves every `UND` entry strictly at load time before `so_finalize_protections` and `so_initialize` run.
 
+## Hardened Runtime Structure
+
+- **CLI / runtime context split:** `src/loader/talos_cli.c` is a pure, unit-tested argv parser that fills `talos_cli_options_t` (order-sensitive mode flags preserved; `--help` returns `TALOS_CLI_HELP` and the caller prints usage). `src/loader/talos_runtime.c` owns preparation (`talos_runtime_prepare`: INI merge, APK inspection/extraction, OBB discovery, `DT_NEEDED` ordering), staged initialization, the run loop, and teardown through one `talos_runtime_ctx_t`. `src/loader/talos_app.c` is a thin adapter over both.
+- **LIFO stage teardown:** initialized stages are tracked as bits (`TALOS_STAGE_M3`, `M4`, `M5`, `JNI`). On any init failure or normal return, `talos_runtime_shutdown` unwinds only initialized stages in reverse order (`JNI -> M5 -> M4 -> M3`), then (when guest code is stopped) calls `gc_bridge_shutdown`, unloads modules in reverse index order, and frees the config. If the NativeActivity guest thread is still alive after the destroy grace period, JNI teardown and module unmapping are skipped and `src/main.c` terminates the process with `_exit(rc)` once `talos_run_cli` returns; inside the library the only `_exit(124)` lives in the SIGALRM watchdog handler.
+- **Watchdog snapshot:** the SIGALRM handler reads only the immutable `g_wd_ranges` snapshot (base/end/name filled per loaded module, count published last with a release store) and never dereferences the runtime context. The alarm is disarmed before shutdown unmaps modules; `SO_WATCHDOG` / `SO_WATCHDOG_MAPS` diagnostics are unchanged.
+- **Unload contract:** `so_unload` runs `so_run_fini` (`DT_FINI_ARRAY` in reverse, then `DT_FINI`, only for modules that reached `so_initialize`), purges `__cxa_atexit` entries whose handle or function pointer lies inside the module mapping via `abi_cxa_atexit_purge_range` (the registry compacts so repeated load/unload cannot exhaust it), then `munmap`s. `gc_bridge_shutdown()` clears process-wide interposers; `abi_pthread_active_guest_count()` reports live guest threads for shutdown warnings without clearing slots still in use.
+- **M2 state ownership:** `M2RuntimeState` is the single owner of per-run JNI/Android state (paths, display profile, `Build.*` fields, class globals, callbacks, SharedPreferences buckets). `m2_runtime_reset_state()` restores every field to defaults and clears containers under their locks; `jni_m2_shutdown` and entry to `jni_m2_init` route through it, and `Build.VERSION.SDK_INT` reads the state instead of a stale static.
+- **Shared utilities and defaults:** `include/loader/talos_defaults.h` is the single source for display/audio/EGL defaults; `include/loader/talos_strutil.h` provides the bounded string/LE helpers shared by config, APK, and ZIP code; `talos_config_t` owns its `base_dir` instead of a process global; `include/graphics/egl_common.h` exposes backend descriptors (`egl_backend_desc_t` plus `*_get_backend` accessors) without merging the M2 and M3 implementations; compressed ZIP entries stream through fixed-size chunks.
+- **Test integrity:** Release builds keep `tests/test_m1_abi.c` assertions active (`#undef NDEBUG` before `<assert.h>`), and `tools/coverage.sh` reproduces the gcov line/branch summary with `third_party/` excluded.
+
+### Deferred Follow-ups
+
+Explicitly out of scope for the architecture-hardening program:
+
+- Full M2/M3 EGL backend merger (the descriptor seam and shared constants exist; the simulated M2 table and the live M3 surfaceless backend stay separate implementations).
+- ZIP64 archive support (only the existing 32-bit ZIP path streams compressed entries).
+- Rust rewrite or language migration.
+
 ## Extension Points for Game Repositories
 
 `talos_game_profile_t` (`include/loader/talos_app.h`) and `m2_config_t` (`include/loader/m2_runtime.h`) provide:
