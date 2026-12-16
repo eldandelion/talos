@@ -866,13 +866,3 @@ const so_default_dynlib *ndk_m1_get_entries(size_t *out_count) {
     }
     return k_ndk_m1;
 }
-
-uintptr_t ndk_m1_lookup(const char *name) {
-    if (!name) return 0;
-    for (size_t i = 0; i < sizeof(k_ndk_m1) / sizeof(k_ndk_m1[0]); i++) {
-        if (strcmp(k_ndk_m1[i].symbol, name) == 0) {
-            return k_ndk_m1[i].func;
-        }
-    }
-    return 0;
-}

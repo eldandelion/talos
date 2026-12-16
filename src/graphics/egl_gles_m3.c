@@ -3,12 +3,10 @@
 
 #include <SDL.h>
 #include <dlfcn.h>
-#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 /* --------------------------------------------------------------------------
@@ -48,7 +46,6 @@ typedef void        *EGLNativeWindowType;
 #define M3_EGL_SUCCESS             0x3000
 #define M3_EGL_BAD_ACCESS          0x3002
 #define M3_EGL_BAD_ALLOC           0x3003
-#define M3_EGL_BAD_ATTRIBUTE       0x3004
 #define M3_EGL_BAD_CONFIG          0x3005
 #define M3_EGL_BAD_CONTEXT         0x3006
 #define M3_EGL_BAD_DISPLAY         0x3008
@@ -74,7 +71,6 @@ typedef void        *EGLNativeWindowType;
 #define M3_EGL_EXTENSIONS          0x3055
 #define M3_EGL_HEIGHT              0x3056
 #define M3_EGL_WIDTH               0x3057
-#define M3_EGL_DRAW                0x3059
 #define M3_EGL_READ                0x305A
 #define M3_EGL_CONTEXT_CLIENT_VER  0x3098
 #define M3_EGL_CLIENT_APIS         0x308D
@@ -85,9 +81,6 @@ typedef void        *EGLNativeWindowType;
 #define M3_EGL_OPENGL_ES3_BIT      0x0040
 #define M3_EGL_PLATFORM_SURFACELESS 0x31DD
 
-#define M3_GL_FALSE                0u
-#define M3_GL_TRUE                 1u
-#define M3_GL_NO_ERROR             0u
 #define M3_GL_VENDOR               0x1F00u
 #define M3_GL_RENDERER             0x1F01u
 #define M3_GL_VERSION              0x1F02u

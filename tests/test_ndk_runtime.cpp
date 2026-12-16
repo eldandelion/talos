@@ -4,9 +4,11 @@
 #include "loader/m2_runtime.h"
 #include "loader/ndk_runtime.h"
 #include "loader/so_util.h"
+#include "test_util.h"
 
 #include <cerrno>
 #include <cmath>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -16,14 +18,6 @@
 #include <time.h>
 #include <unistd.h>
 #include <zlib.h>
-
-#define TEST_CHECK(cond)                                                          \
-    do {                                                                          \
-        if (!(cond)) {                                                            \
-            std::fprintf(stderr, "[FAIL] %s:%d: %s\n", __FILE__, __LINE__, #cond); \
-            std::abort();                                                         \
-        }                                                                         \
-    } while (0)
 
 static int g_cb_hits = 0;
 
@@ -400,15 +394,45 @@ static void test_asset_manager_and_config(const char *tmp_dir) {
     f_cdel(cfg);
 }
 
+static char g_tmp_dirs[4][256];
+static size_t g_tmp_dir_count = 0;
+
+static void track_tmp_dir(const char *path) {
+    if (!path || !*path) return;
+    if (g_tmp_dir_count < sizeof(g_tmp_dirs) / sizeof(g_tmp_dirs[0])) {
+        std::snprintf(g_tmp_dirs[g_tmp_dir_count], sizeof(g_tmp_dirs[0]), "%s", path);
+        g_tmp_dir_count++;
+    }
+}
+
+static void cleanup_tmp_dirs(void) {
+    for (size_t i = g_tmp_dir_count; i > 0; i--) {
+        rm_rf_dir(g_tmp_dirs[i - 1]);
+    }
+    g_tmp_dir_count = 0;
+}
+
+static void cleanup_on_signal(int sig) {
+    /* TEST_CHECK aborts without running atexit handlers */
+    cleanup_tmp_dirs();
+    std::signal(sig, SIG_DFL);
+    std::raise(sig);
+}
+
 int main(void) {
+    std::atexit(cleanup_tmp_dirs);
+    std::signal(SIGABRT, cleanup_on_signal);
+
     char tmpl[] = "/tmp/talos_ndk_test_XXXXXX";
     char *tmp_dir = mkdtemp(tmpl);
     TEST_CHECK(tmp_dir != nullptr);
+    track_tmp_dir(tmp_dir);
 
     test_abi_and_path_additions(tmp_dir);
     test_alooper_and_input_queue();
     test_asset_manager_and_config(tmp_dir);
 
+    cleanup_tmp_dirs();
     std::printf("[PASS] talos_ndk_tests completed successfully!\n");
     return 0;
 }

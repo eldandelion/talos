@@ -2,14 +2,12 @@
 #include "loader/abi_functions.h"
 #include "loader/so_util.h"
 
-#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 #ifndef PT_ARM_EXIDX
@@ -578,50 +576,6 @@ uintptr_t so_find_exidx(uintptr_t pc, int *pcount) {
         }
     }
     return 0;
-}
-
-void hook_arm(uintptr_t addr, uintptr_t dst) {
-#if defined(__arm__)
-    uintptr_t page = PAGE_ALIGN_DOWN(addr);
-    size_t span = (PAGE_ALIGN_UP(addr + 8u) > page + PAGE_SZ) ? (2u * PAGE_SZ) : PAGE_SZ;
-    mprotect((void *)page, span, PROT_READ | PROT_WRITE | PROT_EXEC);
-    uint32_t *p = (uint32_t *)addr;
-    p[0] = 0xE51FF004u; /* ldr pc, [pc, #-4] */
-    p[1] = (uint32_t)dst;
-    __builtin___clear_cache((char *)addr, (char *)(addr + 8u));
-#else
-    (void)addr;
-    (void)dst;
-#endif
-}
-
-void hook_thumb(uintptr_t addr, uintptr_t dst) {
-#if defined(__arm__)
-    uintptr_t raw = addr & ~(uintptr_t)1u;
-    uintptr_t page = PAGE_ALIGN_DOWN(raw);
-    size_t span = (PAGE_ALIGN_UP(raw + 12u) > page + PAGE_SZ) ? (2u * PAGE_SZ) : PAGE_SZ;
-    mprotect((void *)page, span, PROT_READ | PROT_WRITE | PROT_EXEC);
-    uint16_t *p = (uint16_t *)raw;
-    if (raw & 2u) {
-        *p++ = 0xBF00u; /* Thumb nop for 4-byte literal alignment */
-    }
-    p[0] = 0xF8DFu; /* ldr.w pc, [pc] */
-    p[1] = 0xF000u;
-    p[2] = (uint16_t)(dst & 0xFFFFu);
-    p[3] = (uint16_t)(dst >> 16);
-    __builtin___clear_cache((char *)raw, (char *)(raw + 12u));
-#else
-    (void)addr;
-    (void)dst;
-#endif
-}
-
-void hook_addr(uintptr_t addr, uintptr_t dst) {
-    if (addr & 1u) {
-        hook_thumb(addr, dst);
-    } else {
-        hook_arm(addr, dst);
-    }
 }
 
 int so_read_dt_needed(const char *path, char out_needed[][128],

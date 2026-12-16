@@ -7,7 +7,4 @@
  * wrappers onto iface while saving the original hardfp JNINativeInterface once. */
 void jni_install_softfp_hooks(JNINativeInterface &iface);
 
-/* Returns the captured hardfp JNINativeInterface for host-internal C++ calls. */
-const JNINativeInterface *jni_get_orig_hardfp_interface(void);
-
 #endif /* TALOS_JNI_SOFTFP_HOOKS_H */

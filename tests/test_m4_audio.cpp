@@ -5,6 +5,7 @@
 #include "loader/m3_graphics.h"
 #include "loader/m4_audio.h"
 #include "loader/so_util.h"
+#include "test_util.h"
 
 #include <atomic>
 #include <chrono>
@@ -12,46 +13,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <dirent.h>
 #include <fcntl.h>
 #include <jni.h>
 #include <string>
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
-#include <vector>
-
-#define TEST_CHECK(cond)                                                              \
-    do {                                                                              \
-        if (!(cond)) {                                                                \
-            std::fprintf(stderr, "[FAIL] %s:%d: %s\n", __FILE__, __LINE__, #cond);    \
-            std::abort();                                                             \
-        }                                                                             \
-    } while (0)
 
 namespace {
-
-void rm_rf_dir(const char *path) {
-    if (!path || !*path) return;
-    DIR *d = opendir(path);
-    if (!d) {
-        unlink(path);
-        return;
-    }
-    struct dirent *de;
-    while ((de = readdir(d)) != nullptr) {
-        if (std::strcmp(de->d_name, ".") == 0 || std::strcmp(de->d_name, "..") == 0) continue;
-        std::string sub = std::string(path) + "/" + de->d_name;
-        struct stat st;
-        if (lstat(sub.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
-            rm_rf_dir(sub.c_str());
-        } else {
-            unlink(sub.c_str());
-        }
-    }
-    closedir(d);
-    rmdir(path);
-}
 
 /* Minimal C ABI mirrors matching guest OpenSL ES 1.0.1 callers */
 typedef uint32_t sl_uint32;

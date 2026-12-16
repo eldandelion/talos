@@ -157,7 +157,3 @@ void jni_install_softfp_hooks(JNINativeInterface &iface) {
     iface.SetStaticFloatField = s_SetStaticFloatField;
     iface.SetStaticDoubleField = s_SetStaticDoubleField;
 }
-
-const JNINativeInterface *jni_get_orig_hardfp_interface(void) {
-    return &g_orig_jni;
-}

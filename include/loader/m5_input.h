@@ -14,7 +14,6 @@ extern "C" {
 #define M5_SOURCE_GAMEPAD         0x00000401
 #define M5_SOURCE_TOUCHSCREEN     0x00001002
 #define M5_SOURCE_JOYSTICK        0x01000010
-#define M5_GAMEPAD_SOURCES        (M5_SOURCE_KEYBOARD | M5_SOURCE_DPAD | M5_SOURCE_GAMEPAD | M5_SOURCE_JOYSTICK)
 
 /* Android KeyEvent / MotionEvent actions */
 #define M5_ACTION_DOWN            0
@@ -83,7 +82,6 @@ typedef struct {
 int  m5_input_init(const m5_input_config_t *cfg);
 void m5_input_shutdown(void);
 int  m5_input_is_initialized(void);
-void m5_input_set_display_size(int width, int height);
 
 /* Poll SDL2 events, map to Android events, and check quit/hotkey/focus transitions. */
 void m5_input_poll_sdl_events(int *out_quit_requested);
@@ -102,7 +100,6 @@ void m5_input_push_touch(int action, int pointer_id, float x, float y);
 
 int  m5_input_get_controller_count(void);
 void m5_input_get_stats(m5_input_stats_t *out_stats);
-void m5_input_reset_stats(void);
 
 #ifdef __cplusplus
 }

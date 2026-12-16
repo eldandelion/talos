@@ -30,21 +30,16 @@ typedef uint8_t  SLchar;
 #define SL_RESULT_PARAMETER_INVALID    2u
 #define SL_RESULT_MEMORY_FAILURE       3u
 #define SL_RESULT_RESOURCE_ERROR       5u
-#define SL_RESULT_IO_ERROR             7u
 #define SL_RESULT_BUFFER_INSUFFICIENT  8u
 #define SL_RESULT_FEATURE_UNSUPPORTED 12u
 
 #define SL_OBJECT_STATE_UNREALIZED 1u
 #define SL_OBJECT_STATE_REALIZED   2u
-#define SL_OBJECT_STATE_SUSPENDED  3u
 
 #define SL_PLAYSTATE_STOPPED 1u
 #define SL_PLAYSTATE_PAUSED  2u
 #define SL_PLAYSTATE_PLAYING 3u
 
-#define SL_DATALOCATOR_BUFFERQUEUE             6u
-#define SL_DATALOCATOR_OUTPUTMIX               4u
-#define SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE 0x800007BDu
 #define SL_DATAFORMAT_PCM                      2u
 
 typedef struct SLInterfaceID_ {
@@ -889,7 +884,6 @@ static ABI_SOFTFP SLresult sl_bq_enqueue(SLAndroidSimpleBufferQueueItf self, con
     pl->queued_count++;
 
     g_stats.enqueue_count++;
-    g_stats.bytes_queued += (uint64_t)size;
     pthread_mutex_unlock(&g_audio_mtx);
     return SL_RESULT_SUCCESS;
 }

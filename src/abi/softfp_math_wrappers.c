@@ -3,7 +3,6 @@
 
 #include <math.h>
 #include <stdlib.h>
-#include <string.h>
 #include <time.h>
 #include <wchar.h>
 
@@ -116,14 +115,4 @@ const so_default_dynlib *softfp_math_get_entries(size_t *out_count) {
         *out_count = sizeof(k_softfp_math) / sizeof(k_softfp_math[0]);
     }
     return k_softfp_math;
-}
-
-uintptr_t softfp_math_lookup(const char *name) {
-    if (!name) return 0;
-    for (size_t i = 0; i < sizeof(k_softfp_math) / sizeof(k_softfp_math[0]); i++) {
-        if (strcmp(k_softfp_math[i].symbol, name) == 0) {
-            return k_softfp_math[i].func;
-        }
-    }
-    return 0;
 }

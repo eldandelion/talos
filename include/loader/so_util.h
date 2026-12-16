@@ -84,11 +84,6 @@ uintptr_t so_symbol_global(const char *symbol);
 so_module *so_find_module(const char *soname_or_path);
 so_module *so_first_module(void);
 
-/* Runtime ARM/Thumb detour patching (for future IL2CPP/Unity hooks). */
-void hook_arm(uintptr_t addr, uintptr_t dst);
-void hook_thumb(uintptr_t addr, uintptr_t dst);
-void hook_addr(uintptr_t addr, uintptr_t dst);
-
 /* Exposes PT_ARM_EXIDX tables to __gnu_Unwind_Find_exidx. */
 uintptr_t so_find_exidx(uintptr_t pc, int *pcount);
 

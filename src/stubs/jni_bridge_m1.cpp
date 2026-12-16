@@ -38,13 +38,3 @@ void *jni_bridge_get_jnienv_softfp(void) {
     g_vm->GetJavaVM()->AttachCurrentThread(&env, nullptr);
     return (void *)env;
 }
-
-void jni_bridge_dump_classes(const char *out_path) {
-#ifdef JNI_DEBUG
-    if (g_vm && out_path) {
-        g_vm->GenerateClassDump(out_path);
-    }
-#else
-    (void)out_path;
-#endif
-}

@@ -1,9 +1,6 @@
 #include "loader/abi_bionic.h"
 #include "loader/jni_and_stubs.h"
 
-#include <stdio.h>
-#include <string.h>
-
 /* Milestone 1 placeholder EGL stubs (virtualized SDL2 KMSDRM/Mali GBM comes in M3). */
 
 #define EGL_NO_DISPLAY ((void *)0)
@@ -99,14 +96,4 @@ const so_default_dynlib *egl_m1_get_entries(size_t *out_count) {
         *out_count = sizeof(k_egl_m1) / sizeof(k_egl_m1[0]);
     }
     return k_egl_m1;
-}
-
-uintptr_t egl_m1_lookup(const char *name) {
-    if (!name) return 0;
-    for (size_t i = 0; i < sizeof(k_egl_m1) / sizeof(k_egl_m1[0]); i++) {
-        if (strcmp(k_egl_m1[i].symbol, name) == 0) {
-            return k_egl_m1[i].func;
-        }
-    }
-    return 0;
 }

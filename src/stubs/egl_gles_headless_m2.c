@@ -3,8 +3,6 @@
 
 #include <pthread.h>
 #include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 /* --------------------------------------------------------------------------
@@ -32,14 +30,10 @@ typedef char           GLchar;
 typedef uint64_t       GLuint64;
 typedef void          *GLsync;
 
-#define EGL_NO_DISPLAY ((void *)0)
-#define EGL_NO_CONTEXT ((void *)0)
-#define EGL_NO_SURFACE ((void *)0)
 #define EGL_FALSE      0u
 #define EGL_TRUE       1u
 #define EGL_SUCCESS    0x3000
 #define EGL_BAD_SURFACE 0x300D
-#define EGL_BAD_CONTEXT 0x3006
 
 #define EGL_BUFFER_SIZE        0x3020
 #define EGL_ALPHA_SIZE         0x3021
@@ -60,7 +54,6 @@ typedef void          *GLsync;
 #define EGL_EXTENSIONS         0x3055
 #define EGL_CLIENT_APIS        0x308D
 #define EGL_VENDOR             0x3053
-#define EGL_DRAW               0x3059
 #define EGL_READ               0x305A
 #define EGL_WINDOW_BIT         0x0004
 #define EGL_PBUFFER_BIT        0x0001
@@ -117,13 +110,10 @@ typedef void          *GLsync;
 #define GL_VALIDATE_STATUS               0x8B83
 #define GL_INFO_LOG_LENGTH               0x8B84
 #define GL_SHADER_SOURCE_LENGTH          0x8B88
-#define GL_ACTIVE_UNIFORMS               0x8B86
-#define GL_ACTIVE_ATTRIBUTES             0x8B89
 #define GL_ACTIVE_UNIFORM_MAX_LENGTH     0x8B87
 #define GL_ACTIVE_ATTRIBUTE_MAX_LENGTH   0x8B8A
 #define GL_SHADER_TYPE                   0x8B4F
 #define GL_VERTEX_SHADER                 0x8B31
-#define GL_FRAGMENT_SHADER               0x8B30
 #define GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT 0x8A34
 #define GL_ALREADY_SIGNALED              0x911A
 

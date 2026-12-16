@@ -313,10 +313,6 @@ void m2_set_rendered_frames(int count) {
     g_m2_rendered_frames = count;
 }
 
-void jni_m2_request_quit(void) {
-    m2_runtime_state().quit_requested.store(true);
-}
-
 int jni_m2_is_quit_requested(void) {
     return m2_runtime_state().quit_requested.load() ? 1 : 0;
 }

@@ -2553,20 +2553,6 @@ std::shared_ptr<jnivm::Object> m2_create_input_event_obj(jnivm::ENV *env, const 
     return nullptr;
 }
 
-void talos_jni_send_unity_message(jnivm::ENV *env, const char *go, const char *method, const char *arg) {
-    m2_send_unity_message(env, go, method, arg);
-}
-
-std::shared_ptr<jnivm::Method> talos_jni_find_registered_native(const std::shared_ptr<jnivm::Class> &cl,
-                                                                const char *name,
-                                                                const char *sig) {
-    return m2_find_registered_native(cl, name, sig);
-}
-
-std::shared_ptr<jnivm::Object> talos_jni_get_activity(void) {
-    return m2_get_activity_obj();
-}
-
 std::shared_ptr<jnivm::Object> talos_jni_get_unity_player(void) {
     return m2_get_unity_player_obj();
 }

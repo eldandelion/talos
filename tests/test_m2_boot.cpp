@@ -4,44 +4,16 @@
 #include "loader/so_util.h"
 #include "loader/talos_jni_ext.hpp"
 #include "jni/android_classes_m2.hpp"
+#include "test_util.h"
 
 #include <jnivm.h>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
-#include <ftw.h>
 #include <pthread.h>
 #include <string>
 #include <sys/stat.h>
-#include <unistd.h>
-#include <vector>
-
-#define TEST_CHECK(cond)                                                          \
-    do {                                                                          \
-        if (!(cond)) {                                                            \
-            std::fprintf(stderr, "[FAIL] %s:%d: %s\n", __FILE__, __LINE__, #cond); \
-            std::abort();                                                         \
-        }                                                                         \
-    } while (0)
-
-static int rm_nftw_cb(const char *fpath, const struct stat *, int, struct FTW *) {
-    return ::remove(fpath);
-}
-
-static void rm_rf_dir(const char *path) {
-    if (!path || !*path) return;
-    ::nftw(path, rm_nftw_cb, 32, FTW_DEPTH | FTW_PHYS);
-}
-
-static std::string make_temp_dir(const char *prefix) {
-    char tpl[256];
-    std::snprintf(tpl, sizeof(tpl), "/tmp/%s_XXXXXX", prefix);
-    char *dir = ::mkdtemp(tpl);
-    TEST_CHECK(dir != nullptr);
-    return std::string(dir);
-}
 
 static void test_bionic_path_and_dirs(void) {
     std::string base = make_temp_dir("sg_m2_dirs");

@@ -582,13 +582,6 @@ int m5_input_is_initialized(void) {
     return v;
 }
 
-void m5_input_set_display_size(int width, int height) {
-    pthread_mutex_lock(&g_in_mtx);
-    if (width > 0) g_cfg.width = width;
-    if (height > 0) g_cfg.height = height;
-    pthread_mutex_unlock(&g_in_mtx);
-}
-
 void m5_input_poll_sdl_events(int *out_quit_requested) {
     if (out_quit_requested) *out_quit_requested = 0;
     pthread_mutex_lock(&g_in_mtx);
@@ -775,12 +768,5 @@ void m5_input_get_stats(m5_input_stats_t *out_stats) {
     if (!out_stats) return;
     pthread_mutex_lock(&g_in_mtx);
     *out_stats = g_stats;
-    pthread_mutex_unlock(&g_in_mtx);
-}
-
-void m5_input_reset_stats(void) {
-    pthread_mutex_lock(&g_in_mtx);
-    memset(&g_stats, 0, sizeof(g_stats));
-    g_stats.controller_count = (uint32_t)g_ctrl_count;
     pthread_mutex_unlock(&g_in_mtx);
 }

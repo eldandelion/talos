@@ -6,6 +6,7 @@
 #include "loader/talos_config.h"
 #include "loader/talos_jni_runtime.hpp"
 #include "loader/talos_zip.h"
+#include "test_util.h"
 
 #include "jni.h"
 
@@ -15,7 +16,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
-#include <ftw.h>
 #include <functional>
 #include <string>
 #include <sys/stat.h>
@@ -24,33 +24,9 @@
 #include <vector>
 #include <zlib.h>
 
-#define TEST_CHECK(cond)                                                          \
-    do {                                                                          \
-        if (!(cond)) {                                                            \
-            std::fprintf(stderr, "[FAIL] %s:%d: %s\n", __FILE__, __LINE__, #cond); \
-            std::abort();                                                         \
-        }                                                                         \
-    } while (0)
-
 /* ------------------------------------------------------------------ */
 /* Generic helpers                                                     */
 /* ------------------------------------------------------------------ */
-
-static std::string make_temp_dir(const char *prefix) {
-    char tpl[256];
-    std::snprintf(tpl, sizeof(tpl), "/tmp/%s_XXXXXX", prefix);
-    char *dir = ::mkdtemp(tpl);
-    TEST_CHECK(dir != nullptr);
-    return std::string(dir);
-}
-
-static int nftw_remove_cb(const char *fpath, const struct stat *, int, struct FTW *) {
-    return remove(fpath);
-}
-
-static void rm_rf_dir(const std::string &path) {
-    nftw(path.c_str(), nftw_remove_cb, 64, FTW_DEPTH | FTW_PHYS);
-}
 
 static void write_file(const std::string &path, const std::string &data) {
     FILE *f = std::fopen(path.c_str(), "wb");
@@ -717,7 +693,7 @@ static void test_talos_zip_and_ndk_asset(void) {
     TEST_CHECK(f_open(mgr, "nonexistent.bin", 3) == nullptr);
     ndk_asset_manager_set_sources("", "");
 
-    rm_rf_dir(tmp);
+    rm_rf_dir(tmp.c_str());
     std::printf("[PASS] test_talos_zip_and_ndk_asset\n");
 }
 
@@ -869,7 +845,7 @@ static void test_axml_utf8_and_utf16_manifest(void) {
         TEST_CHECK(apk_inspect_archive((tmp + "/missing.apk").c_str(), &info) == -1);
     }
 
-    rm_rf_dir(tmp);
+    rm_rf_dir(tmp.c_str());
     std::printf("[PASS] test_axml_utf8_and_utf16_manifest\n");
 }
 
@@ -987,7 +963,7 @@ static void test_so_cache_stamp_and_invalidation(void) {
     TEST_CHECK(apk_extract_libs_cached(nolib_apk.c_str(), data_dir.c_str(), &nlinfo,
                                        lib_dir, sizeof(lib_dir), libs, 8, &count) == -1);
 
-    rm_rf_dir(tmp);
+    rm_rf_dir(tmp.c_str());
     std::printf("[PASS] test_so_cache_stamp_and_invalidation\n");
 }
 
@@ -1052,7 +1028,7 @@ static void test_obb_autodiscovery(void) {
         TEST_CHECK(std::string(out) == obb_pkg_dir + "/main.42.com.test.game.obb");
     }
 
-    rm_rf_dir(tmp);
+    rm_rf_dir(tmp.c_str());
     std::printf("[PASS] test_obb_autodiscovery\n");
 }
 
@@ -1165,7 +1141,7 @@ static void test_dt_needed_topological_sort(void) {
     TEST_CHECK(std::strcmp(cyc[1], "libA.so") == 0);
     TEST_CHECK(std::strcmp(cyc[2], "libB.so") == 0);
 
-    rm_rf_dir(tmp);
+    rm_rf_dir(tmp.c_str());
     std::printf("[PASS] test_dt_needed_topological_sort\n");
 }
 
@@ -1399,7 +1375,7 @@ static void test_talos_config_ini(void) {
     TEST_CHECK(talos_config_load((tmp + "/missing.ini").c_str(), &mcfg) == -1);
     talos_config_free(&mcfg);
 
-    rm_rf_dir(tmp);
+    rm_rf_dir(tmp.c_str());
     std::printf("[PASS] test_talos_config_ini\n");
 }
 
@@ -1719,7 +1695,7 @@ static void test_dynamic_jni_hooks_and_trace_gen(void) {
 
     jni_m2_shutdown();
     talos_jni_trace_reset();
-    rm_rf_dir(tmp);
+    rm_rf_dir(tmp.c_str());
     std::printf("[PASS] test_dynamic_jni_hooks_and_trace_gen\n");
 }
 

@@ -6,7 +6,7 @@ A game-agnostic Android-to-ARM-Linux (`armeabi-v7a` `softfp` to 32-bit ARM Linux
 
 Talos loads unmodified 32-bit Android ARMv7 (`armeabi-v7a`, EABI soft-float ABI) `.so` shared libraries directly inside a native 32-bit ARM Linux (`armhf`, hard-float ABI) process:
 
-- **ELF32 ARM Loader & Resolver (`talos::loader`):** Custom `mmap` loader, relocations (`REL`/`RELA`, TLS), `DT_INIT`/`DT_INIT_ARRAY`, and strict Bionic symbol resolution (`talos_lookup_dynlib`, `talos_dynlib_register`).
+- **ELF32 ARM Loader & Resolver (`talos::loader`):** Custom `mmap` loader, supported relocations `R_ARM_RELATIVE`, `R_ARM_ABS32`, `R_ARM_GLOB_DAT`, `R_ARM_JUMP_SLOT` (`R_ARM_IRELATIVE` is rejected, TLS is not supported), `DT_INIT`/`DT_INIT_ARRAY`, and strict Bionic symbol resolution (`talos_lookup_dynlib`, `talos_dynlib_register`).
 - **Hidden-Visibility Bionic-to-glibc ABI (`talos_abi`):** 32-bit Android Bionic struct layouts (`__sF` stride 84B, `stat64`, `statfs`, `dirent`, `pthread_t`/`pthread_mutex_t`/`pthread_cond_t`/`sem_t`/`pthread_attr_t`, `sigset_t`/`sigaction`, `sigjmp_buf`, `addrinfo`), ARM `softfp` (`aapcs`) <-> `hardfp` (`aapcs-vfp`) math/JNI thunks, Boehm GC signal forwarding, and thread-safe package path redirection.
 - **Android Framework & Unity Runtime (`talos::runtime`):** Configurable `libjnivm` JVM/JNI environment, `UnityPlayer`/`UnityPlayerActivity` lifecycle orchestration, IL2CPP Boehm GC bridge, per-file TSV `SharedPreferences` persistence, custom Activity subclassing, and game hook extension callbacks (`on_modules_loaded`, `on_register_jni`).
 - **Graphics, Audio, Input & CLI (`talos::graphics`, `talos::audio`, `talos::input`, `talos::app`):**

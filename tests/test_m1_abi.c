@@ -1,9 +1,13 @@
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+#include <assert.h>
+
 #include "loader/abi_bionic.h"
 #include "loader/abi_functions.h"
 #include "loader/jni_and_stubs.h"
 #include "loader/so_util.h"
 
-#include <assert.h>
 #include <errno.h>
 #include <locale.h>
 #include <pthread.h>

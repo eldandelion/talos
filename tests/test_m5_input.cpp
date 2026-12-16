@@ -5,43 +5,14 @@
 #include "loader/m5_input.h"
 #include "loader/so_util.h"
 #include "jni/android_classes_m2.hpp"
+#include "test_util.h"
 
 #include <SDL.h>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
-#include <ftw.h>
 #include <string>
-#include <sys/stat.h>
-#include <unistd.h>
-#include <vector>
-
-#define TEST_CHECK(cond)                                                          \
-    do {                                                                          \
-        if (!(cond)) {                                                            \
-            std::fprintf(stderr, "[FAIL] %s:%d: %s\n", __FILE__, __LINE__, #cond); \
-            std::abort();                                                         \
-        }                                                                         \
-    } while (0)
-
-static int rm_nftw_cb(const char *fpath, const struct stat *, int, struct FTW *) {
-    return ::remove(fpath);
-}
-
-static void rm_rf_dir(const char *path) {
-    if (!path || !*path) return;
-    ::nftw(path, rm_nftw_cb, 32, FTW_DEPTH | FTW_PHYS);
-}
-
-static std::string make_temp_dir(const char *prefix) {
-    char tpl[256];
-    std::snprintf(tpl, sizeof(tpl), "/tmp/%s_XXXXXX", prefix);
-    char *dir = ::mkdtemp(tpl);
-    TEST_CHECK(dir != nullptr);
-    return std::string(dir);
-}
 
 static jfloat read_softfp_float_a(JNIEnv *jenv, jobject obj, jmethodID mid, jvalue *args) {
     typedef uint32_t (ABI_SOFTFP *call_float_a_t)(JNIEnv *, jobject, jmethodID, jvalue *);

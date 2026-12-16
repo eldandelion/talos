@@ -6,7 +6,6 @@
 #include <sys/stat.h>
 #include <zlib.h>
 
-#define ZIP_EOCD_SIG   0x06054b50u
 #define ZIP_CD_SIG     0x02014b50u
 #define ZIP_LFH_SIG    0x04034b50u
 #define ZIP_TAIL_MAX   (65536u + 22u)

@@ -27,7 +27,6 @@ typedef struct {
     uint32_t enqueue_count;
     uint32_t callback_count;
     uint32_t underrun_count;
-    uint64_t bytes_queued;
     uint64_t bytes_played;
     int      peak_abs_sample;
     int      sample_rate_hz;
