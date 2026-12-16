@@ -1,0 +1,519 @@
+#include "loader/talos_cli.h"
+#include "test_util.h"
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <string>
+#include <unistd.h>
+#include <vector>
+
+/* ------------------------------------------------------------------ */
+/* Helpers                                                             */
+/* ------------------------------------------------------------------ */
+
+/* Owns the argv strings for the duration of the current parse so that
+ * pointers stored in talos_cli_options_t stay valid until the next call. */
+static std::vector<std::string> g_arg_storage;
+static std::vector<char *> g_argv_storage;
+
+static talos_cli_status_t parse_args(talos_cli_options_t *opts,
+                                     const talos_game_profile_t *profile,
+                                     const std::vector<std::string> &args) {
+    g_arg_storage = args;
+    g_argv_storage.clear();
+    g_argv_storage.push_back(const_cast<char *>("talos-loader"));
+    for (std::string &a : g_arg_storage)
+        g_argv_storage.push_back(&a[0]);
+    return talos_cli_parse(opts, (int)g_argv_storage.size(), g_argv_storage.data(), profile);
+}
+
+static std::string read_file(const std::string &path) {
+    FILE *f = std::fopen(path.c_str(), "rb");
+    if (!f) return std::string();
+    std::string out;
+    char buf[4096];
+    size_t n;
+    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0)
+        out.append(buf, n);
+    std::fclose(f);
+    return out;
+}
+
+static std::string capture_stderr(const std::function<void()> &fn) {
+    char tpl[] = "/tmp/talos_cli_stderr_XXXXXX";
+    int fd = ::mkstemp(tpl);
+    TEST_CHECK(fd >= 0);
+    std::fflush(stderr);
+    int saved = ::dup(STDERR_FILENO);
+    TEST_CHECK(saved >= 0);
+    TEST_CHECK(::dup2(fd, STDERR_FILENO) >= 0);
+    fn();
+    std::fflush(stderr);
+    TEST_CHECK(::dup2(saved, STDERR_FILENO) >= 0);
+    ::close(saved);
+    ::close(fd);
+    std::string content = read_file(tpl);
+    ::unlink(tpl);
+    return content;
+}
+
+/* ------------------------------------------------------------------ */
+/* Tests                                                               */
+/* ------------------------------------------------------------------ */
+
+static void test_defaults(void) {
+    /* NULL opts must be a safe no-op; NULL opts in parse returns an error without touching argv. */
+    talos_cli_options_init(nullptr, nullptr);
+    TEST_CHECK(talos_cli_parse(nullptr, 0, nullptr, nullptr) == TALOS_CLI_ERROR);
+
+    talos_cli_options_t opts;
+    talos_cli_options_init(&opts, nullptr);
+
+    TEST_CHECK(opts.m2.data_dir && std::strcmp(opts.m2.data_dir, "./savedata") == 0);
+    TEST_CHECK(opts.m2.frames == 5);
+    TEST_CHECK(opts.m2.device_profile == &opts.device);
+    TEST_CHECK(opts.use_m2 == 0 && opts.use_m3 == 0 && opts.use_m4 == 0 && opts.use_m5 == 0);
+    TEST_CHECK(opts.disable_input == 0 && opts.force_m1_only == 0 && opts.input_is_libdir == 0);
+    TEST_CHECK(opts.cli_lib_count == 0);
+    TEST_CHECK(opts.config_path == nullptr && opts.generate_config_path == nullptr);
+    TEST_CHECK(opts.apk_path_positional == nullptr && opts.ini_path_positional == nullptr);
+
+    TEST_CHECK(opts.m3.width == 480 && opts.m3.height == 320);
+    TEST_CHECK(opts.m3.gles_major == 3);
+    TEST_CHECK(opts.m3.vsync == 1 && opts.m3.fullscreen == -1);
+    TEST_CHECK(opts.m3.backend == M3_BACKEND_AUTO);
+    TEST_CHECK(opts.m3.window_title && std::strcmp(opts.m3.window_title, "Talos") == 0);
+
+    TEST_CHECK(opts.m4.backend == M4_AUDIO_AUTO);
+    TEST_CHECK(opts.m4.sample_rate_hz == 44100);
+    TEST_CHECK(opts.m4.channels == 2);
+    TEST_CHECK(opts.m4.buffer_frames == 512);
+    TEST_CHECK(opts.m4.muted == 0);
+
+    TEST_CHECK(opts.m5.width == 480 && opts.m5.height == 320);
+    TEST_CHECK(std::fabs(opts.m5.stick_deadzone - 0.08f) < 1e-6f);
+    TEST_CHECK(opts.m5.enable_sdl == 1 && opts.m5.virtual_gamepad == 1);
+    TEST_CHECK(opts.m5.gamepad_name && std::strcmp(opts.m5.gamepad_name, "Generic Gamepad") == 0);
+    TEST_CHECK(opts.m5.right_stick_mode == M5_RSTICK_Z_RZ);
+
+    /* Empty argv keeps defaults and reports OK. */
+    TEST_CHECK(parse_args(&opts, nullptr, {}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.use_m2 == 0 && opts.use_m3 == 0 && opts.use_m4 == 0 && opts.use_m5 == 0);
+    TEST_CHECK(opts.m3.width == 480 && opts.m3.height == 320);
+
+    std::printf("[PASS] test_defaults\n");
+}
+
+static int g_extra_calls = 0;
+static const char *g_extra_value = nullptr;
+
+static int profile_parse_arg(int argc, char **argv, int index, void *user_data) {
+    (void)user_data;
+    g_extra_calls++;
+    if (std::strcmp(argv[index], "--extra") == 0) {
+        if (index + 1 >= argc) return -1;
+        g_extra_value = argv[index + 1];
+        return 2;
+    }
+    if (std::strcmp(argv[index], "--extra-bad") == 0) return -1;
+    return 0;
+}
+
+static void test_profile_defaults_and_hooks(void) {
+    m2_device_profile_t dev;
+    std::memset(&dev, 0, sizeof(dev));
+    dev.model = "TestModel";
+    dev.sdk_int = 33;
+
+    talos_game_profile_t profile;
+    std::memset(&profile, 0, sizeof(profile));
+    profile.app_name = "MyGame";
+    profile.package_name = "com.test.game";
+    profile.activity_class = "com/test/Act";
+    profile.version_code = 7;
+    profile.version_name = "7.0";
+    profile.default_width = 1024;
+    profile.default_height = 768;
+    profile.default_dpi = 240;
+    profile.default_gles_major = 2;
+    profile.gamepad_name = "Test Pad";
+    profile.right_stick_mode = M5_RSTICK_RX_RY;
+    profile.runtime_mode = M2_RUNTIME_NATIVE_ACTIVITY;
+    profile.device_profile = &dev;
+    profile.on_parse_arg = profile_parse_arg;
+
+    talos_cli_options_t opts;
+    talos_cli_options_init(&opts, &profile);
+    TEST_CHECK(opts.m2.package_name && std::strcmp(opts.m2.package_name, "com.test.game") == 0);
+    TEST_CHECK(opts.m2.activity_class && std::strcmp(opts.m2.activity_class, "com/test/Act") == 0);
+    TEST_CHECK(opts.m2.version_code == 7);
+    TEST_CHECK(opts.m2.version_name && std::strcmp(opts.m2.version_name, "7.0") == 0);
+    TEST_CHECK(opts.m2.runtime_mode == M2_RUNTIME_NATIVE_ACTIVITY);
+    TEST_CHECK(opts.m2.display_width == 1024 && opts.m2.display_height == 768 && opts.m2.display_dpi == 240);
+    TEST_CHECK(opts.m2.device_profile == &opts.device);
+    TEST_CHECK(opts.device.model && std::strcmp(opts.device.model, "TestModel") == 0 && opts.device.sdk_int == 33);
+    TEST_CHECK(opts.m3.width == 1024 && opts.m3.height == 768);
+    TEST_CHECK(opts.m3.gles_major == 2);
+    TEST_CHECK(opts.m3.window_title && std::strcmp(opts.m3.window_title, "MyGame") == 0);
+    TEST_CHECK(opts.m5.width == 1024 && opts.m5.height == 768);
+    TEST_CHECK(opts.m5.gamepad_name && std::strcmp(opts.m5.gamepad_name, "Test Pad") == 0);
+    TEST_CHECK(opts.m5.right_stick_mode == M5_RSTICK_RX_RY);
+
+    /* consumed > 0: loop advances past the profile-owned argument pair. */
+    g_extra_calls = 0;
+    g_extra_value = nullptr;
+    TEST_CHECK(parse_args(&opts, &profile, {"--extra", "payload", "--frames", "3"}) == TALOS_CLI_OK);
+    TEST_CHECK(g_extra_calls == 1);
+    TEST_CHECK(g_extra_value && std::strcmp(g_extra_value, "payload") == 0);
+    TEST_CHECK(opts.m2.frames == 3);
+
+    /* consumed == 0 on a non-flag positional: lib_dir (profile path never sets input_is_libdir). */
+    g_extra_calls = 0;
+    TEST_CHECK(parse_args(&opts, &profile, {"/tmp/some-libdir"}) == TALOS_CLI_OK);
+    TEST_CHECK(g_extra_calls == 1);
+    TEST_CHECK(opts.m2.lib_dir && std::strcmp(opts.m2.lib_dir, "/tmp/some-libdir") == 0);
+    TEST_CHECK(opts.input_is_libdir == 0);
+
+    /* consumed == 0 on a flag: unknown option, usage requested. */
+    talos_cli_status_t st = TALOS_CLI_OK;
+    std::string err = capture_stderr([&] {
+        g_extra_calls = 0;
+        st = parse_args(&opts, &profile, {"--nope"});
+    });
+    TEST_CHECK(st == TALOS_CLI_ERROR);
+    TEST_CHECK(g_extra_calls == 1);
+    TEST_CHECK(err.find("Unknown option: --nope") != std::string::npos);
+    TEST_CHECK(opts.want_usage == 1);
+
+    /* consumed < 0: error propagates silently. */
+    err = capture_stderr([&] {
+        g_extra_calls = 0;
+        st = parse_args(&opts, &profile, {"--extra-bad"});
+    });
+    TEST_CHECK(st == TALOS_CLI_ERROR);
+    TEST_CHECK(g_extra_calls == 1);
+    TEST_CHECK(err.empty());
+
+    std::printf("[PASS] test_profile_defaults_and_hooks\n");
+}
+
+static void test_mode_transitions(void) {
+    talos_cli_options_t opts;
+
+    /* --m2 alone: only M2. */
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"--m2"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.use_m2 == 1 && opts.use_m3 == 0 && opts.use_m4 == 0 && opts.use_m5 == 0);
+
+    /* --m3 / --m4 / --m5 each enable M2/M3/M4/M5. */
+    for (const char *flag : {"--m3", "--m4", "--m5"}) {
+        talos_cli_options_init(&opts, nullptr);
+        TEST_CHECK(parse_args(&opts, nullptr, {flag}) == TALOS_CLI_OK);
+        TEST_CHECK(opts.use_m2 == 1 && opts.use_m3 == 1 && opts.use_m4 == 1 && opts.use_m5 == 1);
+    }
+
+    /* Order-sensitive: --m2 after --m3 clears M3/M4/M5. */
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"--m3", "--m2"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.use_m2 == 1 && opts.use_m3 == 0 && opts.use_m4 == 0 && opts.use_m5 == 0);
+
+    /* --m2 then --m3 re-enables all. */
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"--m2", "--m3"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.use_m2 == 1 && opts.use_m3 == 1 && opts.use_m4 == 1 && opts.use_m5 == 1);
+
+    /* --m1-only clears all and sets the force flag. */
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"--m3", "--m1-only"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.use_m2 == 0 && opts.use_m3 == 0 && opts.use_m4 == 0 && opts.use_m5 == 0);
+    TEST_CHECK(opts.force_m1_only == 1);
+
+    /* --no-input before --m3 keeps M5 off; after --m3 turns it off. */
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"--no-input", "--m3"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.use_m2 == 1 && opts.use_m3 == 1 && opts.use_m4 == 1 && opts.use_m5 == 0);
+    TEST_CHECK(opts.disable_input == 1);
+
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"--m3", "--no-input"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.use_m3 == 1 && opts.use_m5 == 0);
+
+    /* --no-audio disables M4; later --m3 does not re-enable it. */
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"--no-audio", "--m3"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.use_m3 == 1 && opts.use_m4 == 0 && opts.m4.backend == M4_AUDIO_DISABLED);
+
+    /* --audio live after --no-audio re-enables M4 because M3 is on. */
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"--m3", "--no-audio", "--audio", "live"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.m4.backend == M4_AUDIO_SDL2_LIVE && opts.use_m4 == 1);
+
+    /* --audio none disables M4. */
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"--m3", "--audio", "none"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.m4.backend == M4_AUDIO_DISABLED && opts.use_m4 == 0);
+
+    /* --m2-frames= sets only M2 and frames. */
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"--m3", "--m2-frames=2"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.use_m2 == 1 && opts.use_m3 == 0 && opts.use_m4 == 0 && opts.use_m5 == 0);
+    TEST_CHECK(opts.m2.frames == 2);
+
+    /* --m3-frames= enables M2/M3/M4/M5 and sets frames. */
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"--m3-frames=4"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.use_m2 == 1 && opts.use_m3 == 1 && opts.use_m4 == 1 && opts.use_m5 == 1);
+    TEST_CHECK(opts.m2.frames == 4);
+
+    /* --mute sets only the muted flag. */
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"--mute"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.m4.muted == 1);
+
+    std::printf("[PASS] test_mode_transitions\n");
+}
+
+static void test_value_flags(void) {
+    talos_cli_options_t opts;
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr,
+                          {"--width", "800", "--height", "600", "--dpi", "240",
+                           "--frames", "9", "--title", "Window", "--package", "com.x.y",
+                           "--activity", "com/x/Y", "--device-model", "Model",
+                           "--device-mfr", "Mfr", "--device-hw", "Hw",
+                           "--gamepad-name", "Pad", "--data-dir", "/tmp/data",
+                           "--apk", "/tmp/game.apk", "--obb", "/tmp/main.obb",
+                           "--assets-dir", "/tmp/assets", "--controller-db", "/tmp/db.txt",
+                           "--dump-jni", "/tmp/jni.txt", "--config", "/tmp/t.ini",
+                           "--generate-config", "/tmp/gen.ini",
+                           "--native-activity", "--mute",
+                           "--offscreen", "--fullscreen", "--gles2", "--no-vsync",
+                           "--dump-frames=/tmp/frames"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.m3.width == 800 && opts.m3.height == 600);
+    TEST_CHECK(opts.m2.display_dpi == 240);
+    TEST_CHECK(opts.m2.frames == 9);
+    TEST_CHECK(opts.m3.window_title && std::strcmp(opts.m3.window_title, "Window") == 0);
+    TEST_CHECK(opts.m2.package_name && std::strcmp(opts.m2.package_name, "com.x.y") == 0);
+    TEST_CHECK(opts.m2.activity_class && std::strcmp(opts.m2.activity_class, "com/x/Y") == 0);
+    TEST_CHECK(opts.device.model && std::strcmp(opts.device.model, "Model") == 0);
+    TEST_CHECK(opts.device.manufacturer && std::strcmp(opts.device.manufacturer, "Mfr") == 0);
+    TEST_CHECK(opts.device.hardware && std::strcmp(opts.device.hardware, "Hw") == 0);
+    TEST_CHECK(opts.m5.gamepad_name && std::strcmp(opts.m5.gamepad_name, "Pad") == 0);
+    TEST_CHECK(opts.m2.data_dir && std::strcmp(opts.m2.data_dir, "/tmp/data") == 0);
+    TEST_CHECK(opts.m2.apk_path && std::strcmp(opts.m2.apk_path, "/tmp/game.apk") == 0);
+    TEST_CHECK(opts.m2.obb_path && std::strcmp(opts.m2.obb_path, "/tmp/main.obb") == 0);
+    TEST_CHECK(opts.m2.assets_dir && std::strcmp(opts.m2.assets_dir, "/tmp/assets") == 0);
+    TEST_CHECK(opts.m5.controller_db_path && std::strcmp(opts.m5.controller_db_path, "/tmp/db.txt") == 0);
+    TEST_CHECK(opts.m2.dump_jni_path && std::strcmp(opts.m2.dump_jni_path, "/tmp/jni.txt") == 0);
+    TEST_CHECK(opts.config_path && std::strcmp(opts.config_path, "/tmp/t.ini") == 0);
+    TEST_CHECK(opts.generate_config_path && std::strcmp(opts.generate_config_path, "/tmp/gen.ini") == 0);
+    TEST_CHECK(opts.m2.runtime_mode == M2_RUNTIME_NATIVE_ACTIVITY);
+    TEST_CHECK(opts.m4.muted == 1);
+    TEST_CHECK(opts.m3.backend == M3_BACKEND_MESA_SURFACELESS);
+    TEST_CHECK(opts.m3.fullscreen == 1);
+    TEST_CHECK(opts.m3.gles_major == 2);
+    TEST_CHECK(opts.m3.vsync == 0);
+    TEST_CHECK(opts.m3.dump_frames_dir && std::strcmp(opts.m3.dump_frames_dir, "/tmp/frames") == 0);
+
+    /* Separate-argument --dump-frames and the override flags. */
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr,
+                          {"--dump-frames", "/tmp/out", "--sdl2", "--windowed",
+                           "--gles3", "--rstick", "rx_ry", "--deadzone", "0.25",
+                           "--audio", "dummy"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.m3.dump_frames_dir && std::strcmp(opts.m3.dump_frames_dir, "/tmp/out") == 0);
+    TEST_CHECK(opts.m3.backend == M3_BACKEND_SDL2);
+    TEST_CHECK(opts.m3.fullscreen == 0);
+    TEST_CHECK(opts.m3.gles_major == 3);
+    TEST_CHECK(opts.m5.right_stick_mode == M5_RSTICK_RX_RY);
+    TEST_CHECK(std::fabs(opts.m5.stick_deadzone - 0.25f) < 1e-6f);
+    TEST_CHECK(opts.m4.backend == M4_AUDIO_SDL2_DUMMY);
+
+    /* --rstick z_rz restores default; deadzone bounds [0.0, 0.5] are inclusive. */
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"--rstick", "z_rz", "--deadzone", "0.5"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.m5.right_stick_mode == M5_RSTICK_Z_RZ);
+    TEST_CHECK(std::fabs(opts.m5.stick_deadzone - 0.5f) < 1e-6f);
+
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"--deadzone", "0.0"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.m5.stick_deadzone == 0.0f);
+
+    /* All --audio modes. */
+    struct { const char *mode; m4_audio_backend_t backend; } modes[] = {
+        {"auto", M4_AUDIO_AUTO},
+        {"live", M4_AUDIO_SDL2_LIVE},
+        {"dummy", M4_AUDIO_SDL2_DUMMY},
+    };
+    for (const auto &m : modes) {
+        talos_cli_options_init(&opts, nullptr);
+        TEST_CHECK(parse_args(&opts, nullptr, {"--m3", "--audio", m.mode}) == TALOS_CLI_OK);
+        TEST_CHECK(opts.m4.backend == m.backend && opts.use_m4 == 1);
+    }
+
+    std::printf("[PASS] test_value_flags\n");
+}
+
+static void test_lib_flags(void) {
+    talos_cli_options_t opts;
+    talos_cli_options_init(&opts, nullptr);
+
+    TEST_CHECK(parse_args(&opts, nullptr,
+                          {"--lib", "libextra.so", "--lib", "libcustom.so"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.cli_lib_count == 2);
+    TEST_CHECK(opts.cli_libs[0] && std::strcmp(opts.cli_libs[0], "libextra.so") == 0);
+    TEST_CHECK(opts.cli_libs[1] && std::strcmp(opts.cli_libs[1], "libcustom.so") == 0);
+
+    /* Fill to TALOS_MAX_MODULES. */
+    talos_cli_options_init(&opts, nullptr);
+    std::vector<std::string> max_args;
+    std::vector<std::string> names;
+    names.reserve(TALOS_MAX_MODULES);
+    for (int i = 0; i < TALOS_MAX_MODULES; i++) {
+        names.push_back("libm" + std::to_string(i) + ".so");
+        max_args.push_back("--lib");
+        max_args.push_back(names.back());
+    }
+    TEST_CHECK(parse_args(&opts, nullptr, max_args) == TALOS_CLI_OK);
+    TEST_CHECK(opts.cli_lib_count == (size_t)TALOS_MAX_MODULES);
+    for (int i = 0; i < TALOS_MAX_MODULES; i++)
+        TEST_CHECK(opts.cli_libs[i] && std::strcmp(opts.cli_libs[i], names[i].c_str()) == 0);
+
+    /* One more --lib overflows. */
+    max_args.push_back("--lib");
+    max_args.push_back("liboverflow.so");
+    talos_cli_status_t st = TALOS_CLI_OK;
+    std::string err = capture_stderr([&] {
+        st = parse_args(&opts, nullptr, max_args);
+    });
+    TEST_CHECK(st == TALOS_CLI_ERROR);
+    std::string expected_err = "Too many --lib arguments (max " +
+                               std::to_string(TALOS_MAX_MODULES) + ")";
+    TEST_CHECK(err.find(expected_err) != std::string::npos);
+    TEST_CHECK(opts.cli_lib_count == (size_t)TALOS_MAX_MODULES);
+    TEST_CHECK(opts.want_usage == 0);
+
+    std::printf("[PASS] test_lib_flags\n");
+}
+
+static void test_positionals(void) {
+    talos_cli_options_t opts;
+
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"game.apk"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.apk_path_positional && std::strcmp(opts.apk_path_positional, "game.apk") == 0);
+    TEST_CHECK(opts.ini_path_positional == nullptr);
+    TEST_CHECK(opts.m2.lib_dir == nullptr && opts.input_is_libdir == 0);
+
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"game.ini"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.ini_path_positional && std::strcmp(opts.ini_path_positional, "game.ini") == 0);
+    TEST_CHECK(opts.apk_path_positional == nullptr);
+    TEST_CHECK(opts.m2.lib_dir == nullptr && opts.input_is_libdir == 0);
+
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"GAME.APK", "CFG.INI"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.apk_path_positional && std::strcmp(opts.apk_path_positional, "GAME.APK") == 0);
+    TEST_CHECK(opts.ini_path_positional && std::strcmp(opts.ini_path_positional, "CFG.INI") == 0);
+
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"/path/to/libs"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.m2.lib_dir && std::strcmp(opts.m2.lib_dir, "/path/to/libs") == 0);
+    TEST_CHECK(opts.input_is_libdir == 1);
+    TEST_CHECK(opts.apk_path_positional == nullptr && opts.ini_path_positional == nullptr);
+
+    /* --apk sets the option directly; the last positional wins. */
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"--apk", "explicit.apk", "a.apk", "b.apk"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.m2.apk_path && std::strcmp(opts.m2.apk_path, "explicit.apk") == 0);
+    TEST_CHECK(opts.apk_path_positional && std::strcmp(opts.apk_path_positional, "b.apk") == 0);
+
+    std::printf("[PASS] test_positionals\n");
+}
+
+static void test_invalid_values(void) {
+    talos_cli_options_t opts;
+    talos_cli_status_t st = TALOS_CLI_OK;
+
+    talos_cli_options_init(&opts, nullptr);
+    std::string err = capture_stderr([&] {
+        st = parse_args(&opts, nullptr, {"--rstick", "bogus"});
+    });
+    TEST_CHECK(st == TALOS_CLI_ERROR);
+    TEST_CHECK(err.find("Unknown --rstick mode 'bogus' (expected z_rz or rx_ry)") != std::string::npos);
+    TEST_CHECK(opts.want_usage == 0);
+
+    talos_cli_options_init(&opts, nullptr);
+    err = capture_stderr([&] {
+        st = parse_args(&opts, nullptr, {"--audio", "bogus"});
+    });
+    TEST_CHECK(st == TALOS_CLI_ERROR);
+    TEST_CHECK(err.find("Unknown --audio mode: bogus") != std::string::npos);
+    TEST_CHECK(opts.want_usage == 0);
+
+    for (const char *bad : {"0.51", "-0.1", "abc", "0.2x"}) {
+        talos_cli_options_init(&opts, nullptr);
+        std::string dz_err = capture_stderr([&] {
+            st = parse_args(&opts, nullptr, {"--deadzone", bad});
+        });
+        TEST_CHECK(st == TALOS_CLI_ERROR);
+        TEST_CHECK(dz_err.find("Invalid --deadzone value") != std::string::npos);
+        TEST_CHECK(opts.want_usage == 0);
+    }
+
+    /* Unknown flag prints diagnostic and asks the caller to print usage. */
+    talos_cli_options_init(&opts, nullptr);
+    err = capture_stderr([&] {
+        st = parse_args(&opts, nullptr, {"--definitely-not-a-flag"});
+    });
+    TEST_CHECK(st == TALOS_CLI_ERROR);
+    TEST_CHECK(err.find("Unknown option: --definitely-not-a-flag") != std::string::npos);
+    TEST_CHECK(opts.want_usage == 1);
+
+    /* Missing value: trailing --width behaves like an unknown option. */
+    talos_cli_options_init(&opts, nullptr);
+    err = capture_stderr([&] {
+        st = parse_args(&opts, nullptr, {"--width"});
+    });
+    TEST_CHECK(st == TALOS_CLI_ERROR);
+    TEST_CHECK(err.find("Unknown option: --width") != std::string::npos);
+    TEST_CHECK(opts.want_usage == 1);
+
+    std::printf("[PASS] test_invalid_values\n");
+}
+
+static void test_help(void) {
+    talos_cli_options_t opts;
+    talos_cli_status_t st_h = TALOS_CLI_OK, st_help = TALOS_CLI_OK, st_m1help = TALOS_CLI_OK;
+    std::string err = capture_stderr([&] {
+        talos_cli_options_init(&opts, nullptr);
+        st_h = parse_args(&opts, nullptr, {"-h"});
+        talos_cli_options_init(&opts, nullptr);
+        st_help = parse_args(&opts, nullptr, {"--help"});
+        talos_cli_options_init(&opts, nullptr);
+        st_m1help = parse_args(&opts, nullptr, {"--m1-only", "--help"});
+    });
+    TEST_CHECK(st_h == TALOS_CLI_HELP);
+    TEST_CHECK(st_help == TALOS_CLI_HELP);
+    TEST_CHECK(st_m1help == TALOS_CLI_HELP);
+    /* The parser never prints help text itself; the caller does. */
+    TEST_CHECK(err.empty());
+    std::printf("[PASS] test_help\n");
+}
+
+int main(void) {
+    test_defaults();
+    test_profile_defaults_and_hooks();
+    test_mode_transitions();
+    test_value_flags();
+    test_lib_flags();
+    test_positionals();
+    test_invalid_values();
+    test_help();
+    std::printf("[PASS] test_cli: all 8 tests passed\n");
+    return 0;
+}

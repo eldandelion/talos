@@ -149,6 +149,7 @@ target_link_libraries(talos_input PUBLIC talos_loader ${SDL2_LIBRARIES})
 
 # 5. Reusable CLI & game profile runner library + umbrella interface target
 add_library(talos_app STATIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/loader/talos_cli.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/loader/talos_app.c
 )
 target_compile_options(talos_app PRIVATE
@@ -272,4 +273,16 @@ if(TALOS_BUILD_TESTS)
         )
     endif()
     add_test(NAME talos_apk_config_tests COMMAND talos_apk_config_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+    add_executable(talos_cli_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli.cpp)
+    target_compile_options(talos_cli_tests PRIVATE ${TALOS_ARM_TARGET_FLAGS} -Wall -Wextra -Wno-unused-parameter)
+    target_link_libraries(talos_cli_tests PRIVATE talos_app)
+    if(UNIX AND NOT APPLE)
+        target_link_options(talos_cli_tests PRIVATE
+            -Wl,--dynamic-list=${TALOS_EXPORTS_LIST}
+            -static-libstdc++
+            -static-libgcc
+        )
+    endif()
+    add_test(NAME talos_cli_tests COMMAND talos_cli_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 endif()

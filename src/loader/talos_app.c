@@ -4,6 +4,7 @@
 #include "loader/jni_and_stubs.h"
 #include "loader/ndk_runtime.h"
 #include "loader/so_util.h"
+#include "loader/talos_cli.h"
 #include "loader/talos_config.h"
 #include "loader/talos_jni_runtime.hpp"
 
@@ -269,255 +270,16 @@ int talos_run_cli(int argc, char **argv, const talos_game_profile_t *profile) {
         "libil2cpp.so",
     };
 
-    const char *cli_libs[TALOS_MAX_MODULES];
-    size_t cli_lib_count = 0;
-
-    const char *config_path = NULL;
-    const char *generate_config_path = NULL;
-    const char *apk_path_positional = NULL;
-    const char *ini_path_positional = NULL;
-    int input_is_libdir = 0;
-
-    int use_m2 = 0;
-    int use_m3 = 0;
-    int use_m4 = 0;
-    int use_m5 = 0;
-    int disable_input = 0;
-    int force_m1_only = 0;
-
-    m2_device_profile_t dev_prof;
-    memset(&dev_prof, 0, sizeof(dev_prof));
-    if (profile && profile->device_profile) {
-        dev_prof = *profile->device_profile;
+    talos_cli_options_t opts;
+    talos_cli_options_init(&opts, profile);
+    talos_cli_status_t st = talos_cli_parse(&opts, argc, argv, profile);
+    if (st == TALOS_CLI_HELP) {
+        print_usage(argv[0], profile);
+        return 0;
     }
-
-    m2_config_t cfg;
-    memset(&cfg, 0, sizeof(cfg));
-    cfg.data_dir = "./savedata";
-    cfg.frames = 5;
-    if (profile) {
-        cfg.package_name = profile->package_name;
-        cfg.activity_class = profile->activity_class;
-        cfg.version_code = profile->version_code;
-        cfg.version_name = profile->version_name;
-        cfg.display_width = profile->default_width;
-        cfg.display_height = profile->default_height;
-        cfg.display_dpi = profile->default_dpi;
-        cfg.il2cpp_lib_name = profile->il2cpp_lib_name;
-        cfg.extra_settings = profile->extra_settings;
-        cfg.extra_setting_count = profile->extra_setting_count;
-        cfg.denied_class_prefixes = profile->denied_class_prefixes;
-        cfg.denied_class_prefix_count = profile->denied_class_prefix_count;
-        cfg.runtime_mode = profile->runtime_mode;
-        cfg.assets_dir = profile->default_assets_dir;
-        cfg.on_modules_loaded = profile->on_modules_loaded;
-        cfg.on_register_jni = profile->on_register_jni;
-        cfg.on_boot_and_run = profile->on_boot_and_run;
-        cfg.on_filter_input = profile->on_filter_input;
-        cfg.hook_user_data = profile->user_data;
-    }
-    cfg.device_profile = &dev_prof;
-
-    m3_graphics_config_t m3_cfg;
-    memset(&m3_cfg, 0, sizeof(m3_cfg));
-    m3_cfg.width = (profile && profile->default_width > 0) ? profile->default_width : 480;
-    m3_cfg.height = (profile && profile->default_height > 0) ? profile->default_height : 320;
-    m3_cfg.gles_major = (profile && profile->default_gles_major > 0) ? profile->default_gles_major : 3;
-    m3_cfg.vsync = 1;
-    m3_cfg.fullscreen = -1;
-    m3_cfg.backend = M3_BACKEND_AUTO;
-    m3_cfg.window_title = (profile && profile->app_name) ? profile->app_name : "Talos";
-
-    m4_audio_config_t m4_cfg;
-    memset(&m4_cfg, 0, sizeof(m4_cfg));
-    m4_cfg.backend = M4_AUDIO_AUTO;
-    m4_cfg.sample_rate_hz = 44100;
-    m4_cfg.channels = 2;
-    m4_cfg.buffer_frames = 512;
-
-    m5_input_config_t m5_cfg;
-    memset(&m5_cfg, 0, sizeof(m5_cfg));
-    m5_cfg.width = m3_cfg.width;
-    m5_cfg.height = m3_cfg.height;
-    m5_cfg.stick_deadzone = 0.08f;
-    m5_cfg.enable_sdl = 1;
-    m5_cfg.virtual_gamepad = 1;
-    m5_cfg.gamepad_name = (profile && profile->gamepad_name) ? profile->gamepad_name : "Generic Gamepad";
-    m5_cfg.right_stick_mode = profile ? profile->right_stick_mode : M5_RSTICK_Z_RZ;
-
-    for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--m2") == 0) {
-            use_m2 = 1;
-            use_m3 = 0;
-            use_m4 = 0;
-            use_m5 = 0;
-        } else if (strcmp(argv[i], "--m3") == 0 ||
-                   strcmp(argv[i], "--m4") == 0 ||
-                   strcmp(argv[i], "--m5") == 0) {
-            use_m2 = 1;
-            use_m3 = 1;
-            if (m4_cfg.backend != M4_AUDIO_DISABLED) use_m4 = 1;
-            if (!disable_input) use_m5 = 1;
-        } else if (strcmp(argv[i], "--m1-only") == 0) {
-            use_m2 = 0;
-            use_m3 = 0;
-            use_m4 = 0;
-            use_m5 = 0;
-            force_m1_only = 1;
-        } else if (strncmp(argv[i], "--m2-frames=", 12) == 0) {
-            use_m2 = 1;
-            use_m3 = 0;
-            use_m4 = 0;
-            use_m5 = 0;
-            cfg.frames = atoi(argv[i] + 12);
-        } else if (strncmp(argv[i], "--m3-frames=", 12) == 0) {
-            use_m2 = 1;
-            use_m3 = 1;
-            if (m4_cfg.backend != M4_AUDIO_DISABLED) use_m4 = 1;
-            if (!disable_input) use_m5 = 1;
-            cfg.frames = atoi(argv[i] + 12);
-        } else if (strcmp(argv[i], "--lib") == 0 && i + 1 < argc) {
-            if (cli_lib_count >= TALOS_MAX_MODULES) {
-                fprintf(stderr, "Too many --lib arguments (max %d)\n", TALOS_MAX_MODULES);
-                return 1;
-            }
-            cli_libs[cli_lib_count++] = argv[++i];
-        } else if (strcmp(argv[i], "--width") == 0 && i + 1 < argc) {
-            m3_cfg.width = atoi(argv[++i]);
-        } else if (strcmp(argv[i], "--height") == 0 && i + 1 < argc) {
-            m3_cfg.height = atoi(argv[++i]);
-        } else if (strcmp(argv[i], "--dpi") == 0 && i + 1 < argc) {
-            cfg.display_dpi = atoi(argv[++i]);
-        } else if (strcmp(argv[i], "--title") == 0 && i + 1 < argc) {
-            m3_cfg.window_title = argv[++i];
-        } else if (strcmp(argv[i], "--package") == 0 && i + 1 < argc) {
-            cfg.package_name = argv[++i];
-        } else if (strcmp(argv[i], "--activity") == 0 && i + 1 < argc) {
-            cfg.activity_class = argv[++i];
-        } else if (strcmp(argv[i], "--device-model") == 0 && i + 1 < argc) {
-            dev_prof.model = argv[++i];
-        } else if (strcmp(argv[i], "--device-mfr") == 0 && i + 1 < argc) {
-            dev_prof.manufacturer = argv[++i];
-        } else if (strcmp(argv[i], "--device-hw") == 0 && i + 1 < argc) {
-            dev_prof.hardware = argv[++i];
-        } else if (strcmp(argv[i], "--gamepad-name") == 0 && i + 1 < argc) {
-            m5_cfg.gamepad_name = argv[++i];
-        } else if (strcmp(argv[i], "--rstick") == 0 && i + 1 < argc) {
-            const char *rm = argv[++i];
-            if (strcmp(rm, "rx_ry") == 0) {
-                m5_cfg.right_stick_mode = M5_RSTICK_RX_RY;
-            } else if (strcmp(rm, "z_rz") == 0) {
-                m5_cfg.right_stick_mode = M5_RSTICK_Z_RZ;
-            } else {
-                fprintf(stderr, "Unknown --rstick mode '%s' (expected z_rz or rx_ry)\n", rm);
-                return 1;
-            }
-        } else if (strcmp(argv[i], "--no-input") == 0) {
-            disable_input = 1;
-            use_m5 = 0;
-        } else if (strcmp(argv[i], "--controller-db") == 0 && i + 1 < argc) {
-            m5_cfg.controller_db_path = argv[++i];
-        } else if (strcmp(argv[i], "--deadzone") == 0 && i + 1 < argc) {
-            const char *dz_str = argv[++i];
-            char *endp = NULL;
-            float dz = strtof(dz_str, &endp);
-            if (endp == dz_str || *endp != '\0' || dz < 0.0f || dz > 0.5f) {
-                fprintf(stderr, "Invalid --deadzone value '%s' (expected float in [0.0, 0.5])\n", dz_str);
-                return 1;
-            }
-            m5_cfg.stick_deadzone = dz;
-        } else if (strcmp(argv[i], "--no-audio") == 0) {
-            m4_cfg.backend = M4_AUDIO_DISABLED;
-            use_m4 = 0;
-        } else if (strcmp(argv[i], "--mute") == 0) {
-            m4_cfg.muted = 1;
-        } else if (strcmp(argv[i], "--audio") == 0 && i + 1 < argc) {
-            const char *amode = argv[++i];
-            if (strcmp(amode, "auto") == 0) {
-                m4_cfg.backend = M4_AUDIO_AUTO;
-                if (use_m3) use_m4 = 1;
-            } else if (strcmp(amode, "live") == 0) {
-                m4_cfg.backend = M4_AUDIO_SDL2_LIVE;
-                if (use_m3) use_m4 = 1;
-            } else if (strcmp(amode, "dummy") == 0) {
-                m4_cfg.backend = M4_AUDIO_SDL2_DUMMY;
-                if (use_m3) use_m4 = 1;
-            } else if (strcmp(amode, "none") == 0) {
-                m4_cfg.backend = M4_AUDIO_DISABLED;
-                use_m4 = 0;
-            } else {
-                fprintf(stderr, "Unknown --audio mode: %s\n", amode);
-                return 1;
-            }
-        } else if (strcmp(argv[i], "--offscreen") == 0) {
-            m3_cfg.backend = M3_BACKEND_MESA_SURFACELESS;
-        } else if (strcmp(argv[i], "--sdl2") == 0) {
-            m3_cfg.backend = M3_BACKEND_SDL2;
-        } else if (strcmp(argv[i], "--fullscreen") == 0) {
-            m3_cfg.fullscreen = 1;
-        } else if (strcmp(argv[i], "--windowed") == 0) {
-            m3_cfg.fullscreen = 0;
-        } else if (strcmp(argv[i], "--gles2") == 0) {
-            m3_cfg.gles_major = 2;
-        } else if (strcmp(argv[i], "--gles3") == 0) {
-            m3_cfg.gles_major = 3;
-        } else if (strcmp(argv[i], "--no-vsync") == 0) {
-            m3_cfg.vsync = 0;
-        } else if (strcmp(argv[i], "--dump-frames") == 0 && i + 1 < argc) {
-            m3_cfg.dump_frames_dir = argv[++i];
-        } else if (strncmp(argv[i], "--dump-frames=", 14) == 0) {
-            m3_cfg.dump_frames_dir = argv[i] + 14;
-        } else if (strcmp(argv[i], "--apk") == 0 && i + 1 < argc) {
-            cfg.apk_path = argv[++i];
-        } else if (strcmp(argv[i], "--obb") == 0 && i + 1 < argc) {
-            cfg.obb_path = argv[++i];
-        } else if (strcmp(argv[i], "--assets-dir") == 0 && i + 1 < argc) {
-            cfg.assets_dir = argv[++i];
-        } else if (strcmp(argv[i], "--native-activity") == 0) {
-            cfg.runtime_mode = M2_RUNTIME_NATIVE_ACTIVITY;
-        } else if (strcmp(argv[i], "--data-dir") == 0 && i + 1 < argc) {
-            cfg.data_dir = argv[++i];
-        } else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
-            cfg.frames = atoi(argv[++i]);
-        } else if (strcmp(argv[i], "--dump-jni") == 0 && i + 1 < argc) {
-            cfg.dump_jni_path = argv[++i];
-        } else if (strcmp(argv[i], "--config") == 0 && i + 1 < argc) {
-            config_path = argv[++i];
-        } else if (strcmp(argv[i], "--generate-config") == 0 && i + 1 < argc) {
-            generate_config_path = argv[++i];
-        } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
-            print_usage(argv[0], profile);
-            return 0;
-        } else if (profile && profile->on_parse_arg) {
-            int consumed = profile->on_parse_arg(argc, argv, i, profile->user_data);
-            if (consumed > 0) {
-                i += consumed - 1;
-            } else if (consumed < 0) {
-                return 1;
-            } else if (argv[i][0] == '-') {
-                fprintf(stderr, "Unknown option: %s\n", argv[i]);
-                print_usage(argv[0], profile);
-                return 1;
-            } else {
-                cfg.lib_dir = argv[i];
-            }
-        } else if (argv[i][0] == '-') {
-            fprintf(stderr, "Unknown option: %s\n", argv[i]);
-            print_usage(argv[0], profile);
-            return 1;
-        } else {
-            size_t len = strlen(argv[i]);
-            if (len > 4 && (strcmp(argv[i] + len - 4, ".apk") == 0 ||
-                            strcmp(argv[i] + len - 4, ".APK") == 0)) {
-                apk_path_positional = argv[i];
-            } else if (len > 4 && (strcmp(argv[i] + len - 4, ".ini") == 0 ||
-                                   strcmp(argv[i] + len - 4, ".INI") == 0)) {
-                ini_path_positional = argv[i];
-            } else {
-                cfg.lib_dir = argv[i];
-                input_is_libdir = 1;
-            }
-        }
+    if (st != TALOS_CLI_OK) {
+        if (opts.want_usage) print_usage(argv[0], profile);
+        return 1;
     }
 
     /* APK / INI positional input: auto-detect and configure */
@@ -534,75 +296,75 @@ int talos_run_cli(int argc, char **argv, const talos_game_profile_t *profile) {
     char discovered_libs[TALOS_MAX_MODULES][128];
     size_t discovered_lib_count = 0;
 
-    if (!config_path && ini_path_positional) config_path = ini_path_positional;
-    if (apk_path_positional && !cfg.apk_path) cfg.apk_path = apk_path_positional;
+    if (!opts.config_path && opts.ini_path_positional) opts.config_path = opts.ini_path_positional;
+    if (opts.apk_path_positional && !opts.m2.apk_path) opts.m2.apk_path = opts.apk_path_positional;
 
     /* Auto-detect sidecar INI next to APK */
     char sidecar_ini[512] = "";
-    if (cfg.apk_path && !config_path) {
+    if (opts.m2.apk_path && !opts.config_path) {
         snprintf(sidecar_ini, sizeof(sidecar_ini), "%.*s.ini",
-                 (int)(strlen(cfg.apk_path) - 4), cfg.apk_path);
+                 (int)(strlen(opts.m2.apk_path) - 4), opts.m2.apk_path);
         if (access(sidecar_ini, R_OK) == 0) {
-            config_path = sidecar_ini;
+            opts.config_path = sidecar_ini;
         } else {
             /* Try <apk_dir>/talos.ini */
-            const char *slash = strrchr(cfg.apk_path, '/');
+            const char *slash = strrchr(opts.m2.apk_path, '/');
             if (slash) {
                 snprintf(sidecar_ini, sizeof(sidecar_ini), "%.*s/talos.ini",
-                         (int)(slash - cfg.apk_path), cfg.apk_path);
-                if (access(sidecar_ini, R_OK) == 0) config_path = sidecar_ini;
+                         (int)(slash - opts.m2.apk_path), opts.m2.apk_path);
+                if (access(sidecar_ini, R_OK) == 0) opts.config_path = sidecar_ini;
             }
         }
     }
 
-    if (config_path) {
-        if (talos_config_load(config_path, &tcfg) == 0) {
+    if (opts.config_path) {
+        if (talos_config_load(opts.config_path, &tcfg) == 0) {
             tcfg_loaded = 1;
-            printf("[CFG] Loaded config: %s\n", config_path);
-            if (tcfg.apk[0] && !cfg.apk_path) cfg.apk_path = tcfg.apk;
-            if (tcfg.data_dir[0]) cfg.data_dir = tcfg.data_dir;
-            if (tcfg.obb[0] && !cfg.obb_path) cfg.obb_path = tcfg.obb;
-            if (tcfg.package[0] && !cfg.package_name) cfg.package_name = tcfg.package;
-            if (tcfg.activity[0] && !cfg.activity_class) cfg.activity_class = tcfg.activity;
-            if (tcfg.version_code > 0) cfg.version_code = tcfg.version_code;
-            if (tcfg.version_name[0]) cfg.version_name = tcfg.version_name;
+            printf("[CFG] Loaded config: %s\n", opts.config_path);
+            if (tcfg.apk[0] && !opts.m2.apk_path) opts.m2.apk_path = tcfg.apk;
+            if (tcfg.data_dir[0]) opts.m2.data_dir = tcfg.data_dir;
+            if (tcfg.obb[0] && !opts.m2.obb_path) opts.m2.obb_path = tcfg.obb;
+            if (tcfg.package[0] && !opts.m2.package_name) opts.m2.package_name = tcfg.package;
+            if (tcfg.activity[0] && !opts.m2.activity_class) opts.m2.activity_class = tcfg.activity;
+            if (tcfg.version_code > 0) opts.m2.version_code = tcfg.version_code;
+            if (tcfg.version_name[0]) opts.m2.version_name = tcfg.version_name;
             if (tcfg.runtime_mode[0]) {
                 if (strcmp(tcfg.runtime_mode, "native_activity") == 0)
-                    cfg.runtime_mode = M2_RUNTIME_NATIVE_ACTIVITY;
+                    opts.m2.runtime_mode = M2_RUNTIME_NATIVE_ACTIVITY;
                 else if (strcmp(tcfg.runtime_mode, "unity") == 0)
-                    cfg.runtime_mode = M2_RUNTIME_UNITY;
+                    opts.m2.runtime_mode = M2_RUNTIME_UNITY;
             }
-            if (tcfg.width > 0) m3_cfg.width = tcfg.width;
-            if (tcfg.height > 0) m3_cfg.height = tcfg.height;
-            if (tcfg.dpi > 0) cfg.display_dpi = tcfg.dpi;
-            if (tcfg.gles == 2 || tcfg.gles == 3) m3_cfg.gles_major = tcfg.gles;
-            if (tcfg.frames >= 0 && tcfg.frames != 0) cfg.frames = tcfg.frames;
-            if (tcfg.assets_dir[0]) cfg.assets_dir = tcfg.assets_dir;
-            if (tcfg.il2cpp_lib[0]) cfg.il2cpp_lib_name = tcfg.il2cpp_lib;
-            if (tcfg.device_model[0]) dev_prof.model = tcfg.device_model;
-            if (tcfg.device_manufacturer[0]) dev_prof.manufacturer = tcfg.device_manufacturer;
-            if (tcfg.device_hardware[0]) dev_prof.hardware = tcfg.device_hardware;
-            if (tcfg.device_abi[0]) dev_prof.abi = tcfg.device_abi;
-            if (tcfg.sdk_int > 0) dev_prof.sdk_int = tcfg.sdk_int;
+            if (tcfg.width > 0) opts.m3.width = tcfg.width;
+            if (tcfg.height > 0) opts.m3.height = tcfg.height;
+            if (tcfg.dpi > 0) opts.m2.display_dpi = tcfg.dpi;
+            if (tcfg.gles == 2 || tcfg.gles == 3) opts.m3.gles_major = tcfg.gles;
+            if (tcfg.frames >= 0 && tcfg.frames != 0) opts.m2.frames = tcfg.frames;
+            if (tcfg.assets_dir[0]) opts.m2.assets_dir = tcfg.assets_dir;
+            if (tcfg.il2cpp_lib[0]) opts.m2.il2cpp_lib_name = tcfg.il2cpp_lib;
+            if (tcfg.device_model[0]) opts.device.model = tcfg.device_model;
+            if (tcfg.device_manufacturer[0]) opts.device.manufacturer = tcfg.device_manufacturer;
+            if (tcfg.device_hardware[0]) opts.device.hardware = tcfg.device_hardware;
+            if (tcfg.device_abi[0]) opts.device.abi = tcfg.device_abi;
+            if (tcfg.sdk_int > 0) opts.device.sdk_int = tcfg.sdk_int;
 
             /* Merge [jni.deny] prefixes and [jni.settings] with profile defaults. */
             merged_deny_count = 0;
-            if (cfg.denied_class_prefixes) {
-                for (size_t i = 0; i < cfg.denied_class_prefix_count &&
+            if (opts.m2.denied_class_prefixes) {
+                for (size_t i = 0; i < opts.m2.denied_class_prefix_count &&
                                    merged_deny_count < sizeof(merged_deny) / sizeof(merged_deny[0]); i++)
-                    merged_deny[merged_deny_count++] = cfg.denied_class_prefixes[i];
+                    merged_deny[merged_deny_count++] = opts.m2.denied_class_prefixes[i];
             }
             for (size_t i = 0; i < tcfg.deny_count &&
                                merged_deny_count < sizeof(merged_deny) / sizeof(merged_deny[0]); i++)
                 merged_deny[merged_deny_count++] = tcfg.deny_prefixes[i];
-            cfg.denied_class_prefixes = merged_deny_count ? merged_deny : NULL;
-            cfg.denied_class_prefix_count = merged_deny_count;
+            opts.m2.denied_class_prefixes = merged_deny_count ? merged_deny : NULL;
+            opts.m2.denied_class_prefix_count = merged_deny_count;
 
             merged_settings_count = 0;
-            if (cfg.extra_settings) {
-                for (size_t i = 0; i < cfg.extra_setting_count &&
+            if (opts.m2.extra_settings) {
+                for (size_t i = 0; i < opts.m2.extra_setting_count &&
                                    merged_settings_count < sizeof(merged_settings) / sizeof(merged_settings[0]); i++)
-                    merged_settings[merged_settings_count++] = cfg.extra_settings[i];
+                    merged_settings[merged_settings_count++] = opts.m2.extra_settings[i];
             }
             for (size_t i = 0; i < tcfg.settings_count &&
                                merged_settings_count < sizeof(merged_settings) / sizeof(merged_settings[0]); i++) {
@@ -629,29 +391,29 @@ int talos_run_cli(int argc, char **argv, const talos_game_profile_t *profile) {
                 }
                 merged_settings[merged_settings_count++] = s;
             }
-            cfg.extra_settings = merged_settings_count ? merged_settings : NULL;
-            cfg.extra_setting_count = merged_settings_count;
+            opts.m2.extra_settings = merged_settings_count ? merged_settings : NULL;
+            opts.m2.extra_setting_count = merged_settings_count;
         } else {
-            fprintf(stderr, "[CFG] FAIL loading config: %s\n", config_path);
+            fprintf(stderr, "[CFG] FAIL loading config: %s\n", opts.config_path);
             return 1;
         }
     }
 
-    if (cfg.apk_path && !cfg.lib_dir) {
-        if (apk_inspect_archive(cfg.apk_path, &manifest) != 0) {
-            fprintf(stderr, "[APK] FAIL inspecting %s\n", cfg.apk_path);
+    if (opts.m2.apk_path && !opts.m2.lib_dir) {
+        if (apk_inspect_archive(opts.m2.apk_path, &manifest) != 0) {
+            fprintf(stderr, "[APK] FAIL inspecting %s\n", opts.m2.apk_path);
             return 1;
         }
         printf("[APK] package=%s version=%d activity=%s engine=%d abi=%s\n",
                manifest.package_name, manifest.version_code,
                manifest.activity_class, (int)manifest.engine_kind, manifest.selected_abi);
 
-        if (!cfg.package_name || strcmp(cfg.package_name, "com.example.app") == 0)
-            cfg.package_name = manifest.package_name;
-        if (!cfg.activity_class && manifest.activity_class[0])
-            cfg.activity_class = manifest.activity_class;
-        if (manifest.version_code > 0 && cfg.version_code <= 0)
-            cfg.version_code = manifest.version_code;
+        if (!opts.m2.package_name || strcmp(opts.m2.package_name, "com.example.app") == 0)
+            opts.m2.package_name = manifest.package_name;
+        if (!opts.m2.activity_class && manifest.activity_class[0])
+            opts.m2.activity_class = manifest.activity_class;
+        if (manifest.version_code > 0 && opts.m2.version_code <= 0)
+            opts.m2.version_code = manifest.version_code;
 
         if (manifest.engine_kind == APK_ENGINE_SDL) {
             fprintf(stderr, "[APK] Detected SDLActivity / libSDL2.so — not yet supported.\n");
@@ -659,67 +421,67 @@ int talos_run_cli(int argc, char **argv, const talos_game_profile_t *profile) {
             return 1;
         }
         if (manifest.engine_kind == APK_ENGINE_NATIVE_ACTIVITY &&
-            cfg.runtime_mode != M2_RUNTIME_NATIVE_ACTIVITY) {
-            cfg.runtime_mode = M2_RUNTIME_NATIVE_ACTIVITY;
+            opts.m2.runtime_mode != M2_RUNTIME_NATIVE_ACTIVITY) {
+            opts.m2.runtime_mode = M2_RUNTIME_NATIVE_ACTIVITY;
         }
 
-        if (apk_extract_libs_cached(cfg.apk_path, cfg.data_dir, &manifest,
+        if (apk_extract_libs_cached(opts.m2.apk_path, opts.m2.data_dir, &manifest,
                                     extracted_lib_dir, sizeof(extracted_lib_dir),
                                     discovered_libs, TALOS_MAX_MODULES, &discovered_lib_count) != 0) {
             fprintf(stderr, "[APK] FAIL extracting libraries\n");
             if (tcfg_loaded) talos_config_free(&tcfg);
             return 1;
         }
-        cfg.lib_dir = extracted_lib_dir;
+        opts.m2.lib_dir = extracted_lib_dir;
 
-        if (!cfg.obb_path) {
+        if (!opts.m2.obb_path) {
             char obb_buf[512];
-            if (apk_find_obb(cfg.apk_path, &manifest, obb_buf, sizeof(obb_buf)) == 0) {
+            if (apk_find_obb(opts.m2.apk_path, &manifest, obb_buf, sizeof(obb_buf)) == 0) {
                 static char s_obb_path[512];
                 size_t olen = strlen(obb_buf);
                 if (olen >= sizeof(s_obb_path)) olen = sizeof(s_obb_path) - 1;
                 memcpy(s_obb_path, obb_buf, olen);
                 s_obb_path[olen] = '\0';
-                cfg.obb_path = s_obb_path;
-                printf("[APK] Found OBB: %s\n", cfg.obb_path);
+                opts.m2.obb_path = s_obb_path;
+                printf("[APK] Found OBB: %s\n", opts.m2.obb_path);
             }
         }
 
         /* Default to full M5 runtime for APK launches */
-        if (!use_m2 && !input_is_libdir && !force_m1_only) {
-            use_m2 = 1; use_m3 = 1;
-            if (m4_cfg.backend != M4_AUDIO_DISABLED) use_m4 = 1;
-            if (!disable_input) use_m5 = 1;
-            if (cfg.frames == 5) cfg.frames = 0;
+        if (!opts.use_m2 && !opts.input_is_libdir && !opts.force_m1_only) {
+            opts.use_m2 = 1; opts.use_m3 = 1;
+            if (opts.m4.backend != M4_AUDIO_DISABLED) opts.use_m4 = 1;
+            if (!opts.disable_input) opts.use_m5 = 1;
+            if (opts.m2.frames == 5) opts.m2.frames = 0;
         }
     }
 
-    if (!cfg.lib_dir && use_m2 && profile && profile->default_lib_dir &&
+    if (!opts.m2.lib_dir && opts.use_m2 && profile && profile->default_lib_dir &&
         access(profile->default_lib_dir, R_OK) == 0) {
-        cfg.lib_dir = profile->default_lib_dir;
+        opts.m2.lib_dir = profile->default_lib_dir;
     }
-    if (!cfg.lib_dir) {
+    if (!opts.m2.lib_dir) {
         print_usage(argv[0], profile);
         return 1;
     }
 
-    if (use_m2 && profile) {
-        if (!cfg.apk_path && profile->default_apk_path && access(profile->default_apk_path, R_OK) == 0) {
-            cfg.apk_path = profile->default_apk_path;
+    if (opts.use_m2 && profile) {
+        if (!opts.m2.apk_path && profile->default_apk_path && access(profile->default_apk_path, R_OK) == 0) {
+            opts.m2.apk_path = profile->default_apk_path;
         }
-        if (!cfg.obb_path && profile->default_obb_path && access(profile->default_obb_path, R_OK) == 0) {
-            cfg.obb_path = profile->default_obb_path;
+        if (!opts.m2.obb_path && profile->default_obb_path && access(profile->default_obb_path, R_OK) == 0) {
+            opts.m2.obb_path = profile->default_obb_path;
         }
     }
 
-    cfg.display_width = m3_cfg.width;
-    cfg.display_height = m3_cfg.height;
+    opts.m2.display_width = opts.m3.width;
+    opts.m2.display_height = opts.m3.height;
 
     /* Wire config-driven JNI hooks and generate-config trace */
-    cfg.generate_config_path = generate_config_path;
+    opts.m2.generate_config_path = opts.generate_config_path;
     if (tcfg_loaded && tcfg.hook_count > 0) {
-        cfg.jni_hooks = tcfg.hooks;
-        cfg.jni_hook_count = tcfg.hook_count;
+        opts.m2.jni_hooks = tcfg.hooks;
+        opts.m2.jni_hook_count = tcfg.hook_count;
     }
 
     /* Sort discovered libs by DT_NEEDED dependencies */
@@ -744,9 +506,9 @@ int talos_run_cli(int argc, char **argv, const talos_game_profile_t *profile) {
     size_t lib_count = sizeof(k_default_unity_libs) / sizeof(k_default_unity_libs[0]);
     const char *cfg_lib_ptrs[TALOS_MAX_MODULES];
     const char *disc_lib_ptrs[TALOS_MAX_MODULES];
-    if (cli_lib_count > 0) {
-        lib_names = cli_libs;
-        lib_count = cli_lib_count;
+    if (opts.cli_lib_count > 0) {
+        lib_names = opts.cli_libs;
+        lib_count = opts.cli_lib_count;
     } else if (tcfg_loaded && tcfg.order_count > 0) {
         for (size_t i = 0; i < tcfg.order_count && i < TALOS_MAX_MODULES; i++)
             cfg_lib_ptrs[i] = tcfg.order[i];
@@ -768,12 +530,12 @@ int talos_run_cli(int argc, char **argv, const talos_game_profile_t *profile) {
         if (strchr(lib_names[i], '/')) {
             snprintf(mod_paths[i], sizeof(mod_paths[i]), "%s", lib_names[i]);
         } else {
-            snprintf(mod_paths[i], sizeof(mod_paths[i]), "%s/%s", cfg.lib_dir, lib_names[i]);
+            snprintf(mod_paths[i], sizeof(mod_paths[i]), "%s/%s", opts.m2.lib_dir, lib_names[i]);
         }
     }
 
-    if (use_m3) {
-        if (m3_graphics_init(&m3_cfg) != 0) {
+    if (opts.use_m3) {
+        if (m3_graphics_init(&opts.m3) != 0) {
             fprintf(stderr, "[M3] FAIL initializing graphics backend\n");
             return 1;
         }
@@ -784,60 +546,60 @@ int talos_run_cli(int argc, char **argv, const talos_game_profile_t *profile) {
             m3_graphics_shutdown();
             return 1;
         }
-        cfg.use_external_egl = 1;
-        cfg.on_frame_poll = m3_graphics_poll_events;
-        cfg.get_swap_count = m3_graphics_get_swap_count;
-        cfg.get_draw_count = m3_graphics_get_draw_count;
-        ndk_native_window_set_size(m3_cfg.width, m3_cfg.height);
+        opts.m2.use_external_egl = 1;
+        opts.m2.on_frame_poll = m3_graphics_poll_events;
+        opts.m2.get_swap_count = m3_graphics_get_swap_count;
+        opts.m2.get_draw_count = m3_graphics_get_draw_count;
+        ndk_native_window_set_size(opts.m3.width, opts.m3.height);
         printf("[M3] Graphics ready: backend=%s renderer=\"%s\" version=\"%s\" (%dx%d)\n",
                m3_graphics_get_backend_name(), m3_graphics_get_renderer_string(),
-               m3_graphics_get_version_string(), m3_cfg.width, m3_cfg.height);
+               m3_graphics_get_version_string(), opts.m3.width, opts.m3.height);
     }
 
-    if (use_m4) {
-        if (m4_audio_init(&m4_cfg) != 0) {
+    if (opts.use_m4) {
+        if (m4_audio_init(&opts.m4) != 0) {
             fprintf(stderr, "[M4] FAIL initializing OpenSL ES / SDL2 audio backend\n");
-            if (use_m3) m3_graphics_shutdown();
+            if (opts.use_m3) m3_graphics_shutdown();
             return 1;
         }
         printf("[M4] Audio ready: driver=%s rate=%dHz ch=%d muted=%d\n",
-               m4_audio_get_driver_name(), m4_cfg.sample_rate_hz, m4_cfg.channels, m4_cfg.muted);
+               m4_audio_get_driver_name(), opts.m4.sample_rate_hz, opts.m4.channels, opts.m4.muted);
     }
 
-    if (use_m5) {
-        m5_cfg.width = m3_cfg.width;
-        m5_cfg.height = m3_cfg.height;
-        if (!m5_cfg.controller_db_path && access("./gamecontrollerdb.txt", R_OK) == 0) {
-            m5_cfg.controller_db_path = "./gamecontrollerdb.txt";
+    if (opts.use_m5) {
+        opts.m5.width = opts.m3.width;
+        opts.m5.height = opts.m3.height;
+        if (!opts.m5.controller_db_path && access("./gamecontrollerdb.txt", R_OK) == 0) {
+            opts.m5.controller_db_path = "./gamecontrollerdb.txt";
         }
-        if (m5_input_init(&m5_cfg) != 0) {
+        if (m5_input_init(&opts.m5) != 0) {
             fprintf(stderr, "[M5] FAIL initializing SDL2 GameController/Input backend\n");
-            if (use_m4) m4_audio_shutdown();
-            if (use_m3) m3_graphics_shutdown();
+            if (opts.use_m4) m4_audio_shutdown();
+            if (opts.use_m3) m3_graphics_shutdown();
             return 1;
         }
-        cfg.on_frame_poll = m5_input_poll_sdl_events;
-        cfg.pop_input_event = m5_input_pop_event;
-        cfg.pop_focus_event = m5_input_pop_focus_event;
-        cfg.is_gamepad_present = m5_input_is_gamepad_present;
-        cfg.get_gamepad_name = m5_input_get_gamepad_name;
-        cfg.on_input_injected = m5_input_notify_injected;
+        opts.m2.on_frame_poll = m5_input_poll_sdl_events;
+        opts.m2.pop_input_event = m5_input_pop_event;
+        opts.m2.pop_focus_event = m5_input_pop_focus_event;
+        opts.m2.is_gamepad_present = m5_input_is_gamepad_present;
+        opts.m2.get_gamepad_name = m5_input_get_gamepad_name;
+        opts.m2.on_input_injected = m5_input_notify_injected;
         printf("[M5] Input ready: controllers=%d virtual_gamepad=%d preset=\"%s\"\n",
-               m5_input_get_controller_count(), m5_cfg.virtual_gamepad,
+               m5_input_get_controller_count(), opts.m5.virtual_gamepad,
                m5_input_get_gamepad_name(1));
     }
 
-    int jni_rc = use_m2 ? jni_m2_init(&cfg) : jni_bridge_init();
+    int jni_rc = opts.use_m2 ? jni_m2_init(&opts.m2) : jni_bridge_init();
     if (jni_rc != 0) {
         fprintf(stderr, "[%s] Failed to initialize libjnivm bridge\n",
-                use_m5 ? "M5" : (use_m4 ? "M4" : (use_m3 ? "M3" : (use_m2 ? "M2" : "M1"))));
-        if (use_m5) m5_input_shutdown();
-        if (use_m4) m4_audio_shutdown();
-        if (use_m3) m3_graphics_shutdown();
+                opts.use_m5 ? "M5" : (opts.use_m4 ? "M4" : (opts.use_m3 ? "M3" : (opts.use_m2 ? "M2" : "M1"))));
+        if (opts.use_m5) m5_input_shutdown();
+        if (opts.use_m4) m4_audio_shutdown();
+        if (opts.use_m3) m3_graphics_shutdown();
         return 1;
     }
 
-    if (!use_m2) {
+    if (!opts.use_m2) {
         size_t n_egl = 0;
         const so_default_dynlib *m2_egl = egl_gles_m2_get_entries(&n_egl);
         (void)talos_dynlib_register(m2_egl, n_egl);
@@ -865,8 +627,8 @@ int talos_run_cli(int argc, char **argv, const talos_game_profile_t *profile) {
         }
     }
 
-    const char *tag = use_m5 ? "M5" : (use_m4 ? "M4" : (use_m3 ? "M3" : (use_m2 ? "M2" : "M1")));
-    if (use_m2) {
+    const char *tag = opts.use_m5 ? "M5" : (opts.use_m4 ? "M4" : (opts.use_m3 ? "M3" : (opts.use_m2 ? "M2" : "M1")));
+    if (opts.use_m2) {
         abi_reset_storage_stats();
     }
     for (size_t i = 0; i < lib_count; i++) {
@@ -877,7 +639,7 @@ int talos_run_cli(int argc, char **argv, const talos_game_profile_t *profile) {
             so_finalize_protections(&mods[i]) != 0) {
             fprintf(stderr, "[%s] FAIL loading/resolving %s\n", tag, mod_paths[i]);
             if (wd_env) alarm(0);
-            cleanup_all(mods, (int)(i + 1), use_m2, use_m3, use_m4, use_m5);
+            cleanup_all(mods, (int)(i + 1), opts.use_m2, opts.use_m3, opts.use_m4, opts.use_m5);
             return 2;
         }
         g_trace_mods[i] = &mods[i];
@@ -894,15 +656,15 @@ int talos_run_cli(int argc, char **argv, const talos_game_profile_t *profile) {
     }
 
     int rc = 0;
-    if (use_m2) {
-        rc = jni_m2_boot_and_run(mods, lib_count, &cfg) == 0 ? 0 : 6;
+    if (opts.use_m2) {
+        rc = jni_m2_boot_and_run(mods, lib_count, &opts.m2) == 0 ? 0 : 6;
         if (rc == 0) {
             int rendered = jni_m2_get_rendered_frames();
             uint64_t vm_rss_kb = 0, vm_hwm_kb = 0;
             uint64_t obb_ops = 0, data_ops = 0, xlat_hits = 0;
             m4_read_process_memory_kb(&vm_rss_kb, &vm_hwm_kb);
             abi_get_storage_stats(&obb_ops, &data_ops, &xlat_hits);
-            if (use_m4) {
+            if (opts.use_m4) {
                 m4_audio_stats_t ast;
                 m4_audio_get_stats(&ast);
                 printf("[M4] Audio: driver=%s enqueues=%u cbs=%u played=%lluB peak=%d underruns=%u\n",
@@ -913,18 +675,18 @@ int talos_run_cli(int argc, char **argv, const talos_game_profile_t *profile) {
                        (unsigned long long)xlat_hits,
                        (double)vm_rss_kb / 1024.0, (double)vm_hwm_kb / 1024.0);
             }
-            if (use_m5) {
+            if (opts.use_m5) {
                 m5_input_stats_t ist;
                 m5_input_get_stats(&ist);
                 printf("[M5] Input: controllers=%u polled=%u keys=%u motions=%u touch=%u injected=%u\n",
                        ist.controller_count, ist.sdl_events_polled, ist.key_events_queued,
                        ist.motion_events_queued, ist.touch_events_queued, ist.events_injected);
             }
-            if (use_m3) {
+            if (opts.use_m3) {
                 printf("[%s] PASS: %s boot + %d live GLES frame(s) succeeded "
                        "(backend=%s, renderer=\"%s\", swaps=%u, draws=%u)!\n",
-                       use_m5 ? "M5" : (use_m4 ? "M4" : "M3"),
-                       cfg.runtime_mode == M2_RUNTIME_NATIVE_ACTIVITY ? "NativeActivity" : "UnityPlayer",
+                       opts.use_m5 ? "M5" : (opts.use_m4 ? "M4" : "M3"),
+                       opts.m2.runtime_mode == M2_RUNTIME_NATIVE_ACTIVITY ? "NativeActivity" : "UnityPlayer",
                        rendered, m3_graphics_get_backend_name(),
                        m3_graphics_get_renderer_string(),
                        m3_graphics_get_swap_count(), m3_graphics_get_draw_count());
@@ -940,8 +702,8 @@ int talos_run_cli(int argc, char **argv, const talos_game_profile_t *profile) {
     if (wd_env) {
         alarm(0);
     }
-    cleanup_all(mods, (int)lib_count, use_m2, use_m3, use_m4, use_m5);
-    if (use_m2 && !talos_native_activity_did_exit()) {
+    cleanup_all(mods, (int)lib_count, opts.use_m2, opts.use_m3, opts.use_m4, opts.use_m5);
+    if (opts.use_m2 && !talos_native_activity_did_exit()) {
         talos_jni_trace_flush_to_file();
         if (tcfg_loaded) talos_config_free(&tcfg);
         fflush(stdout);
