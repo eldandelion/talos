@@ -1831,6 +1831,122 @@ static void test_dynamic_jni_hooks_and_trace_gen(void) {
     std::printf("[PASS] test_dynamic_jni_hooks_and_trace_gen\n");
 }
 
+/* ------------------------------------------------------------------ */
+/* Test 8: argN passthrough return specs                               */
+/* ------------------------------------------------------------------ */
+
+static void test_arg_passthrough_return_specs(void) {
+    std::string tmp = make_temp_dir("talos_jnigen_arg_test");
+    std::string data_dir = tmp + "/data";
+    std::string apk_path = tmp + "/arg.apk";
+    write_file(apk_path, "dummy apk path");
+
+    const char *kHooks = "com/example/ArgHooks";
+    std::vector<talos_jni_hook_entry_t> hooks;
+    hooks.push_back(make_hook(TALOS_HOOK_STATIC_METHOD, kHooks, "pickInt", "(II)I", "arg2"));
+    hooks.push_back(make_hook(TALOS_HOOK_STATIC_METHOD, kHooks, "pickBool", "(IZ)Z", "arg2"));
+    hooks.push_back(make_hook(TALOS_HOOK_STATIC_METHOD, kHooks, "pickStr",
+                              "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", "arg2"));
+    hooks.push_back(make_hook(TALOS_HOOK_STATIC_METHOD, kHooks, "pickObj",
+                              "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", "arg1"));
+    hooks.push_back(make_hook(TALOS_HOOK_STATIC_METHOD, kHooks, "pickFloat", "(IF)F", "arg2"));
+    hooks.push_back(make_hook(TALOS_HOOK_STATIC_METHOD, kHooks, "pickOob", "(II)I", "arg3"));
+    hooks.push_back(make_hook(TALOS_HOOK_METHOD, "android/util/DisplayMetrics", "pickInstInt",
+                              "(II)I", "arg2"));
+    hooks.push_back(make_hook(TALOS_HOOK_STATIC_FIELD, kHooks, "argField", "I", "arg1"));
+
+    m2_config_t cfg{};
+    cfg.data_dir = data_dir.c_str();
+    cfg.apk_path = apk_path.c_str();
+    cfg.package_name = "com.test.arg";
+    cfg.activity_class = "com.test.arg.MainActivity";
+    cfg.frames = 1;
+    cfg.jni_hooks = hooks.data();
+    cfg.jni_hook_count = hooks.size();
+
+    TEST_CHECK(jni_m2_init(&cfg) == 0);
+    JNIEnv *jenv = (JNIEnv *)jni_m2_get_jnienv_softfp();
+    TEST_CHECK(jenv != nullptr);
+
+    jclass cls = jenv->FindClass(kHooks);
+    TEST_CHECK(cls != nullptr);
+
+    jmethodID m_int = jenv->GetStaticMethodID(cls, "pickInt", "(II)I");
+    TEST_CHECK(m_int != nullptr);
+    TEST_CHECK(jenv->CallStaticIntMethod(cls, m_int, (jint)7, (jint)42) == 42);
+
+    jmethodID m_bool = jenv->GetStaticMethodID(cls, "pickBool", "(IZ)Z");
+    TEST_CHECK(m_bool != nullptr);
+    TEST_CHECK(jenv->CallStaticBooleanMethod(cls, m_bool, (jint)1, JNI_TRUE) == JNI_TRUE);
+    TEST_CHECK(jenv->CallStaticBooleanMethod(cls, m_bool, (jint)1, JNI_FALSE) == JNI_FALSE);
+
+    jmethodID m_str = jenv->GetStaticMethodID(cls, "pickStr",
+                                              "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
+    TEST_CHECK(m_str != nullptr);
+    {
+        jstring first = jenv->NewStringUTF("first");
+        jstring second = jenv->NewStringUTF("second");
+        auto res = (jstring)jenv->CallStaticObjectMethod(cls, m_str, first, second);
+        TEST_CHECK(res != nullptr);
+        const char *cs = res ? jenv->GetStringUTFChars(res, nullptr) : nullptr;
+        TEST_CHECK(cs != nullptr && std::strcmp(cs, "second") == 0);
+        if (cs) jenv->ReleaseStringUTFChars(res, cs);
+    }
+
+    jmethodID m_obj = jenv->GetStaticMethodID(cls, "pickObj",
+                                              "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;");
+    TEST_CHECK(m_obj != nullptr);
+    {
+        jstring first = jenv->NewStringUTF("first");
+        jstring second = jenv->NewStringUTF("second");
+        auto res = (jstring)jenv->CallStaticObjectMethod(cls, m_obj, first, second);
+        TEST_CHECK(res != nullptr);
+        const char *cs = res ? jenv->GetStringUTFChars(res, nullptr) : nullptr;
+        TEST_CHECK(cs != nullptr && std::strcmp(cs, "first") == 0);
+        if (cs) jenv->ReleaseStringUTFChars(res, cs);
+    }
+
+    typedef uint32_t (ABI_SOFTFP *call_static_float_a_fn)(JNIEnv *, jclass, jmethodID, jvalue *);
+    jmethodID m_float = jenv->GetStaticMethodID(cls, "pickFloat", "(IF)F");
+    TEST_CHECK(m_float != nullptr);
+    {
+        jvalue args[2]{};
+        args[0].i = 3;
+        args[1].f = 1.25f;
+        auto fn = load_jni_fn<call_static_float_a_fn>(
+            (void *)jenv->functions->CallStaticFloatMethodA);
+        uint32_t bits = fn(jenv, cls, m_float, args);
+        float got = 0.0f;
+        std::memcpy(&got, &bits, sizeof(got));
+        TEST_CHECK(std::fabs(got - 1.25f) < 1e-5f);
+    }
+
+    jmethodID m_oob = jenv->GetStaticMethodID(cls, "pickOob", "(II)I");
+    TEST_CHECK(m_oob != nullptr);
+    TEST_CHECK(jenv->CallStaticIntMethod(cls, m_oob, (jint)11, (jint)22) == 0);
+
+    /* Instance method: argN excludes `this` and passes the 2nd declared param. */
+    jclass dm_cls = jenv->FindClass("android/util/DisplayMetrics");
+    TEST_CHECK(dm_cls != nullptr);
+    jmethodID dm_ctor = jenv->GetMethodID(dm_cls, "<init>", "()V");
+    TEST_CHECK(dm_ctor != nullptr);
+    jobject dm = jenv->NewObject(dm_cls, dm_ctor);
+    TEST_CHECK(dm != nullptr);
+    jmethodID m_inst = jenv->GetMethodID(dm_cls, "pickInstInt", "(II)I");
+    TEST_CHECK(m_inst != nullptr);
+    TEST_CHECK(jenv->CallIntMethod(dm, m_inst, (jint)7, (jint)42) == 42);
+
+    /* Field hook with argN: warns and returns the type default. */
+    jfieldID f_arg = jenv->GetStaticFieldID(cls, "argField", "I");
+    TEST_CHECK(f_arg != nullptr);
+    TEST_CHECK(jenv->GetStaticIntField(cls, f_arg) == 0);
+
+    jni_m2_shutdown();
+    talos_jni_trace_reset();
+    rm_rf_dir(tmp.c_str());
+    std::printf("[PASS] test_arg_passthrough_return_specs\n");
+}
+
 int main(void) {
     test_talos_zip_and_ndk_asset();
     test_axml_utf8_and_utf16_manifest();
@@ -1839,6 +1955,7 @@ int main(void) {
     test_dt_needed_topological_sort();
     test_talos_config_ini();
     test_dynamic_jni_hooks_and_trace_gen();
-    std::printf("[PASS] test_apk_config: all 7 tests passed\n");
+    test_arg_passthrough_return_specs();
+    std::printf("[PASS] test_apk_config: all 8 tests passed\n");
     return 0;
 }

@@ -2,6 +2,7 @@
 #include "loader/abi_bionic.h"
 #include "loader/abi_functions.h"
 #include "loader/jni_and_stubs.h"
+#include "loader/m4_sound.h"
 #include "loader/ndk_runtime.h"
 #include "loader/talos_jni_runtime.hpp"
 
@@ -438,6 +439,8 @@ int talos_runtime_init(talos_runtime_ctx_t *ctx) {
         ctx->stages |= TALOS_STAGE_M4;
         printf("[M4] Audio ready: driver=%s rate=%dHz ch=%d muted=%d\n",
                m4_audio_get_driver_name(), opts->m4.sample_rate_hz, opts->m4.channels, opts->m4.muted);
+        m4_sound_set_sources(opts->m2.assets_dir ? opts->m2.assets_dir : NULL,
+                             opts->m2.apk_path ? opts->m2.apk_path : NULL);
     }
 
     if (opts->use_m5) {

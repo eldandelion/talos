@@ -4,6 +4,7 @@
 #include "loader/m2_runtime.h"
 #include "loader/m3_graphics.h"
 #include "loader/m4_audio.h"
+#include "loader/m4_sound.h"
 #include "loader/so_util.h"
 #include "test_util.h"
 
@@ -19,6 +20,8 @@
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
+#include <vector>
+#include <zlib.h>
 
 namespace {
 
@@ -461,11 +464,315 @@ void test_storage_redirection_and_shared_prefs_persistence(void) {
     std::printf("[PASS] test_storage_redirection_and_shared_prefs_persistence\n");
 }
 
+static void append_le16(std::vector<uint8_t> &v, uint16_t x) {
+    v.push_back((uint8_t)(x & 0xffu));
+    v.push_back((uint8_t)((x >> 8) & 0xffu));
+}
+
+static void append_le32(std::vector<uint8_t> &v, uint32_t x) {
+    v.push_back((uint8_t)(x & 0xffu));
+    v.push_back((uint8_t)((x >> 8) & 0xffu));
+    v.push_back((uint8_t)((x >> 16) & 0xffu));
+    v.push_back((uint8_t)((x >> 24) & 0xffu));
+}
+
+/* Minimal single-entry STORE zip (LFH + CDH + EOCD) for APK asset lookup tests. */
+static void make_store_zip(const std::string &zip_path, const std::string &entry_name,
+                           const std::vector<uint8_t> &data) {
+    const uint16_t name_len = (uint16_t)entry_name.size();
+    const uint32_t data_size = (uint32_t)data.size();
+    const uint32_t crc = (uint32_t)crc32(0L, data.empty() ? Z_NULL : data.data(), data_size);
+
+    std::vector<uint8_t> zip;
+    const uint32_t lfh_off = (uint32_t)zip.size();
+    append_le32(zip, 0x04034b50u);
+    append_le16(zip, 20);
+    append_le16(zip, 0);
+    append_le16(zip, 0);
+    append_le16(zip, 0);
+    append_le16(zip, 0);
+    append_le32(zip, crc);
+    append_le32(zip, data_size);
+    append_le32(zip, data_size);
+    append_le16(zip, name_len);
+    append_le16(zip, 0);
+    zip.insert(zip.end(), entry_name.begin(), entry_name.end());
+    zip.insert(zip.end(), data.begin(), data.end());
+
+    const uint32_t cd_off = (uint32_t)zip.size();
+    append_le32(zip, 0x02014b50u);
+    append_le16(zip, 20);
+    append_le16(zip, 20);
+    append_le16(zip, 0);
+    append_le16(zip, 0);
+    append_le16(zip, 0);
+    append_le16(zip, 0);
+    append_le32(zip, crc);
+    append_le32(zip, data_size);
+    append_le32(zip, data_size);
+    append_le16(zip, name_len);
+    append_le16(zip, 0);
+    append_le16(zip, 0);
+    append_le16(zip, 0);
+    append_le16(zip, 0);
+    append_le32(zip, 0);
+    append_le32(zip, lfh_off);
+    zip.insert(zip.end(), entry_name.begin(), entry_name.end());
+    const uint32_t cd_size = (uint32_t)zip.size() - cd_off;
+
+    append_le32(zip, 0x06054b50u);
+    append_le16(zip, 0);
+    append_le16(zip, 0);
+    append_le16(zip, 1);
+    append_le16(zip, 1);
+    append_le32(zip, cd_size);
+    append_le32(zip, cd_off);
+    append_le16(zip, 0);
+
+    FILE *fp = std::fopen(zip_path.c_str(), "wb");
+    TEST_CHECK(fp != nullptr);
+    TEST_CHECK(std::fwrite(zip.data(), 1, zip.size(), fp) == zip.size());
+    std::fclose(fp);
+}
+
+static std::vector<uint8_t> read_file_bytes(const std::string &path) {
+    FILE *fp = std::fopen(path.c_str(), "rb");
+    TEST_CHECK(fp != nullptr);
+    TEST_CHECK(std::fseek(fp, 0, SEEK_END) == 0);
+    long sz = std::ftell(fp);
+    TEST_CHECK(sz > 0);
+    std::rewind(fp);
+    std::vector<uint8_t> bytes((size_t)sz);
+    TEST_CHECK(std::fread(bytes.data(), 1, bytes.size(), fp) == bytes.size());
+    std::fclose(fp);
+    return bytes;
+}
+
+static void write_file_bytes(const std::string &path, const std::vector<uint8_t> &data) {
+    FILE *fp = std::fopen(path.c_str(), "wb");
+    TEST_CHECK(fp != nullptr);
+    TEST_CHECK(std::fwrite(data.data(), 1, data.size(), fp) == data.size());
+    std::fclose(fp);
+}
+
+static bool wait_sound_frames_at_least(uint64_t target_frames, int timeout_ms) {
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    m4_sound_stats_t st{};
+    while (std::chrono::steady_clock::now() < deadline) {
+        m4_sound_get_stats(&st);
+        if (st.mixed_frames >= target_frames) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    m4_sound_get_stats(&st);
+    return st.mixed_frames >= target_frames;
+}
+
+void test_host_sound_file_mixer(void) {
+    m4_sound_stats_t st{};
+
+    /* Pre-init defaults and rejected playback */
+    TEST_CHECK(m4_sound_is_initialized() == 0);
+    TEST_CHECK(std::fabs(m4_sound_bgm_get_volume() - 0.5f) < 1e-6f);
+    TEST_CHECK(std::fabs(m4_sound_effect_get_volume() - 0.5f) < 1e-6f);
+    TEST_CHECK(m4_sound_bgm_is_playing() == 0);
+    TEST_CHECK(m4_sound_effect_play("tone_440.ogg", 0, 1.0f, 1.0f) == -1);
+
+    m4_audio_config_t acfg{};
+    acfg.backend = M4_AUDIO_SDL2_DUMMY;
+    acfg.sample_rate_hz = 44100;
+    acfg.channels = 2;
+    acfg.buffer_frames = 512;
+    acfg.muted = 0;
+    TEST_CHECK(m4_audio_init(&acfg) == 0);
+    m4_sound_set_sources("tests/fixtures", nullptr);
+    TEST_CHECK(m4_sound_is_initialized() == 1);
+
+    /* BGM volume clamping */
+    m4_sound_bgm_set_volume(2.0f);
+    TEST_CHECK(std::fabs(m4_sound_bgm_get_volume() - 1.0f) < 1e-6f);
+    m4_sound_bgm_set_volume(-1.0f);
+    TEST_CHECK(std::fabs(m4_sound_bgm_get_volume() - 0.0f) < 1e-6f);
+    m4_sound_bgm_set_volume(0.5f);
+    TEST_CHECK(std::fabs(m4_sound_bgm_get_volume() - 0.5f) < 1e-6f);
+
+    /* BGM preload/play and callback mixing progress */
+    m4_sound_bgm_preload("tone_440.ogg");
+    m4_sound_get_stats(&st);
+    TEST_CHECK(st.bgm_loaded == 1);
+    TEST_CHECK(st.bgm_frames > 2000);
+
+    m4_sound_bgm_play("tone_440.ogg", 1);
+    TEST_CHECK(m4_sound_bgm_is_playing() == 1);
+
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
+    while (std::chrono::steady_clock::now() < deadline) {
+        m4_sound_get_stats(&st);
+        if (st.mixed_frames > 0 && st.bgm_position > 0) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    m4_sound_get_stats(&st);
+    TEST_CHECK(st.mixed_frames > 0);
+    TEST_CHECK(st.bgm_position > 0);
+    TEST_CHECK(st.bgm_playing == 1);
+    TEST_CHECK(st.bgm_looping == 1);
+
+    /* Pause halts BGM position advancement; rewind resets while paused */
+    m4_sound_bgm_pause();
+    TEST_CHECK(m4_sound_bgm_is_playing() == 0);
+    m4_sound_get_stats(&st);
+    const uint64_t paused_pos = st.bgm_position;
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    m4_sound_get_stats(&st);
+    TEST_CHECK(st.bgm_position == paused_pos);
+    TEST_CHECK(st.bgm_paused == 1);
+
+    m4_sound_bgm_resume();
+    TEST_CHECK(m4_sound_bgm_is_playing() == 1);
+
+    m4_sound_bgm_pause();
+    m4_sound_bgm_rewind();
+    m4_sound_get_stats(&st);
+    TEST_CHECK(st.bgm_position == 0);
+    m4_sound_bgm_resume();
+    TEST_CHECK(m4_sound_bgm_is_playing() == 1);
+
+    m4_sound_bgm_stop();
+    TEST_CHECK(m4_sound_bgm_is_playing() == 0);
+
+    /* One-shot effect voice lifecycle */
+    TEST_CHECK(std::fabs(m4_sound_effect_get_volume() - 0.5f) < 1e-6f);
+    const int h1 = m4_sound_effect_play("tone_440.ogg", 0, 1.0f, 1.0f);
+    TEST_CHECK(h1 > 0);
+    m4_sound_get_stats(&st);
+    TEST_CHECK(st.active_effects == 1);
+    TEST_CHECK(st.total_effect_plays == 1);
+    m4_sound_effect_pause(h1);
+    m4_sound_effect_resume(h1);
+    m4_sound_effect_set_voice_volume(h1, 0.25f);
+    m4_sound_effect_set_voice_rate(h1, 5.0f);
+    m4_sound_effect_stop(h1);
+    m4_sound_get_stats(&st);
+    TEST_CHECK(st.active_effects == 0);
+    /* Stale handles are safe no-ops */
+    m4_sound_effect_stop(h1);
+    m4_sound_effect_pause(h1);
+    m4_sound_effect_resume(h1);
+
+    /* Looping effect with clamped volume/rate + global effect volume */
+    m4_sound_get_stats(&st);
+    const uint64_t frames_before_loop = st.mixed_frames;
+    const int h2 = m4_sound_effect_play("tone_440.ogg", 1, 2.0f, 0.0f);
+    TEST_CHECK(h2 > 0);
+    TEST_CHECK(wait_sound_frames_at_least(frames_before_loop + 1024, 1500));
+    m4_sound_get_stats(&st);
+    TEST_CHECK(st.active_effects == 1);
+
+    m4_sound_effect_set_volume(2.0f);
+    TEST_CHECK(std::fabs(m4_sound_effect_get_volume() - 1.0f) < 1e-6f);
+    m4_sound_effect_set_volume(-0.5f);
+    TEST_CHECK(std::fabs(m4_sound_effect_get_volume() - 0.0f) < 1e-6f);
+    m4_sound_effect_set_volume(0.25f);
+    TEST_CHECK(std::fabs(m4_sound_effect_get_volume() - 0.25f) < 1e-6f);
+    m4_sound_effect_pause_all();
+    m4_sound_effect_resume_all();
+    m4_sound_effect_stop_all();
+    m4_sound_get_stats(&st);
+    TEST_CHECK(st.active_effects == 0);
+
+    /* Missing assets are rejected cleanly */
+    TEST_CHECK(m4_sound_effect_play("does_not_exist.ogg", 0, 1.0f, 1.0f) == -1);
+    m4_sound_bgm_preload("does_not_exist.ogg");
+    m4_sound_get_stats(&st);
+    TEST_CHECK(st.bgm_loaded == 0);
+
+    /* Effect cache preload/unload */
+    m4_sound_effect_preload("tone_440.ogg");
+    m4_sound_get_stats(&st);
+    TEST_CHECK(st.effect_cache_entries >= 1);
+    const int h3 = m4_sound_effect_play("tone_440.ogg", 1, 1.0f, 1.0f);
+    TEST_CHECK(h3 > 0);
+    m4_sound_get_stats(&st);
+    TEST_CHECK(st.active_effects == 1);
+    m4_sound_effect_unload("tone_440.ogg");
+    m4_sound_get_stats(&st);
+    TEST_CHECK(st.active_effects == 0);
+    TEST_CHECK(st.effect_cache_entries == 0);
+
+    /* Sources: host assets directory */
+    const std::string tmp = make_temp_dir("talos_m4_sound");
+    const std::vector<uint8_t> ogg_bytes = read_file_bytes("tests/fixtures/tone_440.ogg");
+    TEST_CHECK(mkdir((tmp + "/assets").c_str(), 0755) == 0);
+    TEST_CHECK(mkdir((tmp + "/assets/audio").c_str(), 0755) == 0);
+    write_file_bytes(tmp + "/assets/audio/tone_440.ogg", ogg_bytes);
+    const std::string assets_dir = tmp + "/assets";
+    m4_sound_set_sources(assets_dir.c_str(), nullptr);
+    const int h4 = m4_sound_effect_play("audio/tone_440.ogg", 0, 1.0f, 1.0f);
+    TEST_CHECK(h4 > 0);
+    m4_sound_get_stats(&st);
+    TEST_CHECK(st.active_effects == 1);
+    m4_sound_effect_stop(h4);
+
+    /* Sources: APK zip assets/ lookup */
+    const std::string zip_path = tmp + "/apk.zip";
+    make_store_zip(zip_path, "assets/audio/tone_440.ogg", ogg_bytes);
+    m4_sound_set_sources(nullptr, zip_path.c_str());
+    m4_sound_bgm_preload("audio/tone_440.ogg");
+    m4_sound_get_stats(&st);
+    TEST_CHECK(st.bgm_loaded == 1);
+    m4_sound_bgm_play("audio/tone_440.ogg", 0);
+    TEST_CHECK(m4_sound_bgm_is_playing() == 1);
+    m4_sound_bgm_stop();
+    TEST_CHECK(m4_sound_bgm_is_playing() == 0);
+
+    /* Mute suppresses output/peak updates while the mix pipeline advances */
+    m4_sound_set_sources("tests/fixtures", nullptr);
+    m4_sound_get_stats(&st);
+    TEST_CHECK(st.peak_abs_sample > 0);
+    m4_audio_set_muted(1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    m4_sound_get_stats(&st);
+    const int peak_at_mute = st.peak_abs_sample;
+    const uint64_t frames_at_mute = st.mixed_frames;
+    const int h5 = m4_sound_effect_play("tone_440.ogg", 1, 1.0f, 1.0f);
+    TEST_CHECK(h5 > 0);
+    TEST_CHECK(wait_sound_frames_at_least(frames_at_mute + 1024, 1500));
+    m4_sound_get_stats(&st);
+    TEST_CHECK(st.peak_abs_sample == peak_at_mute);
+    m4_sound_effect_stop(h5);
+    m4_audio_set_muted(0);
+
+    /* Shutdown clears state and rejects playback until re-init */
+    m4_audio_shutdown();
+    TEST_CHECK(m4_audio_is_initialized() == 0);
+    TEST_CHECK(m4_sound_is_initialized() == 0);
+    TEST_CHECK(m4_sound_effect_play("tone_440.ogg", 0, 1.0f, 1.0f) == -1);
+    m4_sound_get_stats(&st);
+    TEST_CHECK(st.bgm_loaded == 0);
+    TEST_CHECK(st.active_effects == 0);
+    TEST_CHECK(st.effect_cache_entries == 0);
+    TEST_CHECK(std::fabs(m4_sound_bgm_get_volume() - 0.5f) < 1e-6f);
+    TEST_CHECK(std::fabs(m4_sound_effect_get_volume() - 0.5f) < 1e-6f);
+
+    /* Repeated init/shutdown cycle */
+    TEST_CHECK(m4_audio_init(&acfg) == 0);
+    m4_sound_set_sources("tests/fixtures", nullptr);
+    TEST_CHECK(m4_sound_is_initialized() == 1);
+    const int h6 = m4_sound_effect_play("tone_440.ogg", 0, 1.0f, 1.0f);
+    TEST_CHECK(h6 > 0);
+    m4_audio_shutdown();
+    TEST_CHECK(m4_sound_is_initialized() == 0);
+    TEST_CHECK(m4_audio_is_initialized() == 0);
+
+    rm_rf_dir(tmp.c_str());
+    std::printf("[PASS] test_host_sound_file_mixer\n");
+}
+
 } /* namespace */
 
 int main(void) {
     test_opensl_abi_and_sdl2_streaming();
     test_storage_redirection_and_shared_prefs_persistence();
+    test_host_sound_file_mixer();
     std::printf("ALL TALOS AUDIO & STREAMING TESTS PASSED\n");
     return 0;
 }

@@ -96,13 +96,15 @@ add_library(talos_runtime STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/jni_bridge_m2.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/native_activity_m2.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/android_cocos2dx_m2.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/cocos_text_m2.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/talos_jni_runtime.cpp
 )
+target_include_directories(talos_runtime PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb)
 target_compile_options(talos_runtime PRIVATE
     ${TALOS_ARM_TARGET_FLAGS}
     -Wall -Wextra -Wno-unused-parameter
 )
-target_link_libraries(talos_runtime PUBLIC talos_loader talos_graphics)
+target_link_libraries(talos_runtime PUBLIC talos_loader talos_graphics talos_audio)
 
 # 4. SDL2 graphics, audio, and input backends
 find_package(PkgConfig QUIET)
@@ -132,8 +134,9 @@ target_link_libraries(talos_graphics PUBLIC talos_loader ${SDL2_LIBRARIES})
 
 add_library(talos_audio STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/opensl_sdl2_m4.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/m4_sound_m4.c
 )
-target_include_directories(talos_audio PRIVATE ${SDL2_INCLUDE_DIRS})
+target_include_directories(talos_audio PRIVATE ${SDL2_INCLUDE_DIRS} ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb)
 if(SDL2_LIBRARY_DIRS)
     target_link_directories(talos_audio PUBLIC ${SDL2_LIBRARY_DIRS})
 endif()

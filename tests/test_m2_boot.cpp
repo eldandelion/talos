@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <pthread.h>
@@ -575,6 +576,10 @@ static int g_cocos_key_code = -1;
 static int g_cocos_input_injected = 0;
 static int g_cocos_paths_calls = 0;
 static std::string g_cocos_paths_value;
+static int g_cocos_bitmap_calls = 0;
+static int g_cocos_bitmap_w = 0;
+static int g_cocos_bitmap_h = 0;
+static std::vector<uint8_t> g_cocos_bitmap_dc;
 
 static ABI_SOFTFP jint fake_cocos_jni_onload(JavaVM *, void *) {
     g_cocos_onload++;
@@ -585,8 +590,23 @@ static ABI_SOFTFP void fake_cocos_native_init(JNIEnv *, jclass, jint w, jint h) 
     g_cocos_init_w = w;
     g_cocos_init_h = h;
 }
-static ABI_SOFTFP void fake_cocos_native_render(JNIEnv *, jclass) {
+static ABI_SOFTFP void fake_cocos_native_render(JNIEnv *jenv, jclass) {
     g_cocos_render_calls++;
+    if (g_cocos_render_calls == 1 && jenv) {
+        jclass bmp_cls = jenv->FindClass("org/cocos2dx/lib/Cocos2dxBitmap");
+        if (bmp_cls) {
+            jmethodID m_create = jenv->GetStaticMethodID(
+                bmp_cls, "createTextBitmap", "(Ljava/lang/String;Ljava/lang/String;IIII)V");
+            if (m_create) {
+                jstring jtext = jenv->NewStringUTF("Hello");
+                jstring jfont = jenv->NewStringUTF("Arial");
+                jenv->CallStaticVoidMethod(bmp_cls, m_create, jtext, jfont, (jint)24, (jint)3,
+                                           (jint)0, (jint)0);
+                if (jtext) jenv->DeleteLocalRef(jtext);
+                if (jfont) jenv->DeleteLocalRef(jfont);
+            }
+        }
+    }
 }
 static ABI_SOFTFP void fake_cocos_native_resize(JNIEnv *, jclass, jint w, jint h) {
     g_cocos_resize_calls++;
@@ -633,6 +653,21 @@ static ABI_SOFTFP void fake_cocos_set_paths(JNIEnv *jenv, jclass, jstring jpath)
     if (utf) {
         g_cocos_paths_value = utf;
         jenv->ReleaseStringUTFChars(jpath, utf);
+    }
+}
+static ABI_SOFTFP void fake_cocos_native_bitmap_dc(JNIEnv *jenv, jclass, jint w, jint h,
+                                                   jbyteArray pixels) {
+    g_cocos_bitmap_calls++;
+    g_cocos_bitmap_w = w;
+    g_cocos_bitmap_h = h;
+    g_cocos_bitmap_dc.clear();
+    if (jenv && pixels) {
+        jsize n = jenv->GetArrayLength(pixels);
+        if (n > 0) {
+            g_cocos_bitmap_dc.resize((size_t)n);
+            jenv->GetByteArrayRegion(pixels, 0, n,
+                                     reinterpret_cast<jbyte *>(g_cocos_bitmap_dc.data()));
+        }
     }
 }
 
@@ -691,6 +726,10 @@ static void reset_cocos_mock_counters(void) {
     g_cocos_input_injected = 0;
     g_cocos_paths_calls = 0;
     g_cocos_paths_value.clear();
+    g_cocos_bitmap_calls = 0;
+    g_cocos_bitmap_w = 0;
+    g_cocos_bitmap_h = 0;
+    g_cocos_bitmap_dc.clear();
     g_cocos_input_events.clear();
     g_cocos_input_idx = 0;
 }
@@ -737,6 +776,9 @@ static void test_cocos2dx_boot_loop_m2(void) {
                        (void *)&fake_cocos_key_down);
     add_fake_cocos_sym(syms, strtab, "Java_org_cocos2dx_lib_Cocos2dxActivity_nativeSetPaths",
                        (void *)&fake_cocos_set_paths);
+    add_fake_cocos_sym(syms, strtab,
+                       "Java_org_cocos2dx_lib_Cocos2dxBitmap_nativeInitBitmapDC",
+                       (void *)&fake_cocos_native_bitmap_dc);
 
     so_module fake{};
     std::strcpy(fake.name, "libgame.so");
@@ -790,6 +832,7 @@ static void test_cocos2dx_boot_loop_m2(void) {
     cfg.on_input_injected = fake_cocos_on_input_injected;
 
     egl_gles_m2_reset_counters();
+    setenv("TALOS_FONT_PATH", "tests/fixtures/test_font.ttf", 1);
     TEST_CHECK(jni_m2_init(&cfg) == 0);
     TEST_CHECK(talos_boot_cocos2dx(&fake, 1, &cfg, nullptr, nullptr) == 0);
     TEST_CHECK(g_cocos_onload == 1);
@@ -815,7 +858,25 @@ static void test_cocos2dx_boot_loop_m2(void) {
     TEST_CHECK(g_cocos_paths_value == apk);
     TEST_CHECK(jni_m2_get_rendered_frames() == 3);
     TEST_CHECK(egl_m2_get_swap_count() >= 3);
+    TEST_CHECK(g_cocos_bitmap_calls == 1);
+    TEST_CHECK(g_cocos_bitmap_w > 0 && g_cocos_bitmap_h > 0);
+    TEST_CHECK(g_cocos_bitmap_dc.size() ==
+               (size_t)g_cocos_bitmap_w * (size_t)g_cocos_bitmap_h * 4u);
+    bool bitmap_nonzero = false;
+    for (uint8_t b : g_cocos_bitmap_dc) {
+        if (b != 0) {
+            bitmap_nonzero = true;
+            break;
+        }
+    }
+    TEST_CHECK(bitmap_nonzero);
+    for (size_t i = 0; i + 3 < g_cocos_bitmap_dc.size(); i += 4) {
+        TEST_CHECK(g_cocos_bitmap_dc[i] == g_cocos_bitmap_dc[i + 1] &&
+                   g_cocos_bitmap_dc[i + 1] == g_cocos_bitmap_dc[i + 2] &&
+                   g_cocos_bitmap_dc[i + 2] == g_cocos_bitmap_dc[i + 3]);
+    }
     jni_m2_shutdown();
+    unsetenv("TALOS_FONT_PATH");
     rm_rf_dir(tmp.c_str());
     std::printf("[PASS] test_cocos2dx_boot_loop_m2\n");
 }

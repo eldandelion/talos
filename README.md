@@ -8,7 +8,7 @@ Talos loads unmodified 32-bit Android ARMv7 (`armeabi-v7a`, EABI soft-float ABI)
 
 - **ELF32 ARM Loader & Resolver (`talos::loader`):** Custom `mmap` loader, supported relocations `R_ARM_RELATIVE`, `R_ARM_ABS32`, `R_ARM_GLOB_DAT`, `R_ARM_JUMP_SLOT` (`R_ARM_IRELATIVE` is rejected, TLS is not supported), `DT_INIT`/`DT_INIT_ARRAY`, and strict Bionic symbol resolution (`talos_lookup_dynlib`, `talos_dynlib_register`).
 - **Hidden-Visibility Bionic-to-glibc ABI (`talos_abi`):** 32-bit Android Bionic struct layouts (`__sF` stride 84B, `stat64`, `statfs`, `dirent`, `pthread_t`/`pthread_mutex_t`/`pthread_cond_t`/`sem_t`/`pthread_attr_t`, `sigset_t`/`sigaction`, `sigjmp_buf`, `addrinfo`), ARM `softfp` (`aapcs`) <-> `hardfp` (`aapcs-vfp`) math/JNI thunks, Boehm GC signal forwarding, and thread-safe package path redirection.
-- **Android Framework, Unity & Cocos2d-x Runtime (`talos::runtime`):** Configurable `libjnivm` JVM/JNI environment, `UnityPlayer`/`UnityPlayerActivity` lifecycle orchestration, a Cocos2d-x Java/JNI bridge (`M2_RUNTIME_COCOS2DX`) driving `Cocos2dxActivity`/`Cocos2dxRenderer` exports in a host EGL frame loop with `Cocos2dxUserDefault` persistence, IL2CPP Boehm GC bridge, per-file TSV `SharedPreferences` persistence, custom Activity subclassing, and game hook extension callbacks (`on_modules_loaded`, `on_register_jni`).
+- **Android Framework, Unity & Cocos2d-x Runtime (`talos::runtime`):** Configurable `libjnivm` JVM/JNI environment, `UnityPlayer`/`UnityPlayerActivity` lifecycle orchestration, a Cocos2d-x Java/JNI bridge (`M2_RUNTIME_COCOS2DX`) driving `Cocos2dxActivity`/`Cocos2dxRenderer` exports in a host EGL frame loop with `Cocos2dxUserDefault` persistence, bitmap text rendering (`Cocos2dxBitmap.createTextBitmap` via stb_truetype), Cocos2d-x Java audio via the M4 OGG mixer (stb_vorbis, APK asset loading), IL2CPP Boehm GC bridge, per-file TSV `SharedPreferences` persistence, custom Activity subclassing, and game hook extension callbacks (`on_modules_loaded`, `on_register_jni`).
 - **Graphics, Audio, Input & CLI (`talos::graphics`, `talos::audio`, `talos::input`, `talos::app`):**
   - OpenGL ES 2.0/3.x and EGL 1.4 over SDL2 (`KMSDRM`/Mali GBM or desktop OpenGL) plus Mesa Surfaceless offscreen mode (`TALOS_OFFSCREEN=1`).
   - OpenSL ES 1.0.1 PCM output over SDL2 (`AUDIO_S16LSB`) with dummy/null mode (`TALOS_AUDIO_DUMMY=1`).
@@ -17,14 +17,15 @@ Talos loads unmodified 32-bit Android ARMv7 (`armeabi-v7a`, EABI soft-float ABI)
 
 ## Repository Layout
 
-- `include/loader/` — Public headers (`so_util.h`, `abi_bionic.h`, `m2_runtime.h`, `m3_graphics.h`, `m4_audio.h`, `m5_input.h`, `talos_app.h`, `talos_jni_ext.hpp`)
+- `include/loader/` — Public headers (`so_util.h`, `abi_bionic.h`, `m2_runtime.h`, `m3_graphics.h`, `m4_audio.h`, `m4_sound.h`, `m5_input.h`, `talos_app.h`, `talos_jni_ext.hpp`)
 - `src/abi/` — Bionic-to-glibc ABI wrappers and ARM assembly helpers (`-fvisibility=hidden`)
 - `src/loader/` — ELF loader, dynamic symbol registry (`dynlib_table.c`), Boehm GC bridge, runtime orchestration (`talos_runtime.c`), APK/INI auto-configuration (`apk_inspect.c`, `talos_config.c`), CLI parser (`talos_cli.c`), and `talos_app.c`
-- `src/jni/` — `libjnivm` Android/Unity class hierarchy, Cocos2d-x proxies and Java bridge hooks (`android_cocos2dx_m2.cpp`), `softfp` JNI wrappers, and boot orchestrator
-- `src/graphics/`, `src/audio/`, `src/input/` — SDL2 EGL/GLES, OpenSL ES, and input backends
+- `src/jni/` — `libjnivm` Android/Unity class hierarchy, Cocos2d-x proxies and Java bridge hooks (`android_cocos2dx_m2.cpp`), bitmap-text rasterizer (`cocos_text_m2.cpp`), `softfp` JNI wrappers, and boot orchestrator
+- `src/graphics/`, `src/audio/`, `src/input/` — SDL2 EGL/GLES, OpenSL ES (`opensl_sdl2_m4.c`), and input backends, plus the host OGG file mixer (`m4_sound_m4.c`)
 - `src/stubs/` — M1 NDK/EGL diagnostic stubs
+- `third_party/stb/` — Vendored single-header `stb_truetype` (bitmap text) and `stb_vorbis` (OGG decoding)
 - `tools/` — APK/ELF/IL inspection scripts (`inspect_apk.sh`, `audit_android_unity.py`) and the gcov coverage runner (`coverage.sh`)
-- `tests/` — Asset-free CTest unit and synthetic integration suite
+- `tests/` — CTest unit and synthetic integration suite; self-contained fixtures under `tests/fixtures/` (Lato OFL font, generated 440 Hz OGG)
 - `docs/` — Architecture, Bionic ABI, ARMhf cross-build, and game porting documentation
 
 ## Quick Start (32-bit `armhf` Docker Environment)
@@ -45,7 +46,7 @@ docker run --rm --platform linux/arm/v7 -v "$PWD":/workspace -w /workspace talos
 
 It parses `AndroidManifest.xml` automatically (package, activity, version, engine, ABI), extracts `armeabi-v7a` libraries into a stamped cache under `<data-dir>/lib_cache/<package>/` (default `./savedata`), discovers a matching OBB next to the APK or in `obb/<package>/`, sorts libraries by `DT_NEEDED`, and boots the full M3/M4/M5 runtime (frame limit defaults to continuous). Unity, Cocos2d-x (a `libcocos2d*` library or an `org/cocos2dx/lib/` marker in a root `.dex`), and NativeActivity APKs are routed automatically; SDLActivity APKs are rejected for now. `--cocos2dx` forces the Cocos2d-x Java/JNI bridge, whose boot accepts guest `JNI_OnLoad` versions `1.1`, `1.2`, `1.4`, and `1.6` (Cocos2d-x libraries commonly return `1.4`).
 
-For per-game tuning, drop a `game.ini` next to `game.apk` (or `talos.ini` in the APK directory); it is auto-loaded and can set the display/device profile, library order, JNI hooks, denied class prefixes, and Unity settings. When a game needs unimplemented JNI members, trace them into a starter INI:
+For per-game tuning, drop a `game.ini` next to `game.apk` (or `talos.ini` in the APK directory); it is auto-loaded and can set the display/device profile, library order, JNI hooks (including `argN` pass-through return specs), denied class prefixes, and Unity settings. When a game needs unimplemented JNI members, trace them into a starter INI:
 
 ```sh
 # Trace missing JNI members and write a starter INI next to the APK
@@ -59,7 +60,7 @@ See [docs/porting-guide.md](docs/porting-guide.md) for the INI reference, `[jni.
 
 ## Testing & Coverage
 
-The asset-free CTest suite (ABI shims, config/APK/ZIP, loader lifetime, CLI parser, runtime preparation, M2 runtime/boot incl. Cocos2d-x state/boot, M2 state, M3/M4/M5 backends, NDK runtime) must run inside the 32-bit `armhf` Docker image; the host cannot execute the produced ARM binaries. All 13 CTest cases (11 unit suites plus `talos_cli_help` / `talos_cli_bad_flag` smoke tests) run in both configurations, and Release builds keep the `tests/test_m1_abi.c` assertions active:
+The asset-free CTest suite (ABI shims, config/APK/ZIP, loader lifetime, CLI parser, runtime preparation, M2 runtime/boot incl. Cocos2d-x state/boot, bitmap-text rasterization, M2 state/audio hooks, M3/M4/M5 backends, NDK runtime, and `[jni.hooks]` `argN` pass-through) must run inside the 32-bit `armhf` Docker image; the host cannot execute the produced ARM binaries. All 13 CTest cases (11 unit suites plus `talos_cli_help` / `talos_cli_bad_flag` smoke tests) run in both configurations, and Release builds keep the `tests/test_m1_abi.c` assertions active:
 
 ```sh
 # Release

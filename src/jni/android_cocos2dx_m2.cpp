@@ -1,7 +1,9 @@
 #include "jni/android_classes_m2_internal.hpp"
+#include "jni/cocos_text_m2.hpp"
 #include "loader/abi_bionic.h"
 #include "loader/m2_runtime.h"
 #include "loader/m3_graphics.h"
+#include "loader/m4_sound.h"
 #include "loader/m5_input.h"
 #include "loader/talos_defaults.h"
 
@@ -38,6 +40,12 @@ typedef void (ABI_SOFTFP *cocos_native_touch_fn)(JNIEnv *, jclass, jint, jfloat,
 typedef void (ABI_SOFTFP *cocos_native_touches_multi_fn)(JNIEnv *, jclass, jintArray, jfloatArray, jfloatArray);
 typedef jboolean (ABI_SOFTFP *cocos_native_keydown_fn)(JNIEnv *, jclass, jint);
 typedef void (ABI_SOFTFP *cocos_native_string_fn)(JNIEnv *, jclass, jstring);
+typedef void (ABI_SOFTFP *cocos_native_bitmap_dc_fn)(JNIEnv *, jclass, jint, jint, jbyteArray);
+
+cocos_native_bitmap_dc_fn g_native_bitmap_dc = nullptr;
+struct CocosBitmapDcGuard {
+    ~CocosBitmapDcGuard() { g_native_bitmap_dc = nullptr; }
+};
 
 typedef void *(ABI_SOFTFP *cocos_egl_get_display_fn)(void *);
 typedef unsigned int (ABI_SOFTFP *cocos_egl_initialize_fn)(void *, int *, int *);
@@ -153,30 +161,54 @@ void hook_cocos2dx(jnivm::ENV *env) {
     act_cl->Hook(env, "iapViewVideo", +[]() {});
     act_cl->Hook(env, "enableAccelerometer", +[]() {});
     act_cl->Hook(env, "disableAccelerometer", +[]() {});
-    act_cl->Hook(env, "preloadBackgroundMusic", +[](std::shared_ptr<jnivm::String>) {});
+    act_cl->Hook(env, "preloadBackgroundMusic",
+                 +[](std::shared_ptr<jnivm::String> path) {
+                     m4_sound_bgm_preload(str_or(path).c_str());
+                 });
     act_cl->Hook(env, "playBackgroundMusic",
-                 +[](std::shared_ptr<jnivm::String>, jboolean) {});
-    act_cl->Hook(env, "stopBackgroundMusic", +[]() {});
-    act_cl->Hook(env, "pauseBackgroundMusic", +[]() {});
-    act_cl->Hook(env, "resumeBackgroundMusic", +[]() {});
-    act_cl->Hook(env, "rewindBackgroundMusic", +[]() {});
-    act_cl->Hook(env, "isBackgroundMusicPlaying", +[]() -> jboolean { return JNI_FALSE; });
-    act_cl->Hook(env, "getBackgroundMusicVolume", +[]() -> jfloat { return 1.0f; });
-    act_cl->Hook(env, "setBackgroundMusicVolume", +[](jfloat) {});
+                 +[](std::shared_ptr<jnivm::String> path, jboolean loop) {
+                     m4_sound_bgm_play(str_or(path).c_str(), loop != JNI_FALSE);
+                 });
+    act_cl->Hook(env, "stopBackgroundMusic", +[]() { m4_sound_bgm_stop(); });
+    act_cl->Hook(env, "pauseBackgroundMusic", +[]() { m4_sound_bgm_pause(); });
+    act_cl->Hook(env, "resumeBackgroundMusic", +[]() { m4_sound_bgm_resume(); });
+    act_cl->Hook(env, "rewindBackgroundMusic", +[]() { m4_sound_bgm_rewind(); });
+    act_cl->Hook(env, "isBackgroundMusicPlaying",
+                 +[]() -> jboolean { return m4_sound_bgm_is_playing() ? JNI_TRUE : JNI_FALSE; });
+    act_cl->Hook(env, "getBackgroundMusicVolume",
+                 +[]() -> jfloat { return (jfloat)m4_sound_bgm_get_volume(); });
+    act_cl->Hook(env, "setBackgroundMusicVolume",
+                 +[](jfloat volume) { m4_sound_bgm_set_volume((float)volume); });
     act_cl->Hook(env, "playEffect",
-                 +[](std::shared_ptr<jnivm::String>, jboolean, jfloat, jfloat) -> jint { return 0; });
-    act_cl->Hook(env, "stopEffect", +[](jint) {});
-    act_cl->Hook(env, "pauseEffect", +[](jint) {});
-    act_cl->Hook(env, "resumeEffect", +[](jint) {});
-    act_cl->Hook(env, "getEffectsVolume", +[]() -> jfloat { return 1.0f; });
-    act_cl->Hook(env, "setEffectsVolume", +[](jfloat) {});
-    act_cl->Hook(env, "setEffectVolume", +[](jint, jfloat) {});
-    act_cl->Hook(env, "setEffectRate", +[](jint, jfloat) {});
-    act_cl->Hook(env, "preloadEffect", +[](std::shared_ptr<jnivm::String>) {});
-    act_cl->Hook(env, "unloadEffect", +[](std::shared_ptr<jnivm::String>) {});
-    act_cl->Hook(env, "stopAllEffects", +[]() {});
-    act_cl->Hook(env, "pauseAllEffects", +[]() {});
-    act_cl->Hook(env, "resumeAllEffects", +[]() {});
+                 +[](std::shared_ptr<jnivm::String> path, jboolean loop, jfloat volume,
+                     jfloat pitch) -> jint {
+                     return (jint)m4_sound_effect_play(str_or(path).c_str(), loop != JNI_FALSE,
+                                                       (float)volume, (float)pitch);
+                 });
+    act_cl->Hook(env, "stopEffect", +[](jint handle) { m4_sound_effect_stop((int)handle); });
+    act_cl->Hook(env, "pauseEffect", +[](jint handle) { m4_sound_effect_pause((int)handle); });
+    act_cl->Hook(env, "resumeEffect", +[](jint handle) { m4_sound_effect_resume((int)handle); });
+    act_cl->Hook(env, "getEffectsVolume",
+                 +[]() -> jfloat { return (jfloat)m4_sound_effect_get_volume(); });
+    act_cl->Hook(env, "setEffectsVolume",
+                 +[](jfloat volume) { m4_sound_effect_set_volume((float)volume); });
+    act_cl->Hook(env, "setEffectVolume", +[](jint handle, jfloat volume) {
+        m4_sound_effect_set_voice_volume((int)handle, (float)volume);
+    });
+    act_cl->Hook(env, "setEffectRate", +[](jint handle, jfloat rate) {
+        m4_sound_effect_set_voice_rate((int)handle, (float)rate);
+    });
+    act_cl->Hook(env, "preloadEffect",
+                 +[](std::shared_ptr<jnivm::String> path) {
+                     m4_sound_effect_preload(str_or(path).c_str());
+                 });
+    act_cl->Hook(env, "unloadEffect",
+                 +[](std::shared_ptr<jnivm::String> path) {
+                     m4_sound_effect_unload(str_or(path).c_str());
+                 });
+    act_cl->Hook(env, "stopAllEffects", +[]() { m4_sound_effect_stop_all(); });
+    act_cl->Hook(env, "pauseAllEffects", +[]() { m4_sound_effect_pause_all(); });
+    act_cl->Hook(env, "resumeAllEffects", +[]() { m4_sound_effect_resume_all(); });
     act_cl->Hook(env, "end", +[]() { m2_runtime_state().finishing.store(true); });
     act_cl->Hook(env, "terminateProcess", +[]() {
         std::printf("[Cocos2dx] terminateProcess requested\n");
@@ -189,6 +221,43 @@ void hook_cocos2dx(jnivm::ENV *env) {
     auto gl_cl = env->GetClass("org/cocos2dx/lib/Cocos2dxGLSurfaceView");
     gl_cl->Hook(env, "openIMEKeyboard", +[]() {});
     gl_cl->Hook(env, "closeIMEKeyboard", +[]() {});
+
+    auto bmp_cl = env->GetClass("org/cocos2dx/lib/Cocos2dxBitmap");
+    if (bmp_cl) {
+        bmp_cl->Hook(env, "createTextBitmap",
+            +[](jnivm::ENV *e, std::shared_ptr<jnivm::String> text,
+                std::shared_ptr<jnivm::String> font, jint font_size, jint alignment,
+                jint max_width, jint max_height) {
+                CocosTextBitmap bmp;
+                if (!talos_cocos_render_text(str_or(text), str_or(font), (int)font_size,
+                                             (int)alignment, (int)max_width, (int)max_height, bmp)) {
+                    return;
+                }
+                if (!g_native_bitmap_dc) {
+                    static std::atomic<bool> warned{false};
+                    if (!warned.exchange(true)) {
+                        std::fprintf(stderr,
+                                     "[Cocos2dx] Warning: nativeInitBitmapDC export not found; bitmap text skipped\n");
+                    }
+                    return;
+                }
+                JNIEnv *jenv = static_cast<JNIEnv *>(jni_m2_get_jnienv_softfp());
+                if (!jenv || !e) return;
+                auto bmp_cls = e->GetClass("org/cocos2dx/lib/Cocos2dxBitmap");
+                if (!bmp_cls) return;
+                jbyteArray arr = jenv->NewByteArray((jsize)bmp.pixels.size());
+                if (!arr) {
+                    cocos_clear_jni_exception(jenv, "createTextBitmap NewByteArray");
+                    return;
+                }
+                jenv->SetByteArrayRegion(arr, 0, (jsize)bmp.pixels.size(),
+                                         reinterpret_cast<const jbyte *>(bmp.pixels.data()));
+                g_native_bitmap_dc(jenv, reinterpret_cast<jclass>(bmp_cls.get()),
+                                   (jint)bmp.width, (jint)bmp.height, arr);
+                cocos_clear_jni_exception(jenv, "nativeInitBitmapDC");
+                jenv->DeleteLocalRef(arr);
+            });
+    }
 
     auto ud_cl = env->GetClass("org/cocos2dx/lib/Cocos2dxUserDefault");
     ud_cl->Hook(env, "setIntegerForKey",
@@ -232,6 +301,8 @@ void hook_cocos2dx(jnivm::ENV *env) {
 int talos_boot_cocos2dx(so_module *mods, size_t mod_count, const m2_config_t *cfg,
                         void *jnivm_env, void *user_data) {
     if (!mods || mod_count == 0 || !cfg) return -1;
+    g_native_bitmap_dc = nullptr;
+    CocosBitmapDcGuard bitmap_dc_guard;
 
     so_module *primary = nullptr;
     for (size_t i = 0; i < mod_count; i++) {
@@ -361,6 +432,8 @@ int talos_boot_cocos2dx(so_module *mods, size_t mod_count, const m2_config_t *cf
                 touches_cancel = (cocos_native_touches_multi_fn)find_export("Java_org_cocos2dx_lib_Cocos2dxRenderer_nativeTouchesCancel");
                 key_down = (cocos_native_keydown_fn)find_export("Java_org_cocos2dx_lib_Cocos2dxRenderer_nativeKeyDown");
                 set_paths = (cocos_native_string_fn)find_export("Java_org_cocos2dx_lib_Cocos2dxActivity_nativeSetPaths");
+                g_native_bitmap_dc = reinterpret_cast<cocos_native_bitmap_dc_fn>(
+                    find_export("Java_org_cocos2dx_lib_Cocos2dxBitmap_nativeInitBitmapDC"));
             }
         }
 

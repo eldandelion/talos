@@ -41,7 +41,7 @@ TALOS_OFFSCREEN=1 ./build-armhf/talos-loader --offscreen --audio dummy --frames 
 ./build-armhf/talos-loader --m1-only ./inspection_output/extracted/lib/armeabi-v7a
 ```
 
-Environment variables: `TALOS_OFFSCREEN=1` selects the Mesa surfaceless renderer when no backend flag is given, and `TALOS_AUDIO_DUMMY=1` selects dummy audio.
+Environment variables: `TALOS_OFFSCREEN=1` selects the Mesa surfaceless renderer when no backend flag is given, `TALOS_AUDIO_DUMMY=1` selects dummy audio, and `TALOS_FONT_PATH=/path/to/font.ttf` overrides the TTF font used by `Cocos2dxBitmap.createTextBitmap` (otherwise `.ttf` font names resolve from APK/assets `fonts/` or system fallbacks).
 
 ### Requirements and Limits
 
@@ -54,12 +54,13 @@ Environment variables: `TALOS_OFFSCREEN=1` selects the Mesa surfaceless renderer
 
 Cocos2d-x APKs boot through the `M2_RUNTIME_COCOS2DX` path (`cocos2dx` mode):
 
-- **Java/JNI bridge:** Talos registers proxy classes for `Cocos2dxActivity`, `Cocos2dxRenderer`, `Cocos2dxHelper`, `Cocos2dxUserDefault`, `Cocos2dxBitmap`, `Cocos2dxGLSurfaceView`, and `MessageRunInUIThread`; the launch Activity defaults to `org.cocos2dx.lib.Cocos2dxActivity`, and a game's own `MainActivity` subclasses it automatically. Guest `JNI_OnLoad` accepts `JNI_VERSION_1_1`, `1_2`, `1_4`, and `1_6` (Cocos2d-x commonly returns `1.4`). A primary module without `JNI_OnLoad` only warns; an invalid primary return value is fatal, while a missing or failing `JNI_OnLoad` in an auxiliary library is a warning and boot continues.
+- **Java/JNI bridge:** Talos registers proxy classes for `Cocos2dxActivity`, `Cocos2dxRenderer`, `Cocos2dxHelper`, `Cocos2dxUserDefault`, `Cocos2dxBitmap`, `Cocos2dxGLSurfaceView`, and `MessageRunInUIThread`; the launch Activity defaults to `org.cocos2dx.lib.Cocos2dxActivity`, and a game's own `MainActivity` subclasses it automatically. `Cocos2dxBitmap.createTextBitmap` is implemented: it rasterizes UTF-8 text to a premultiplied-white RGBA8888 bitmap (stb_truetype) and forwards `(width, height, RGBA8888)` to the guest `Java_..._nativeInitBitmapDC` export. Guest `JNI_OnLoad` accepts `JNI_VERSION_1_1`, `1_2`, `1_4`, and `1_6` (Cocos2d-x commonly returns `1.4`). A primary module without `JNI_OnLoad` only warns; an invalid primary return value is fatal, while a missing or failing `JNI_OnLoad` in an auxiliary library is a warning and boot continues.
 - **Boot sequence and frame loop:** Talos calls `nativeSetPaths(apk_path)`, `nativeInit(width, height)`, `nativeResize`, and `nativeOnResume`, then drives the guest `nativeRender()` export from a host frame loop that feeds touch/key events and focus pause/resume, and finally calls `nativeOnPause()` and tears down EGL. Optional exports (`nativeResize`, pause/resume, touch/key handlers, `nativeSetPaths`) are used when present; a module set without `nativeInit`/`nativeRender` is rejected.
 - **EGL backend:** the host owns the EGL display, surface, and context over the active backend. Under `--m2` it uses the M2 headless stub, whose surface is fixed at 480x320 (a warning is logged when another size is configured); use the M3/M5 runtime for other resolutions.
 - **User defaults:** `Cocos2dxUserDefault` getters, setters, and `hasValue` are backed by `<data-dir>/shared_prefs/cocos2dxprefs.tsv` and flushed to disk on `flush()`.
+- **Audio:** `Cocos2dxActivity` music and effect methods are backed by the M4 host OGG mixer (`Cocos2dxMusic`/`Cocos2dxSound` semantics: default `0.5` volumes, volumes clamped to `[0, 1]`, effect rate/pitch clamped to `[0.501, 1.99]`, background-music play/pause/resume/rewind/stop/loop, effect preload/unload and stop/pause/resume all). Audio assets load from the APK `assets/` tree, `<assets_dir>` (or absolute file paths), honoring `--audio off/dummy/live` and mute.
 - **Game-specific Java:** members Talos does not implement (your `MainActivity` helpers, ad/IAP/cloud SDKs, Firebase helpers, etc.) go through the normal JNI trace path: run with `--generate-config` and fill `[jni.hooks]` / `[jni.deny]` entries (see section 3), or add C++ hooks in a wrapper's `on_register_jni` (see section 5).
-- **Not implemented:** IME/text input (`nativeInsertText`, `nativeDeleteBackward`, `nativeGetContentText`), accelerometer event wiring, `Cocos2dxBitmap.createTextBitmap` bitmap-text rendering, and Java audio hooks (`Cocos2dxActivity` music/effect methods are no-ops; the M4 audio backend remains available to guest NDK/OpenSL ES audio).
+- **Not implemented:** IME/text input (`nativeInsertText`, `nativeDeleteBackward`, `nativeGetContentText`), accelerometer event wiring, and the ShadowStroke bitmap-text variant (`createTextBitmapShadowStroke`; only the plain `Cocos2dxBitmap.createTextBitmap` overload is rendered).
 
 ## 2. Add a Sidecar INI When the Default Launch Needs Tweaks
 
@@ -168,7 +169,10 @@ Dots in class names are normalized to `/`. Method signatures must match the exac
 | `1.5f` | float |
 | `1.5` | double |
 | `"text"` | string (`\n`, `\t`, `\r` escapes) |
+| `argN` | return the N-th method parameter unchanged (1-based; `this` excluded) |
 | `log` (or empty) | log the call and return the default value for the return type |
+
+For `argN`, `N` is the 1-based position among the method's declared parameters (`this` is not counted); out-of-range indices and field hooks log a warning and return the type's default value.
 
 Save the edited file next to the APK as `game.ini` and re-run `./build-armhf/talos-loader game.apk`; the sidecar INI is auto-loaded and the hooks are installed (`[JNI-HOOK] registered ...`). Repeat the trace/run loop until no unknown JNI calls remain.
 

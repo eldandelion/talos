@@ -1,4 +1,5 @@
 #include "loader/m4_audio.h"
+#include "loader/m4_sound.h"
 #include "loader/abi_bionic.h"
 #include "loader/so_util.h"
 #include "loader/talos_defaults.h"
@@ -1243,6 +1244,7 @@ int m4_audio_init(const m4_audio_config_t *cfg) {
     }
 
     abi_dlsym_set_opensl_resolver(m4_audio_lookup_opensl);
+    m4_sound_init();
     g_initialized = 1;
     return 0;
 }
@@ -1263,6 +1265,9 @@ void m4_audio_shutdown(void) {
         if (!pl) break;
         shutdown_player_resources(pl);
     }
+
+    /* Close the host file mixer device before SDL tears down the audio subsystem. */
+    m4_sound_shutdown();
 
     if (g_sdl_audio_owned) {
         SDL_QuitSubSystem(SDL_INIT_AUDIO);

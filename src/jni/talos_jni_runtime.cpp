@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <cerrno>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -37,6 +38,7 @@ enum class TalosSpecKind {
     kDouble,  /* floating literal e.g. "1.5"          */
     kString,  /* quoted literal e.g. "\"hello\""      */
     kLog,     /* "log"   -> log call, return default  */
+    kArg,     /* "argN"  -> return the N-th parameter */
 };
 
 struct TalosReturnSpec {
@@ -45,6 +47,7 @@ struct TalosReturnSpec {
     long long int_value = 0;
     double real_value = 0.0;
     std::string string_value;
+    int arg_index = 0; /* 1-based parameter index for kArg */
     std::string text; /* original spec, for logging */
 };
 
@@ -91,6 +94,20 @@ TalosReturnSpec talos_parse_return_spec(const char *spec) {
         r.string_value = talos_unquote(s.substr(1, s.size() - 2));
         return r;
     }
+    if (s.size() > 3 && s.compare(0, 3, "arg") == 0) {
+        bool digits = true;
+        for (size_t i = 3; i < s.size(); ++i) {
+            if (s[i] < '0' || s[i] > '9') { digits = false; break; }
+        }
+        if (digits) {
+            r.kind = TalosSpecKind::kArg;
+            errno = 0;
+            long v = std::strtol(s.c_str() + 3, nullptr, 10);
+            if (errno == ERANGE || v > (long)INT_MAX) v = INT_MAX;
+            r.arg_index = (int)v;
+            return r;
+        }
+    }
     if (s.back() == 'f' || s.back() == 'F') {
         r.kind = TalosSpecKind::kFloat;
         r.real_value = std::strtod(s.substr(0, s.size() - 1).c_str(), nullptr);
@@ -124,6 +141,29 @@ char talos_field_return_char(const std::string &type) {
     return (type[0] == '[') ? 'L' : type[0];
 }
 
+/* Count declared parameters in a JNI method signature: "(...)ret" -> N.
+ * Arrays ('['* then element) count as one parameter; objects are "L...;" */
+int talos_count_method_params(const std::string &sig) {
+    size_t lp = sig.find('(');
+    size_t rp = (lp == std::string::npos) ? std::string::npos : sig.find(')', lp);
+    if (lp == std::string::npos || rp == std::string::npos || rp <= lp) return 0;
+    int count = 0;
+    size_t i = lp + 1;
+    while (i < rp) {
+        while (i < rp && sig[i] == '[') ++i;
+        if (i >= rp) break;
+        if (sig[i] == 'L') {
+            size_t semi = sig.find(';', i);
+            if (semi == std::string::npos || semi >= rp) return count;
+            i = semi + 1;
+        } else {
+            ++i;
+        }
+        ++count;
+    }
+    return count;
+}
+
 /* ------------------------------------------------------------------ */
 /* TalosDynamicMethodHandle                                            */
 /* ------------------------------------------------------------------ */
@@ -138,7 +178,9 @@ public:
         : class_name_(std::move(class_name)),
           member_name_(std::move(member_name)),
           signature_(std::move(signature)),
-          spec_(std::move(spec)) {}
+          spec_(std::move(spec)) {
+        param_count_ = talos_count_method_params(signature_);
+    }
 
     virtual ~TalosDynamicMethodHandle() = default;
 
@@ -146,6 +188,18 @@ public:
         std::printf("[JNI-HOOK] %s#%s%s %s => %s\n",
                     class_name_.c_str(), member_name_.c_str(), signature_.c_str(),
                     op, spec_.text.empty() ? "log" : spec_.text.c_str());
+    }
+
+    bool TryGetArg(const jvalue *values, jvalue &out) const {
+        if (!values || spec_.arg_index < 1 || spec_.arg_index > param_count_) {
+            std::fprintf(stderr,
+                         "[JNI-HOOK] WARN: %s#%s%s = arg%d out of range (params=%d); returning default\n",
+                         class_name_.c_str(), member_name_.c_str(), signature_.c_str(),
+                         spec_.arg_index, param_count_);
+            return false;
+        }
+        out = values[spec_.arg_index - 1];
+        return true;
     }
 
     void StoreValue(const jvalue &v) {
@@ -184,12 +238,18 @@ public:
     }
 
     template <class T>
-    T ComputeResult(jnivm::ENV *env, const char *op) {
+    T ComputeResult(jnivm::ENV *env, const jvalue *values, const char *op) {
         LogInvocation(op);
         if constexpr (std::is_same<T, void>::value) {
             (void)env;
+            (void)values;
             return;
         } else if constexpr (std::is_same<T, jobject>::value) {
+            if (spec_.kind == TalosSpecKind::kArg) {
+                jvalue arg{};
+                if (!TryGetArg(values, arg)) return nullptr;
+                return arg.l;
+            }
             if (has_stored_raw()) return GetStoredObject();
             if (spec_.kind == TalosSpecKind::kString) {
                 JNIEnv *je = env ? env->GetJNIEnv() : nullptr;
@@ -205,6 +265,19 @@ public:
             return nullptr;
         } else {
             if (has_stored_raw()) return GetStoredPrimitive<T>();
+            if (spec_.kind == TalosSpecKind::kArg) {
+                jvalue arg{};
+                if (!TryGetArg(values, arg)) return static_cast<T>(0);
+                if constexpr (std::is_same<T, jboolean>::value) return static_cast<T>(arg.z);
+                else if constexpr (std::is_same<T, jbyte>::value) return static_cast<T>(arg.b);
+                else if constexpr (std::is_same<T, jchar>::value) return static_cast<T>(arg.c);
+                else if constexpr (std::is_same<T, jshort>::value) return static_cast<T>(arg.s);
+                else if constexpr (std::is_same<T, jint>::value) return static_cast<T>(arg.i);
+                else if constexpr (std::is_same<T, jlong>::value) return static_cast<T>(arg.j);
+                else if constexpr (std::is_same<T, jfloat>::value) return static_cast<T>(arg.f);
+                else if constexpr (std::is_same<T, jdouble>::value) return static_cast<T>(arg.d);
+                else return static_cast<T>(0);
+            }
             switch (spec_.kind) {
             case TalosSpecKind::kBool:
                 return static_cast<T>(spec_.bool_value ? 1 : 0);
@@ -240,33 +313,33 @@ public:
 #define TALOS_DECL_TYPED_OPS(T)                                                                       \
     T InstanceInvoke(jnivm::ENV *env, jobject obj, const jvalue *values,                              \
                      jnivm::impl::MethodHandleBase<T>) override {                                     \
-        (void)obj; (void)values;                                                                      \
-        return ComputeResult<T>(env, "InstanceInvoke");                                               \
+        (void)obj;                                                                                    \
+        return ComputeResult<T>(env, values, "InstanceInvoke");                                       \
     }                                                                                                 \
     T NonVirtualInstanceInvoke(jnivm::ENV *env, jobject obj, const jvalue *values,                    \
                                jnivm::impl::MethodHandleBase<T>) override {                           \
-        (void)obj; (void)values;                                                                      \
-        return ComputeResult<T>(env, "NonVirtualInstanceInvoke");                                     \
+        (void)obj;                                                                                    \
+        return ComputeResult<T>(env, values, "NonVirtualInstanceInvoke");                             \
     }                                                                                                 \
     T InstanceGet(jnivm::ENV *env, jobject obj, const jvalue *values,                                 \
                   jnivm::impl::MethodHandleBase<T>) override {                                        \
-        (void)obj; (void)values;                                                                      \
-        return ComputeResult<T>(env, "InstanceGet");                                                  \
+        (void)obj;                                                                                    \
+        return ComputeResult<T>(env, values, "InstanceGet");                                          \
     }                                                                                                 \
     T NonVirtualInstanceGet(jnivm::ENV *env, jobject obj, const jvalue *values,                       \
                             jnivm::impl::MethodHandleBase<T>) override {                              \
-        (void)obj; (void)values;                                                                      \
-        return ComputeResult<T>(env, "NonVirtualInstanceGet");                                        \
+        (void)obj;                                                                                    \
+        return ComputeResult<T>(env, values, "NonVirtualInstanceGet");                                \
     }                                                                                                 \
     T StaticInvoke(jnivm::ENV *env, jnivm::Class *clazz, const jvalue *values,                        \
                    jnivm::impl::MethodHandleBase<T>) override {                                       \
-        (void)clazz; (void)values;                                                                    \
-        return ComputeResult<T>(env, "StaticInvoke");                                                 \
+        (void)clazz;                                                                                  \
+        return ComputeResult<T>(env, values, "StaticInvoke");                                         \
     }                                                                                                 \
     T StaticGet(jnivm::ENV *env, jnivm::Class *clazz, const jvalue *values,                           \
                 jnivm::impl::MethodHandleBase<T>) override {                                          \
-        (void)clazz; (void)values;                                                                    \
-        return ComputeResult<T>(env, "StaticGet");                                                    \
+        (void)clazz;                                                                                  \
+        return ComputeResult<T>(env, values, "StaticGet");                                            \
     }                                                                                                 \
     void InstanceSet(jnivm::ENV *env, jobject obj, const jvalue *values,                              \
                      jnivm::impl::MethodHandleBase<T>) override {                                     \
@@ -302,6 +375,7 @@ private:
     std::string member_name_;
     std::string signature_;
     TalosReturnSpec spec_;
+    int param_count_ = 0;
     mutable std::mutex store_mtx_;
     jvalue stored_ = {};
     bool has_stored_ = false;
@@ -483,7 +557,7 @@ int talos_jni_trace_flush_to_file(void) {
     std::fprintf(f, "# talos.ini - starter config generated by talos-loader --generate-config\n");
     std::fprintf(f, "# Probes below are JNI members with no native implementation; uncomment\n");
     std::fprintf(f, "# and edit the right-hand side to stub them (void, null, true/false,\n");
-    std::fprintf(f, "# 123, 1.5f, 1.5, \"string\", or log).\n\n");
+    std::fprintf(f, "# 123, 1.5f, 1.5, \"string\", argN, or log).\n\n");
 
     std::fprintf(f, "[app]\n");
     if (!g_trace_package.empty()) talos_ini_write_quoted(f, "package", g_trace_package);
