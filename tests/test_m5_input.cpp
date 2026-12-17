@@ -5,6 +5,7 @@
 #include "loader/m5_input.h"
 #include "loader/so_util.h"
 #include "jni/android_classes_m2.hpp"
+#include "jni/android_classes_m2_internal.hpp"
 #include "test_util.h"
 
 #include <SDL.h>
@@ -1753,11 +1754,427 @@ static void test_m5_jni_input_device_and_events(void) {
     std::printf("[PASS] test_m5_jni_input_device_and_events\n");
 }
 
+/* ---------------- Task 6: Java SensorManager / SensorEventListener bridge ---------------- */
+
+struct TestSensorListener : jnivm::Extends<jnivm::Object> {
+    int changed_calls = 0;
+    int accuracy_calls = 0;
+    int last_type = 0;
+    int last_accuracy = 0;
+    jlong last_timestamp = 0;
+    jint values_len = 0;
+    jfloat values[8] = {};
+    std::vector<std::pair<int, jlong>> history;
+    std::shared_ptr<JavaSensorEvent> last_event;
+    JNIEnv *call_env = nullptr;
+    jobject manager_obj = nullptr;
+    jmethodID unregister_mid = nullptr;
+    jobject self_obj = nullptr;
+    bool unregister_on_changed = false;
+
+    void onSensorChanged(std::shared_ptr<JavaSensorEvent> event) {
+        changed_calls++;
+        if (!event) return;
+        last_event = event;
+        last_type = event->sensor ? event->sensor->type : 0;
+        last_accuracy = event->accuracy;
+        last_timestamp = event->timestamp;
+        values_len = 0;
+        if (event->values) {
+            values_len = event->values->getSize();
+            const jfloat *v = event->values->getArray();
+            for (jsize i = 0; v && i < values_len && i < 8; i++) {
+                values[i] = v[i];
+            }
+        }
+        history.emplace_back(last_type, last_timestamp);
+        if (unregister_on_changed && call_env && manager_obj && unregister_mid) {
+            unregister_on_changed = false;
+            call_env->CallVoidMethod(manager_obj, unregister_mid, self_obj);
+        }
+    }
+    void onAccuracyChanged(std::shared_ptr<JavaSensor> sensor, jint accuracy) {
+        accuracy_calls++;
+        (void)sensor;
+        (void)accuracy;
+    }
+};
+
+static int g_m5_sensor_polls[4];
+static int g_m5_sensor_poll_total = 0;
+
+static int test_m5_jni_poll_sensor_sample(int sensor_type, float out_xyz[3],
+                                          int64_t *out_timestamp_ns) {
+    if (!out_xyz || !out_timestamp_ns) return 0;
+    g_m5_sensor_poll_total++;
+    switch (sensor_type) {
+    case M2_SENSOR_ACCELEROMETER:
+        g_m5_sensor_polls[0]++;
+        out_xyz[0] = 0.25f;
+        out_xyz[1] = -0.5f;
+        out_xyz[2] = 9.75f;
+        *out_timestamp_ns = 123456789LL;
+        return 1;
+    case M2_SENSOR_GYROSCOPE:
+        g_m5_sensor_polls[1]++;
+        out_xyz[0] = 0.125f;
+        out_xyz[1] = 0.0f;
+        out_xyz[2] = -0.25f;
+        *out_timestamp_ns = 223456789LL;
+        return 1;
+    case M2_SENSOR_GRAVITY:
+        g_m5_sensor_polls[2]++;
+        out_xyz[0] = 0.0f;
+        out_xyz[1] = -9.8f;
+        out_xyz[2] = 0.1f;
+        *out_timestamp_ns = 323456789LL;
+        return 1;
+    default:
+        g_m5_sensor_polls[3]++;
+        return 0;
+    }
+}
+
+static bool jstr_equals(JNIEnv *jenv, jobject obj, const char *expected) {
+    if (!jenv || !obj || !expected) return false;
+    const char *chars = jenv->GetStringUTFChars((jstring)obj, nullptr);
+    if (!chars) return false;
+    bool eq = std::strcmp(chars, expected) == 0;
+    jenv->ReleaseStringUTFChars((jstring)obj, chars);
+    return eq;
+}
+
+static void hook_test_sensor_listener(jnivm::ENV *env) {
+    auto cl = env->GetClass<TestSensorListener>("test/SensorEventListenerImpl");
+    cl->Hook(env, "onSensorChanged", &TestSensorListener::onSensorChanged);
+    cl->Hook(env, "onAccuracyChanged", &TestSensorListener::onAccuracyChanged);
+}
+
+static void test_m5_jni_sensor_manager(void) {
+    std::string data_dir = make_temp_dir("sg_m5_sensor_jni");
+    m2_config_t cfg{};
+    cfg.package_name = "com.example.testapp";
+    cfg.data_dir = data_dir.c_str();
+    cfg.poll_sensor_sample = test_m5_jni_poll_sensor_sample;
+    TEST_CHECK(jni_m2_init(&cfg) == 0);
+
+    jnivm::ENV *cpp_env = m2_get_cpp_env();
+    TEST_CHECK(cpp_env != nullptr);
+    JNIEnv *jenv = (JNIEnv *)jni_m2_get_jnienv_softfp();
+    TEST_CHECK(jenv != nullptr);
+    auto act_sp = m2_get_activity_obj();
+    jobject act = (jobject)act_sp.get();
+    TEST_CHECK(act != nullptr);
+
+    /* PackageManager.hasSystemFeature advertises accelerometer + gyroscope. */
+    jclass pm_cls = jenv->FindClass("android/content/pm/PackageManager");
+    TEST_CHECK(pm_cls != nullptr);
+    jclass ctx_cls = jenv->FindClass("android/content/Context");
+    TEST_CHECK(ctx_cls != nullptr);
+    jmethodID m_get_pm = jenv->GetMethodID(ctx_cls, "getPackageManager",
+                                           "()Landroid/content/pm/PackageManager;");
+    TEST_CHECK(m_get_pm != nullptr);
+    jobject pm = jenv->CallObjectMethod(act, m_get_pm);
+    TEST_CHECK(pm != nullptr);
+    jmethodID m_has_feat = jenv->GetMethodID(pm_cls, "hasSystemFeature",
+                                             "(Ljava/lang/String;)Z");
+    TEST_CHECK(m_has_feat != nullptr);
+    TEST_CHECK(jenv->CallBooleanMethod(pm, m_has_feat,
+        jenv->NewStringUTF("android.hardware.sensor.accelerometer")) == JNI_TRUE);
+    TEST_CHECK(jenv->CallBooleanMethod(pm, m_has_feat,
+        jenv->NewStringUTF("android.hardware.sensor.gyroscope")) == JNI_TRUE);
+    TEST_CHECK(jenv->CallBooleanMethod(pm, m_has_feat,
+        jenv->NewStringUTF("android.hardware.sensor.barometer")) == JNI_FALSE);
+
+    /* Context.SENSOR_SERVICE + getSystemService("sensor"). */
+    jfieldID f_sensor_svc = jenv->GetStaticFieldID(ctx_cls, "SENSOR_SERVICE",
+                                                   "Ljava/lang/String;");
+    TEST_CHECK(f_sensor_svc != nullptr);
+    jobject j_svc_name = jenv->GetStaticObjectField(ctx_cls, f_sensor_svc);
+    TEST_CHECK(jstr_equals(jenv, j_svc_name, "sensor"));
+    jmethodID m_get_svc = jenv->GetMethodID(ctx_cls, "getSystemService",
+                                            "(Ljava/lang/String;)Ljava/lang/Object;");
+    TEST_CHECK(m_get_svc != nullptr);
+    jobject sm_obj = jenv->CallObjectMethod(act, m_get_svc, j_svc_name);
+    TEST_CHECK(sm_obj != nullptr);
+
+    /* SensorManager delay constants. */
+    jclass sm_cls = jenv->FindClass("android/hardware/SensorManager");
+    TEST_CHECK(sm_cls != nullptr);
+    struct { const char *name; jint expected; } delay_fields[] = {
+        {"SENSOR_DELAY_FASTEST", 0},
+        {"SENSOR_DELAY_GAME", 1},
+        {"SENSOR_DELAY_UI", 2},
+        {"SENSOR_DELAY_NORMAL", 3},
+    };
+    for (const auto &df : delay_fields) {
+        jfieldID fid = jenv->GetStaticFieldID(sm_cls, df.name, "I");
+        TEST_CHECK(fid != nullptr);
+        TEST_CHECK(jenv->GetStaticIntField(sm_cls, fid) == df.expected);
+    }
+
+    /* getDefaultSensor + metadata. */
+    jmethodID m_get_default = jenv->GetMethodID(sm_cls, "getDefaultSensor",
+                                                "(I)Landroid/hardware/Sensor;");
+    TEST_CHECK(m_get_default != nullptr);
+    jobject accel = jenv->CallObjectMethod(sm_obj, m_get_default,
+                                           (jint)M2_SENSOR_ACCELEROMETER);
+    TEST_CHECK(accel != nullptr);
+    TEST_CHECK(jenv->CallObjectMethod(sm_obj, m_get_default, (jint)2) == nullptr);
+    jmethodID m_get_default_wake = jenv->GetMethodID(sm_cls, "getDefaultSensor",
+                                                     "(IZ)Landroid/hardware/Sensor;");
+    TEST_CHECK(m_get_default_wake != nullptr);
+    jobject accel_nonwake = jenv->CallObjectMethod(sm_obj, m_get_default_wake,
+        (jint)M2_SENSOR_ACCELEROMETER, JNI_FALSE);
+    TEST_CHECK(accel_nonwake != nullptr);
+    TEST_CHECK(jenv->CallObjectMethod(sm_obj, m_get_default_wake,
+        (jint)M2_SENSOR_ACCELEROMETER, JNI_TRUE) == nullptr);
+
+    jclass sensor_cls = jenv->FindClass("android/hardware/Sensor");
+    TEST_CHECK(sensor_cls != nullptr);
+    jmethodID m_s_type = jenv->GetMethodID(sensor_cls, "getType", "()I");
+    jmethodID m_s_handle = jenv->GetMethodID(sensor_cls, "getHandle", "()I");
+    jmethodID m_s_name = jenv->GetMethodID(sensor_cls, "getName", "()Ljava/lang/String;");
+    jmethodID m_s_vendor = jenv->GetMethodID(sensor_cls, "getVendor", "()Ljava/lang/String;");
+    jmethodID m_s_stype = jenv->GetMethodID(sensor_cls, "getStringType", "()Ljava/lang/String;");
+    jmethodID m_s_mindelay = jenv->GetMethodID(sensor_cls, "getMinDelay", "()I");
+    jmethodID m_s_fifomax = jenv->GetMethodID(sensor_cls, "getFifoMaxEventCount", "()I");
+    jmethodID m_s_fifores = jenv->GetMethodID(sensor_cls, "getFifoReservedEventCount", "()I");
+    jmethodID m_s_report = jenv->GetMethodID(sensor_cls, "getReportingMode", "()I");
+    jmethodID m_s_wakeup = jenv->GetMethodID(sensor_cls, "isWakeUpSensor", "()Z");
+    jmethodID m_s_res = jenv->GetMethodID(sensor_cls, "getResolution", "()F");
+    TEST_CHECK(m_s_type && m_s_handle && m_s_name && m_s_vendor && m_s_stype &&
+               m_s_mindelay && m_s_fifomax && m_s_fifores && m_s_report &&
+               m_s_wakeup && m_s_res);
+    TEST_CHECK(jenv->CallIntMethod(accel, m_s_type) == M2_SENSOR_ACCELEROMETER);
+    TEST_CHECK(jenv->CallIntMethod(accel, m_s_handle) == M2_SENSOR_ACCELEROMETER);
+    TEST_CHECK(jstr_equals(jenv, jenv->CallObjectMethod(accel, m_s_name), "Accelerometer"));
+    TEST_CHECK(jstr_equals(jenv, jenv->CallObjectMethod(accel, m_s_vendor), "Talos"));
+    TEST_CHECK(jstr_equals(jenv, jenv->CallObjectMethod(accel, m_s_stype),
+                           "android.sensor.accelerometer"));
+    TEST_CHECK(jenv->CallIntMethod(accel, m_s_mindelay) == 10000);
+    TEST_CHECK(jenv->CallIntMethod(accel, m_s_fifomax) == 64);
+    TEST_CHECK(jenv->CallIntMethod(accel, m_s_fifores) == 0);
+    TEST_CHECK(jenv->CallIntMethod(accel, m_s_report) == 0);
+    TEST_CHECK(jenv->CallBooleanMethod(accel, m_s_wakeup) == JNI_FALSE);
+    jvalue no_args[1]{};
+    TEST_CHECK(std::fabs(read_softfp_float_a(jenv, accel, m_s_res, no_args) - 0.01f) < 1e-6f);
+
+    /* getSensorList(TYPE_ALL) and single-type list. */
+    jmethodID m_get_list = jenv->GetMethodID(sm_cls, "getSensorList",
+                                             "(I)Ljava/util/List;");
+    TEST_CHECK(m_get_list != nullptr);
+    jclass lst_cls = jenv->FindClass("java/util/List");
+    TEST_CHECK(lst_cls != nullptr);
+    jmethodID m_list_size = jenv->GetMethodID(lst_cls, "size", "()I");
+    jmethodID m_list_get = jenv->GetMethodID(lst_cls, "get", "(I)Ljava/lang/Object;");
+    TEST_CHECK(m_list_size != nullptr && m_list_get != nullptr);
+    jobject all_list = jenv->CallObjectMethod(sm_obj, m_get_list, (jint)-1);
+    TEST_CHECK(all_list != nullptr);
+    TEST_CHECK(jenv->CallIntMethod(all_list, m_list_size) == 3);
+    jobject gyro_list = jenv->CallObjectMethod(sm_obj, m_get_list,
+                                               (jint)M2_SENSOR_GYROSCOPE);
+    TEST_CHECK(gyro_list != nullptr);
+    TEST_CHECK(jenv->CallIntMethod(gyro_list, m_list_size) == 1);
+    jobject list_gyro = jenv->CallObjectMethod(gyro_list, m_list_get, (jint)0);
+    TEST_CHECK(list_gyro != nullptr);
+    TEST_CHECK(jenv->CallIntMethod(list_gyro, m_s_type) == M2_SENSOR_GYROSCOPE);
+
+    /* Hook a test SensorEventListener implementation. */
+    hook_test_sensor_listener(cpp_env);
+    auto listener = make_jobj<TestSensorListener>(cpp_env, "test/SensorEventListenerImpl");
+    jobject jlistener = (jobject)static_cast<jnivm::Object *>(listener.get());
+
+    jmethodID m_reg = jenv->GetMethodID(sm_cls, "registerListener",
+        "(Landroid/hardware/SensorEventListener;Landroid/hardware/Sensor;I)Z");
+    jmethodID m_unreg = jenv->GetMethodID(sm_cls, "unregisterListener",
+        "(Landroid/hardware/SensorEventListener;)V");
+    jmethodID m_unreg_sensor = jenv->GetMethodID(sm_cls, "unregisterListener",
+        "(Landroid/hardware/SensorEventListener;Landroid/hardware/Sensor;)V");
+    TEST_CHECK(m_reg != nullptr && m_unreg != nullptr && m_unreg_sensor != nullptr);
+
+    /* Reject null listener / null sensor. */
+    TEST_CHECK(jenv->CallBooleanMethod(sm_obj, m_reg, (jobject)nullptr, accel,
+                                       (jint)10000) == JNI_FALSE);
+    TEST_CHECK(jenv->CallBooleanMethod(sm_obj, m_reg, jlistener, (jobject)nullptr,
+                                       (jint)10000) == JNI_FALSE);
+
+    /* Register accelerometer + gyroscope; duplicate accel registration dedupes. */
+    jobject gyro = jenv->CallObjectMethod(sm_obj, m_get_default,
+                                          (jint)M2_SENSOR_GYROSCOPE);
+    TEST_CHECK(gyro != nullptr);
+    TEST_CHECK(jenv->CallBooleanMethod(sm_obj, m_reg, jlistener, accel,
+                                       (jint)10000) == JNI_TRUE);
+    TEST_CHECK(jenv->CallBooleanMethod(sm_obj, m_reg, jlistener, gyro,
+                                       (jint)1000) == JNI_TRUE);
+    TEST_CHECK(jenv->CallBooleanMethod(sm_obj, m_reg, jlistener, accel,
+                                       (jint)20000) == JNI_TRUE);
+
+    /* One dispatch polls each registered type once and delivers onSensorChanged. */
+    g_m5_sensor_poll_total = 0;
+    std::memset(g_m5_sensor_polls, 0, sizeof(g_m5_sensor_polls));
+    m2_dispatch_sensor_samples(cpp_env);
+    TEST_CHECK(g_m5_sensor_poll_total == 2);
+    TEST_CHECK(g_m5_sensor_polls[0] == 1);
+    TEST_CHECK(g_m5_sensor_polls[1] == 1);
+    TEST_CHECK(g_m5_sensor_polls[3] == 0);
+    TEST_CHECK(listener->changed_calls == 2);
+    TEST_CHECK(listener->accuracy_calls == 0);
+    TEST_CHECK(listener->history.size() == 2);
+    if (listener->history.size() == 2) {
+        TEST_CHECK(listener->history[0].first == M2_SENSOR_ACCELEROMETER);
+        TEST_CHECK(listener->history[0].second == 123456789LL);
+        TEST_CHECK(listener->history[1].first == M2_SENSOR_GYROSCOPE);
+        TEST_CHECK(listener->history[1].second == 223456789LL);
+    }
+    TEST_CHECK(listener->last_type == M2_SENSOR_GYROSCOPE);
+    TEST_CHECK(listener->last_accuracy == 3);
+    TEST_CHECK(listener->last_timestamp == 223456789LL);
+    TEST_CHECK(listener->values_len == 3);
+    TEST_CHECK(std::fabs(listener->values[0] - 0.125f) < 1e-5f);
+    TEST_CHECK(std::fabs(listener->values[1]) < 1e-5f);
+    TEST_CHECK(std::fabs(listener->values[2] - (-0.25f)) < 1e-5f);
+
+    /* JNI field access on the delivered SensorEvent. */
+    jobject jevent = (jobject)static_cast<jnivm::Object *>(listener->last_event.get());
+    TEST_CHECK(jevent != nullptr);
+    jclass ev_cls = jenv->FindClass("android/hardware/SensorEvent");
+    TEST_CHECK(ev_cls != nullptr);
+    jfieldID f_ts = jenv->GetFieldID(ev_cls, "timestamp", "J");
+    jfieldID f_acc = jenv->GetFieldID(ev_cls, "accuracy", "I");
+    jfieldID f_sensor = jenv->GetFieldID(ev_cls, "sensor", "Landroid/hardware/Sensor;");
+    jfieldID f_values = jenv->GetFieldID(ev_cls, "values", "[F");
+    TEST_CHECK(f_ts && f_acc && f_sensor && f_values);
+    TEST_CHECK(jenv->GetLongField(jevent, f_ts) == 223456789LL);
+    TEST_CHECK(jenv->GetIntField(jevent, f_acc) == 3);
+    jobject jev_sensor = jenv->GetObjectField(jevent, f_sensor);
+    TEST_CHECK(jev_sensor != nullptr);
+    TEST_CHECK(jenv->CallIntMethod(jev_sensor, m_s_type) == M2_SENSOR_GYROSCOPE);
+    jfloatArray jvals = (jfloatArray)jenv->GetObjectField(jevent, f_values);
+    TEST_CHECK(jvals != nullptr);
+    TEST_CHECK(jenv->GetArrayLength(jvals) == 3);
+    jfloat copied[3] = {0.0f, 0.0f, 0.0f};
+    jenv->GetFloatArrayRegion(jvals, 0, 3, copied);
+    TEST_CHECK(std::fabs(copied[0] - 0.125f) < 1e-5f);
+    TEST_CHECK(std::fabs(copied[1]) < 1e-5f);
+    TEST_CHECK(std::fabs(copied[2] - (-0.25f)) < 1e-5f);
+
+    /* unregisterListener(listener) stops delivery and polling. */
+    jenv->CallVoidMethod(sm_obj, m_unreg, jlistener);
+    int total_before = g_m5_sensor_poll_total;
+    m2_dispatch_sensor_samples(cpp_env);
+    TEST_CHECK(listener->changed_calls == 2);
+    TEST_CHECK(g_m5_sensor_poll_total == total_before);
+
+    /* unregisterListener(listener, sensor) stops delivery for that sensor only. */
+    TEST_CHECK(jenv->CallBooleanMethod(sm_obj, m_reg, jlistener, accel,
+                                       (jint)10000) == JNI_TRUE);
+    m2_dispatch_sensor_samples(cpp_env);
+    TEST_CHECK(listener->changed_calls == 3);
+    TEST_CHECK(listener->last_type == M2_SENSOR_ACCELEROMETER);
+    /* The delivered SensorEvent reuses the registered Sensor instance. */
+    jobject jev_acc = (jobject)static_cast<jnivm::Object *>(listener->last_event.get());
+    TEST_CHECK(jev_acc != nullptr && jenv->GetObjectField(jev_acc, f_sensor) == accel);
+    jenv->CallVoidMethod(sm_obj, m_unreg_sensor, jlistener, accel);
+    m2_dispatch_sensor_samples(cpp_env);
+    TEST_CHECK(listener->changed_calls == 3);
+
+    /* Registering a previously obtained sensor fails once the provider is gone. */
+    m2_runtime_state().poll_sensor_sample = nullptr;
+    TEST_CHECK(jenv->CallBooleanMethod(sm_obj, m_reg, jlistener, accel,
+                                       (jint)10000) == JNI_FALSE);
+    m2_runtime_state().poll_sensor_sample = test_m5_jni_poll_sensor_sample;
+
+    /* A listener that unregisters itself inside onSensorChanged receives no
+     * further callbacks and triggers no more polling in the same dispatch pass. */
+    auto one_shot = make_jobj<TestSensorListener>(cpp_env, "test/SensorEventListenerImpl");
+    one_shot->self_obj = (jobject)static_cast<jnivm::Object *>(one_shot.get());
+    one_shot->call_env = jenv;
+    one_shot->manager_obj = sm_obj;
+    one_shot->unregister_mid = m_unreg;
+    one_shot->unregister_on_changed = true;
+    TEST_CHECK(jenv->CallBooleanMethod(sm_obj, m_reg, one_shot->self_obj, accel,
+                                       (jint)10000) == JNI_TRUE);
+    TEST_CHECK(jenv->CallBooleanMethod(sm_obj, m_reg, one_shot->self_obj, gyro,
+                                       (jint)1000) == JNI_TRUE);
+    int total_before_one_shot = g_m5_sensor_poll_total;
+    m2_dispatch_sensor_samples(cpp_env);
+    TEST_CHECK(one_shot->changed_calls == 1);
+    TEST_CHECK(one_shot->last_type == M2_SENSOR_ACCELEROMETER);
+    TEST_CHECK(g_m5_sensor_poll_total == total_before_one_shot + 1);
+    m2_dispatch_sensor_samples(cpp_env);
+    TEST_CHECK(one_shot->changed_calls == 1);
+    TEST_CHECK(g_m5_sensor_poll_total == total_before_one_shot + 1);
+
+    /* m2_runtime_reset_state clears registered listeners. */
+    TEST_CHECK(jenv->CallBooleanMethod(sm_obj, m_reg, jlistener, accel,
+                                       (jint)10000) == JNI_TRUE);
+    TEST_CHECK(jenv->CallBooleanMethod(sm_obj, m_reg, jlistener, gyro,
+                                       (jint)1000) == JNI_TRUE);
+    m2_runtime_reset_state();
+    m2_runtime_state().poll_sensor_sample = test_m5_jni_poll_sensor_sample;
+    g_m5_sensor_poll_total = 0;
+    m2_dispatch_sensor_samples(cpp_env);
+    TEST_CHECK(listener->changed_calls == 3);
+    TEST_CHECK(g_m5_sensor_poll_total == 0);
+
+    jni_m2_shutdown();
+
+    /* Without a sensor provider: manager exists but exposes no sensors. */
+    m2_config_t cfg2{};
+    cfg2.package_name = "com.example.testapp";
+    cfg2.data_dir = data_dir.c_str();
+    TEST_CHECK(jni_m2_init(&cfg2) == 0);
+    cpp_env = m2_get_cpp_env();
+    TEST_CHECK(cpp_env != nullptr);
+    jenv = (JNIEnv *)jni_m2_get_jnienv_softfp();
+    auto act2_sp = m2_get_activity_obj();
+    jobject act2 = (jobject)act2_sp.get();
+    TEST_CHECK(act2 != nullptr);
+    ctx_cls = jenv->FindClass("android/content/Context");
+    TEST_CHECK(ctx_cls != nullptr);
+    m_get_svc = jenv->GetMethodID(ctx_cls, "getSystemService",
+                                  "(Ljava/lang/String;)Ljava/lang/Object;");
+    jobject sm2 = jenv->CallObjectMethod(act2, m_get_svc, jenv->NewStringUTF("sensor"));
+    TEST_CHECK(sm2 != nullptr);
+    sm_cls = jenv->FindClass("android/hardware/SensorManager");
+    TEST_CHECK(sm_cls != nullptr);
+    m_get_default = jenv->GetMethodID(sm_cls, "getDefaultSensor",
+                                      "(I)Landroid/hardware/Sensor;");
+    TEST_CHECK(m_get_default != nullptr);
+    TEST_CHECK(jenv->CallObjectMethod(sm2, m_get_default,
+                                      (jint)M2_SENSOR_ACCELEROMETER) == nullptr);
+    m_get_list = jenv->GetMethodID(sm_cls, "getSensorList", "(I)Ljava/util/List;");
+    TEST_CHECK(m_get_list != nullptr);
+    jobject empty_list = jenv->CallObjectMethod(sm2, m_get_list, (jint)-1);
+    TEST_CHECK(empty_list != nullptr);
+    lst_cls = jenv->FindClass("java/util/List");
+    TEST_CHECK(lst_cls != nullptr);
+    m_list_size = jenv->GetMethodID(lst_cls, "size", "()I");
+    TEST_CHECK(m_list_size != nullptr);
+    TEST_CHECK(jenv->CallIntMethod(empty_list, m_list_size) == 0);
+    hook_test_sensor_listener(cpp_env);
+    auto listener2 = make_jobj<TestSensorListener>(cpp_env, "test/SensorEventListenerImpl");
+    m_reg = jenv->GetMethodID(sm_cls, "registerListener",
+        "(Landroid/hardware/SensorEventListener;Landroid/hardware/Sensor;I)Z");
+    TEST_CHECK(m_reg != nullptr);
+    TEST_CHECK(jenv->CallBooleanMethod(sm2, m_reg,
+        (jobject)static_cast<jnivm::Object *>(listener2.get()), (jobject)nullptr,
+        (jint)10000) == JNI_FALSE);
+    m2_dispatch_sensor_samples(cpp_env);
+    TEST_CHECK(listener2->changed_calls == 0);
+
+    jni_m2_shutdown();
+    rm_rf_dir(data_dir.c_str());
+    std::printf("[PASS] test_m5_jni_sensor_manager\n");
+}
+
 int main(void) {
     test_m5_unit_mapping_and_queue();
     test_m5_multitouch_queue();
     test_m5_multitouch_ndk_getters();
     test_m5_jni_input_device_and_events();
+    test_m5_jni_sensor_manager();
     test_m5_button_and_hotkey_parse();
     test_m5_control_layers_and_stuck_cleanup();
     test_m5_control_button_bindings();

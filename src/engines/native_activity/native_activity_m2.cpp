@@ -114,8 +114,8 @@ int talos_native_activity_did_exit(void) {
 
 int talos_boot_native_activity(so_module *mods, size_t mod_count, const m2_config_t *cfg,
                                void *jnivm_env, void *user_data) {
-    (void)jnivm_env;
     if (!mods || mod_count == 0 || !cfg) return -1;
+    jnivm::ENV *env = jnivm_env ? static_cast<jnivm::ENV *>(jnivm_env) : m2_get_cpp_env();
 
     native_activity_on_create_fn on_create = nullptr;
     const char *entry_mod_name = nullptr;
@@ -188,6 +188,7 @@ int talos_boot_native_activity(so_module *mods, size_t mod_count, const m2_confi
         if (poll_quit || jni_m2_is_quit_requested()) {
             break;
         }
+        m2_dispatch_sensor_samples(env);
 
         if (cfg->pop_focus_event && holder->callbacks.onWindowFocusChanged) {
             int has_focus = 1;

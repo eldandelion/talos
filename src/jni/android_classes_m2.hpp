@@ -110,6 +110,9 @@ void m2_send_unity_message(jnivm::ENV *env, const char *go, const char *method, 
 std::shared_ptr<jnivm::Object> m2_create_input_event_obj(jnivm::ENV *env, const m2_input_event_t &ev);
 jnivm::ENV *m2_get_cpp_env(void);
 
+/* Poll the M5 sensor provider and dispatch SensorEvent callbacks to registered Java listeners. */
+void m2_dispatch_sensor_samples(jnivm::ENV *env);
+
 /* Look up a RegisterNatives-registered Method safely by name and signature. */
 std::shared_ptr<jnivm::Method> m2_find_registered_native(const std::shared_ptr<jnivm::Class> &cl,
                                                          const char *name,

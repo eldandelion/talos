@@ -297,6 +297,7 @@ static int unity_engine_boot(so_module *mods, size_t mod_count, const m2_config_
                     break;
                 }
             }
+            m2_dispatch_sensor_samples(env);
             if (cfg->pop_focus_event && m_focus) {
                 int has_focus = 1;
                 while (cfg->pop_focus_event(&has_focus)) {

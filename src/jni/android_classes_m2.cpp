@@ -13,6 +13,9 @@ M2RuntimeState &m2_runtime_state(void) {
 
 void m2_runtime_reset_state(void) {
     M2RuntimeState &s = m2_runtime_state();
+    /* Drop sensor listeners before taking the prefs I/O lock so we never nest
+     * io_mtx -> sensor mutex and listener destructors run unlocked. */
+    m2_sensor_reset();
     /* Match the io -> prefs lock order used by the prefs load/save helpers. */
     std::lock_guard<std::mutex> io_lock(s.prefs_io_mtx);
     s.lib_dir.clear();
@@ -110,10 +113,12 @@ void m2_register_all_classes(jnivm::ENV *env) {
     init_static_strings(env);
     register_java_lang_types(env);
     register_framework_types(env);
+    register_sensor_types(env);
     const talos_engine_desc_t *engine = talos_engine_find_mode(m2_runtime_state().runtime_mode);
     if (engine && engine->register_classes) engine->register_classes(env);
     hook_java_lang_and_util(env);
     hook_android_framework(env);
+    hook_sensor_classes(env);
     if (engine && engine->hook_classes) engine->hook_classes(env);
     m2_instantiate_runtime_objects(env);
 }

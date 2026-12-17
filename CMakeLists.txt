@@ -97,6 +97,7 @@ add_library(talos_runtime STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/android_classes_m2.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/java_lang_m2.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/android_framework_m2.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/android_sensor_m2.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/engines/unity/android_unity_m2.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/jni_bridge_m2.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/engines/native_activity/native_activity_m2.cpp

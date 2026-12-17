@@ -203,6 +203,7 @@ std::shared_ptr<jnivm::String> g_ctx_audio_svc;
 std::shared_ptr<jnivm::String> g_ctx_router_svc;
 std::shared_ptr<jnivm::String> g_ctx_tel_svc;
 std::shared_ptr<jnivm::String> g_ctx_disp_svc;
+std::shared_ptr<jnivm::String> g_ctx_sensor_svc;
 
 jint g_pm_get_meta_data = 128;
 jint g_pm_permission_granted = 0;
@@ -258,6 +259,7 @@ void init_static_strings(jnivm::ENV *env) {
     g_ctx_router_svc    = make_jstr(env, "media_router");
     g_ctx_tel_svc       = make_jstr(env, "phone");
     g_ctx_disp_svc      = make_jstr(env, "display");
+    g_ctx_sensor_svc    = make_jstr(env, "sensor");
     g_pm_feat_low_latency = make_jstr(env, "android.hardware.audio.low_latency");
     g_am_prop_sample_rate = make_jstr(env, "android.media.property.OUTPUT_SAMPLE_RATE");
     g_am_prop_frames    = make_jstr(env, "android.media.property.OUTPUT_FRAMES_PER_BUFFER");
@@ -309,6 +311,7 @@ void reset_m2_class_globals(void) {
     g_ctx_router_svc.reset();
     g_ctx_tel_svc.reset();
     g_ctx_disp_svc.reset();
+    g_ctx_sensor_svc.reset();
     g_pm_feat_low_latency.reset();
     g_am_prop_sample_rate.reset();
     g_am_prop_frames.reset();
@@ -762,6 +765,7 @@ void hook_android_framework(jnivm::ENV *env) {
     ctx_cl->Hook(env, "MEDIA_ROUTER_SERVICE", &g_ctx_router_svc);
     ctx_cl->Hook(env, "TELEPHONY_SERVICE", &g_ctx_tel_svc);
     ctx_cl->Hook(env, "DISPLAY_SERVICE", &g_ctx_disp_svc);
+    ctx_cl->Hook(env, "SENSOR_SERVICE", &g_ctx_sensor_svc);
     ctx_cl->Hook(env, "getPackageName", &JavaContext::getPackageName);
     ctx_cl->Hook(env, "getPackageCodePath", &JavaContext::getPackageCodePath);
     ctx_cl->Hook(env, "getPackageResourcePath", &JavaContext::getPackageResourcePath);

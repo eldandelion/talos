@@ -543,7 +543,9 @@ struct JavaPackageManager : jnivm::Extends<jnivm::Object> {
     jboolean hasSystemFeature(std::shared_ptr<jnivm::String> feat) const {
         if (!feat) return JNI_FALSE;
         const std::string &f = *feat;
-        if (f == "android.hardware.touchscreen" || f == "android.hardware.gamepad") {
+        if (f == "android.hardware.touchscreen" || f == "android.hardware.gamepad" ||
+            f == "android.hardware.sensor.accelerometer" ||
+            f == "android.hardware.sensor.gyroscope") {
             return JNI_TRUE;
         }
         if (f == "android.hardware.audio.low_latency") {
@@ -854,6 +856,67 @@ struct JavaMimeTypeMap : jnivm::Extends<jnivm::Object> {};
 
 struct JavaAssetManager : jnivm::Extends<jnivm::Object> {};
 
+/* ---------------- Android sensor proxies (android_sensor_m2.cpp) ---------------- */
+
+struct JavaSensor : jnivm::Extends<jnivm::Object> {
+    jint type = 0;
+    jint handle = 0;
+    jint version = 1;
+    jfloat max_range = 0.0f;
+    jfloat resolution = 0.0f;
+    jfloat power = 0.0f;
+    jint min_delay = 0;
+    jint fifo_max_event_count = 0;
+    jint fifo_reserved_event_count = 0;
+    jint reporting_mode = 0;
+    jboolean wake_up = JNI_FALSE;
+    std::shared_ptr<jnivm::String> name;
+    std::shared_ptr<jnivm::String> vendor;
+    std::shared_ptr<jnivm::String> string_type;
+
+    jint getType() const { return type; }
+    jint getHandle() const { return handle; }
+    jint getVersion() const { return version; }
+    jfloat getMaximumRange() const { return max_range; }
+    jfloat getResolution() const { return resolution; }
+    jfloat getPower() const { return power; }
+    jint getMinDelay() const { return min_delay; }
+    jint getFifoMaxEventCount() const { return fifo_max_event_count; }
+    jint getFifoReservedEventCount() const { return fifo_reserved_event_count; }
+    jint getReportingMode() const { return reporting_mode; }
+    jboolean isWakeUpSensor() const { return wake_up; }
+    std::shared_ptr<jnivm::String> getName() const { return name; }
+    std::shared_ptr<jnivm::String> getVendor() const { return vendor; }
+    std::shared_ptr<jnivm::String> getStringType() const { return string_type; }
+};
+
+struct JavaSensorEvent : jnivm::Extends<jnivm::Object> {
+    std::shared_ptr<JavaSensor> sensor;
+    jint accuracy = 0;
+    jlong timestamp = 0;
+    std::shared_ptr<jnivm::Array<jfloat>> values;
+};
+
+struct JavaSensorManager : jnivm::Extends<jnivm::Object> {
+    std::shared_ptr<JavaSensor> getDefaultSensor(jnivm::ENV *env, jint type);
+    std::shared_ptr<JavaSensor> getDefaultSensorWakeUp(jnivm::ENV *env, jint type,
+                                                        jboolean wake_up);
+    std::shared_ptr<JavaList> getSensorList(jnivm::ENV *env, jint type);
+    jboolean registerListener(std::shared_ptr<jnivm::Object> listener,
+                              std::shared_ptr<JavaSensor> sensor, jint sampling_period_us);
+    jboolean registerListenerWithLatency(std::shared_ptr<jnivm::Object> listener,
+                                         std::shared_ptr<JavaSensor> sensor,
+                                         jint sampling_period_us,
+                                         jint max_report_latency_us);
+    jboolean registerListenerWithHandler(std::shared_ptr<jnivm::Object> listener,
+                                         std::shared_ptr<JavaSensor> sensor,
+                                         jint sampling_period_us,
+                                         std::shared_ptr<jnivm::Object> handler);
+    void unregisterListener(std::shared_ptr<jnivm::Object> listener);
+    void unregisterListenerForSensor(std::shared_ptr<jnivm::Object> listener,
+                                     std::shared_ptr<JavaSensor> sensor);
+};
+
 struct JavaContext : jnivm::Extends<jnivm::Object> {
     std::shared_ptr<jnivm::String> getPackageName(jnivm::ENV *env) {
         return make_jstr(env, m2_runtime_state().package_name);
@@ -921,6 +984,7 @@ struct JavaContext : jnivm::Extends<jnivm::Object> {
         if (n == "phone")        return make_jobj<JavaTelephonyManager>(env, "android/telephony/TelephonyManager");
         if (n == "vibrator")     return make_jobj<JavaVibrator>(env, "android/os/Vibrator");
         if (n == "display")      return make_jobj<JavaDisplayManager>(env, "android/hardware/display/DisplayManager");
+        if (n == "sensor")       return make_jobj<JavaSensorManager>(env, "android/hardware/SensorManager");
         return nullptr;
     }
     jint checkCallingOrSelfPermission(std::shared_ptr<jnivm::String>) { return 0; }
@@ -1085,6 +1149,7 @@ extern std::shared_ptr<jnivm::String> g_ctx_audio_svc;
 extern std::shared_ptr<jnivm::String> g_ctx_router_svc;
 extern std::shared_ptr<jnivm::String> g_ctx_tel_svc;
 extern std::shared_ptr<jnivm::String> g_ctx_disp_svc;
+extern std::shared_ptr<jnivm::String> g_ctx_sensor_svc;
 
 extern jint g_pm_get_meta_data;
 extern jint g_pm_permission_granted;
@@ -1136,13 +1201,16 @@ void init_static_strings(jnivm::ENV *env);
 void reset_m2_class_globals(void);
 void register_java_lang_types(jnivm::ENV *env);
 void register_framework_types(jnivm::ENV *env);
+void register_sensor_types(jnivm::ENV *env);
 void register_unity_framework_types(jnivm::ENV *env);
 void register_cocos2dx_framework_types(jnivm::ENV *env);
 void register_unity_core_types(jnivm::ENV *env);
 void hook_java_lang_and_util(jnivm::ENV *env);
 void hook_android_framework(jnivm::ENV *env);
+void hook_sensor_classes(jnivm::ENV *env);
 void hook_unity_core(jnivm::ENV *env);
 void m2_instantiate_runtime_objects(jnivm::ENV *env);
+void m2_sensor_reset(void);
 
 /* Shared-prefs accessors shared with the Cocos2d-x runtime TU. */
 bool        m2_prefs_contains(const char *prefs_key, const char *key);
