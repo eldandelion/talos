@@ -53,6 +53,7 @@ static void print_usage(const char *prog, const talos_game_profile_t *profile) {
             "  --assets-dir <dir>    Extracted APK assets/ directory\n"
             "  --native-activity     Boot via ANativeActivity_onCreate instead of UnityPlayer\n"
             "  --cocos2dx            Boot via Cocos2d-x Java/JNI bridge instead of UnityPlayer\n"
+            "  --engine <id>         Select engine by id (unity, native_activity, cocos2dx)\n"
             "  --data-dir <dir>      Writable save/cache root (default ./savedata)\n"
             "  --package <name>      Android package name\n"
             "  --activity <class>    Launch Activity class name\n"

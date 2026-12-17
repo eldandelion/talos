@@ -1,5 +1,6 @@
 #include "loader/talos_cli.h"
 #include "loader/talos_defaults.h"
+#include "loader/talos_engine.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -205,6 +206,14 @@ talos_cli_status_t talos_cli_parse(talos_cli_options_t *opts,
             cfg->obb_path = argv[++i];
         } else if (strcmp(argv[i], "--assets-dir") == 0 && i + 1 < argc) {
             cfg->assets_dir = argv[++i];
+        } else if (strcmp(argv[i], "--engine") == 0 && i + 1 < argc) {
+            const char *engine_id = argv[++i];
+            const talos_engine_desc_t *engine = talos_engine_find(engine_id);
+            if (!engine) {
+                fprintf(stderr, "Unknown --engine id '%s'\n", engine_id);
+                return TALOS_CLI_ERROR;
+            }
+            cfg->runtime_mode = engine->mode;
         } else if (strcmp(argv[i], "--native-activity") == 0) {
             cfg->runtime_mode = M2_RUNTIME_NATIVE_ACTIVITY;
         } else if (strcmp(argv[i], "--cocos2dx") == 0) {

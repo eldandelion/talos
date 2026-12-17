@@ -5,6 +5,7 @@
 #include "loader/so_util.h"
 #include "loader/talos_config.h"
 #include "loader/talos_jni_runtime.hpp"
+#include "loader/talos_runtime_internal.h"
 #include "loader/talos_zip.h"
 #include "test_util.h"
 
@@ -1947,6 +1948,96 @@ static void test_arg_passthrough_return_specs(void) {
     std::printf("[PASS] test_arg_passthrough_return_specs\n");
 }
 
+static void test_prepare_apk_engine_routing(void) {
+    std::string tmp = make_temp_dir("talos_apk_engine_routing");
+    std::string data = tmp + "/savedata";
+
+    /* (a) SDL APK: descriptor has no boot -> generic "not implemented" rejection. */
+    {
+        std::string apk = tmp + "/sdl.apk";
+        ManifestSpec ms;
+        ms.package = "com.test.sdl";
+        ms.activity_name = ".SDLActivity";
+        write_test_zip(apk, {zip_store("AndroidManifest.xml", build_axml_manifest(ms)),
+                             zip_store("lib/armeabi-v7a/libSDL2.so", "sdl")});
+        talos_cli_options_t opts;
+        talos_cli_options_init(&opts, nullptr);
+        opts.m2.apk_path = apk.c_str();
+        opts.m2.data_dir = data.c_str();
+        talos_runtime_ctx_t ctx;
+        int rc = 0;
+        std::string err = capture_stderr([&]() {
+            rc = talos_runtime_prepare(&ctx, &opts, nullptr);
+        });
+        TEST_CHECK(rc == 1);
+        TEST_CHECK(err.find("[APK] Detected SDL engine \xE2\x80\x94 runtime support not implemented yet.\n") !=
+                   std::string::npos);
+        talos_runtime_shutdown(&ctx);
+    }
+
+    /* (b) NativeActivity APK auto-selects native_activity; manifest activity adopted. */
+    {
+        std::string apk = tmp + "/native.apk";
+        ManifestSpec ms;
+        ms.package = "com.test.nativeapp";
+        ms.activity_name = "android.app.NativeActivity";
+        write_test_zip(apk, {zip_store("AndroidManifest.xml", build_axml_manifest(ms)),
+                             zip_store("lib/armeabi-v7a/libgame.so", "fake")});
+        talos_cli_options_t opts;
+        talos_cli_options_init(&opts, nullptr);
+        opts.m2.apk_path = apk.c_str();
+        opts.m2.data_dir = data.c_str();
+        talos_runtime_ctx_t ctx;
+        TEST_CHECK(talos_runtime_prepare(&ctx, &opts, nullptr) == 0);
+        TEST_CHECK(opts.m2.runtime_mode == M2_RUNTIME_NATIVE_ACTIVITY);
+        TEST_CHECK(opts.m2.activity_class != nullptr &&
+                   std::strcmp(opts.m2.activity_class, "android.app.NativeActivity") == 0);
+        TEST_CHECK(ctx.discovered_lib_count == 1);
+        talos_runtime_shutdown(&ctx);
+    }
+
+    /* (c) Cocos2d-x detection overrides an explicit non-cocos mode (auto_select=1). */
+    {
+        std::string apk = tmp + "/cocos.apk";
+        ManifestSpec ms;
+        ms.package = "com.test.cocosgame";
+        ms.activity_name = ".MainActivity";
+        write_test_zip(apk, {zip_store("AndroidManifest.xml", build_axml_manifest(ms)),
+                             zip_store("lib/armeabi-v7a/libcocos2dcpp.so", "cocos")});
+        talos_cli_options_t opts;
+        talos_cli_options_init(&opts, nullptr);
+        opts.m2.apk_path = apk.c_str();
+        opts.m2.data_dir = data.c_str();
+        opts.m2.runtime_mode = M2_RUNTIME_NATIVE_ACTIVITY;
+        talos_runtime_ctx_t ctx;
+        TEST_CHECK(talos_runtime_prepare(&ctx, &opts, nullptr) == 0);
+        TEST_CHECK(opts.m2.runtime_mode == M2_RUNTIME_COCOS2DX);
+        talos_runtime_shutdown(&ctx);
+    }
+
+    /* (d) Unity detection never overrides an explicit mode (auto_select=0). */
+    {
+        std::string apk = tmp + "/unity.apk";
+        ManifestSpec ms;
+        ms.package = "com.test.unitygame";
+        ms.activity_name = "com.unity3d.player.UnityPlayerActivity";
+        write_test_zip(apk, {zip_store("AndroidManifest.xml", build_axml_manifest(ms)),
+                             zip_store("lib/armeabi-v7a/libunity.so", "unity")});
+        talos_cli_options_t opts;
+        talos_cli_options_init(&opts, nullptr);
+        opts.m2.apk_path = apk.c_str();
+        opts.m2.data_dir = data.c_str();
+        opts.m2.runtime_mode = M2_RUNTIME_COCOS2DX;
+        talos_runtime_ctx_t ctx;
+        TEST_CHECK(talos_runtime_prepare(&ctx, &opts, nullptr) == 0);
+        TEST_CHECK(opts.m2.runtime_mode == M2_RUNTIME_COCOS2DX);
+        talos_runtime_shutdown(&ctx);
+    }
+
+    rm_rf_dir(tmp.c_str());
+    std::printf("[PASS] test_prepare_apk_engine_routing\n");
+}
+
 int main(void) {
     test_talos_zip_and_ndk_asset();
     test_axml_utf8_and_utf16_manifest();
@@ -1956,6 +2047,7 @@ int main(void) {
     test_talos_config_ini();
     test_dynamic_jni_hooks_and_trace_gen();
     test_arg_passthrough_return_specs();
-    std::printf("[PASS] test_apk_config: all 8 tests passed\n");
+    test_prepare_apk_engine_routing();
+    std::printf("[PASS] test_apk_config: all 9 tests passed\n");
     return 0;
 }

@@ -3,6 +3,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <unistd.h>
 
@@ -20,6 +21,32 @@ static void write_file(const std::string &path, const std::string &data) {
 
 static bool path_equals(const char *actual, const std::string &expected) {
     return actual != nullptr && expected == actual;
+}
+
+static std::string capture_stderr(const std::function<void()> &fn) {
+    char tpl[] = "/tmp/talos_rt_prep_stderr_XXXXXX";
+    int fd = ::mkstemp(tpl);
+    TEST_CHECK(fd >= 0);
+    std::fflush(stderr);
+    int saved = ::dup(STDERR_FILENO);
+    TEST_CHECK(saved >= 0);
+    TEST_CHECK(::dup2(fd, STDERR_FILENO) >= 0);
+    fn();
+    std::fflush(stderr);
+    TEST_CHECK(::dup2(saved, STDERR_FILENO) >= 0);
+    ::close(saved);
+    ::close(fd);
+    std::string content;
+    FILE *f = std::fopen(tpl, "rb");
+    if (f) {
+        char buf[4096];
+        size_t n;
+        while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0)
+            content.append(buf, n);
+        std::fclose(f);
+    }
+    ::unlink(tpl);
+    return content;
 }
 
 /* ------------------------------------------------------------------ */
@@ -390,6 +417,41 @@ static void test_runtime_lifecycle_stages(void) {
     std::printf("[PASS] test_runtime_lifecycle_stages\n");
 }
 
+static void test_prepare_ini_runtime_mode_registry(void) {
+    std::string dir = make_temp_dir("talos_rt_engine_mode");
+    std::string ini_sdl = dir + "/sdl.ini";
+    write_file(ini_sdl, "[app]\nruntime_mode = sdl\n");
+    std::string ini_unknown = dir + "/unknown.ini";
+    write_file(ini_unknown, "[app]\nruntime_mode = no_such_engine\n");
+
+    talos_cli_options_t opts;
+    talos_cli_options_init(&opts, nullptr);
+    opts.m2.lib_dir = dir.c_str();
+    opts.config_path = ini_sdl.c_str();
+    talos_runtime_ctx_t ctx;
+    TEST_CHECK(talos_runtime_prepare(&ctx, &opts, nullptr) == 0);
+    TEST_CHECK(opts.m2.runtime_mode == M2_RUNTIME_SDL);
+    talos_runtime_shutdown(&ctx);
+
+    talos_cli_options_init(&opts, nullptr);
+    opts.m2.lib_dir = dir.c_str();
+    opts.m2.runtime_mode = M2_RUNTIME_NATIVE_ACTIVITY;
+    opts.config_path = ini_unknown.c_str();
+    talos_runtime_ctx_t ctx2;
+    int rc = -1;
+    std::string err = capture_stderr([&] {
+        rc = talos_runtime_prepare(&ctx2, &opts, nullptr);
+    });
+    TEST_CHECK(rc == 0);
+    TEST_CHECK(opts.m2.runtime_mode == M2_RUNTIME_NATIVE_ACTIVITY); /* unknown ignored */
+    TEST_CHECK(err.find("[CFG] WARN: unknown runtime_mode 'no_such_engine' ignored") !=
+               std::string::npos);
+    talos_runtime_shutdown(&ctx2);
+
+    rm_rf_dir(dir.c_str());
+    std::printf("[PASS] test_prepare_ini_runtime_mode_registry\n");
+}
+
 int main(void) {
     test_prepare_default_libs_from_libdir();
     test_prepare_ini_merge_and_order();
@@ -398,6 +460,7 @@ int main(void) {
     test_prepare_missing_apk_error();
     test_prepare_missing_libdir_requests_usage();
     test_runtime_lifecycle_stages();
+    test_prepare_ini_runtime_mode_registry();
     std::printf("ALL TALOS RUNTIME PREPARE TESTS PASSED\n");
     return 0;
 }

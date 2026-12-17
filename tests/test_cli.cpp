@@ -291,6 +291,43 @@ static void test_mode_transitions(void) {
     std::printf("[PASS] test_mode_transitions\n");
 }
 
+static void test_engine_flag(void) {
+    talos_cli_options_t opts;
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"--engine", "cocos2dx"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.m2.runtime_mode == M2_RUNTIME_COCOS2DX);
+
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"--engine", "native_activity"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.m2.runtime_mode == M2_RUNTIME_NATIVE_ACTIVITY);
+
+    /* Last engine/mode flag wins. */
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"--cocos2dx", "--engine", "unity"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.m2.runtime_mode == M2_RUNTIME_UNITY);
+
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"--engine", "sdl"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.m2.runtime_mode == M2_RUNTIME_SDL);
+
+    /* Unknown id is rejected with a diagnostic; missing value falls back to unknown option. */
+    talos_cli_options_init(&opts, nullptr);
+    std::string err = capture_stderr([&] {
+        TEST_CHECK(parse_args(&opts, nullptr, {"--engine", "bogus"}) == TALOS_CLI_ERROR);
+    });
+    TEST_CHECK(err.find("Unknown --engine id 'bogus'") != std::string::npos);
+    TEST_CHECK(opts.m2.runtime_mode == M2_RUNTIME_UNITY);
+
+    talos_cli_options_init(&opts, nullptr);
+    err = capture_stderr([&] {
+        TEST_CHECK(parse_args(&opts, nullptr, {"--engine"}) == TALOS_CLI_ERROR);
+    });
+    TEST_CHECK(err.find("Unknown option: --engine") != std::string::npos);
+    TEST_CHECK(opts.want_usage == 1);
+
+    std::printf("[PASS] test_engine_flag\n");
+}
+
 static void test_value_flags(void) {
     talos_cli_options_t opts;
     talos_cli_options_init(&opts, nullptr);
@@ -523,11 +560,12 @@ int main(void) {
     test_defaults();
     test_profile_defaults_and_hooks();
     test_mode_transitions();
+    test_engine_flag();
     test_value_flags();
     test_lib_flags();
     test_positionals();
     test_invalid_values();
     test_help();
-    std::printf("[PASS] test_cli: all 8 tests passed\n");
+    std::printf("[PASS] test_cli: all 9 tests passed\n");
     return 0;
 }

@@ -5,6 +5,7 @@
 #include "loader/m4_sound.h"
 #include "loader/ndk_runtime.h"
 #include "loader/talos_jni_runtime.hpp"
+#include "loader/talos_engine.h"
 
 #include <fcntl.h>
 #include <signal.h>
@@ -193,12 +194,13 @@ int talos_runtime_prepare(talos_runtime_ctx_t *ctx, talos_cli_options_t *opts,
             if (tcfg->version_code > 0) opts->m2.version_code = tcfg->version_code;
             if (tcfg->version_name[0]) opts->m2.version_name = tcfg->version_name;
             if (tcfg->runtime_mode[0]) {
-                if (strcmp(tcfg->runtime_mode, "native_activity") == 0)
-                    opts->m2.runtime_mode = M2_RUNTIME_NATIVE_ACTIVITY;
-                else if (strcmp(tcfg->runtime_mode, "unity") == 0)
-                    opts->m2.runtime_mode = M2_RUNTIME_UNITY;
-                else if (strcmp(tcfg->runtime_mode, "cocos2dx") == 0)
-                    opts->m2.runtime_mode = M2_RUNTIME_COCOS2DX;
+                const talos_engine_desc_t *eng = talos_engine_find(tcfg->runtime_mode);
+                if (eng) {
+                    opts->m2.runtime_mode = eng->mode;
+                } else {
+                    fprintf(stderr, "[CFG] WARN: unknown runtime_mode '%s' ignored\n",
+                            tcfg->runtime_mode);
+                }
             }
             if (tcfg->width > 0) opts->m3.width = tcfg->width;
             if (tcfg->height > 0) opts->m3.height = tcfg->height;
@@ -282,18 +284,16 @@ int talos_runtime_prepare(talos_runtime_ctx_t *ctx, talos_cli_options_t *opts,
         if (ctx->manifest.version_code > 0 && opts->m2.version_code <= 0)
             opts->m2.version_code = ctx->manifest.version_code;
 
-        if (ctx->manifest.engine_kind == APK_ENGINE_SDL) {
-            fprintf(stderr, "[APK] Detected SDLActivity / libSDL2.so — not yet supported.\n");
+        const talos_engine_desc_t *detected =
+            talos_engine_find_apk_kind(ctx->manifest.engine_kind);
+        if (detected && !detected->boot) {
+            fprintf(stderr, "[APK] Detected %s engine — runtime support not implemented yet.\n",
+                    detected->label);
             free_loaded_config(ctx);
             return 1;
         }
-        if (ctx->manifest.engine_kind == APK_ENGINE_NATIVE_ACTIVITY &&
-            opts->m2.runtime_mode != M2_RUNTIME_NATIVE_ACTIVITY) {
-            opts->m2.runtime_mode = M2_RUNTIME_NATIVE_ACTIVITY;
-        }
-        if (ctx->manifest.engine_kind == APK_ENGINE_COCOS2DX &&
-            opts->m2.runtime_mode != M2_RUNTIME_COCOS2DX) {
-            opts->m2.runtime_mode = M2_RUNTIME_COCOS2DX;
+        if (detected && detected->auto_select && opts->m2.runtime_mode != detected->mode) {
+            opts->m2.runtime_mode = detected->mode;
         }
 
         if (apk_extract_libs_cached(opts->m2.apk_path, opts->m2.data_dir, &ctx->manifest,
@@ -619,9 +619,9 @@ int talos_runtime_run(talos_runtime_ctx_t *ctx) {
                        ist.controller_count, ist.sdl_events_polled, ist.key_events_queued,
                        ist.motion_events_queued, ist.touch_events_queued, ist.events_injected);
             }
-            const char *mode_label =
-                opts->m2.runtime_mode == M2_RUNTIME_NATIVE_ACTIVITY ? "NativeActivity" :
-                (opts->m2.runtime_mode == M2_RUNTIME_COCOS2DX ? "Cocos2d-x" : "UnityPlayer");
+            const talos_engine_desc_t *mode_eng =
+                talos_engine_find_mode(opts->m2.runtime_mode);
+            const char *mode_label = mode_eng ? mode_eng->label : "Unknown";
             if (opts->use_m3) {
                 printf("[%s] PASS: %s boot + %d live GLES frame(s) succeeded "
                        "(backend=%s, renderer=\"%s\", swaps=%u, draws=%u)!\n",
@@ -630,12 +630,12 @@ int talos_runtime_run(talos_runtime_ctx_t *ctx) {
                        rendered, m3_graphics_get_backend_name(),
                        m3_graphics_get_renderer_string(),
                        m3_graphics_get_swap_count(), m3_graphics_get_draw_count());
-            } else if (opts->m2.runtime_mode == M2_RUNTIME_COCOS2DX) {
-                printf("[M2] PASS: Cocos2d-x boot and %d nativeRender() frame(s) succeeded!\n",
-                       rendered);
+            } else if (mode_eng && mode_eng->m2_pass_message) {
+                /* Descriptor-owned format string with exactly one %d (frame count). */
+                printf(mode_eng->m2_pass_message, rendered);
             } else {
-                printf("[M2] PASS: UnityPlayer boot, IL2CPP + metadata init, Boehm GC cycle, "
-                       "and %d nativeRender() frame(s) succeeded!\n", rendered);
+                printf("[M2] PASS: %s boot and %d frame(s) succeeded!\n",
+                       mode_label, rendered);
             }
         }
     } else {
