@@ -83,6 +83,8 @@ struct M2RuntimeState {
     int         (*is_gamepad_present)(void) = nullptr;
     const char *(*get_gamepad_name)(int device_id) = nullptr;
     void        (*on_input_injected)(void) = nullptr;
+    int         (*poll_sensor_sample)(int sensor_type, float out_xyz[3],
+                                      int64_t *out_timestamp_ns) = nullptr;
 };
 
 M2RuntimeState &m2_runtime_state(void);

@@ -57,6 +57,7 @@ void m2_runtime_reset_state(void) {
     s.is_gamepad_present = nullptr;
     s.get_gamepad_name = nullptr;
     s.on_input_injected = nullptr;
+    s.poll_sensor_sample = nullptr;
     reset_m2_class_globals();
     std::lock_guard<std::mutex> lock(s.prefs_mtx);
     s.prefs_buckets.clear();

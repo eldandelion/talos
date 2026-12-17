@@ -188,6 +188,7 @@ int jni_m2_init(const m2_config_t *cfg) {
     s.is_gamepad_present = cfg->is_gamepad_present;
     s.get_gamepad_name = cfg->get_gamepad_name;
     s.on_input_injected = cfg->on_input_injected;
+    s.poll_sensor_sample = cfg->poll_sensor_sample;
 
     abi_set_data_root(s.data_dir.c_str());
     abi_ensure_dir_recursive(s.files_dir.c_str());

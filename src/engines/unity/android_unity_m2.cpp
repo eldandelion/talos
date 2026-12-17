@@ -315,6 +315,12 @@ static int unity_engine_boot(so_module *mods, size_t mod_count, const m2_config_
             if (cfg->pop_input_event && m_inject) {
                 m2_input_event_t ev;
                 for (int n_ev = 0; n_ev < 64 && cfg->pop_input_event(&ev); n_ev++) {
+                    if (cfg->on_filter_input) {
+                        cfg->on_filter_input(&ev, cfg->hook_user_data);
+                    }
+                    if (ev.type == M2_INPUT_NONE) {
+                        continue;
+                    }
                     jenv->PushLocalFrame(16);
                     try {
                         auto jev = m2_create_input_event_obj(env, ev);

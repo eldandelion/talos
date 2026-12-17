@@ -10,7 +10,13 @@
 extern "C" {
 #endif
 
-#define M2_INPUT_MAX_AXES 32
+#define M2_INPUT_MAX_AXES     32
+#define M2_INPUT_MAX_POINTERS 8
+
+/* Android SensorManager sensor types exposed via m2_config_t::poll_sensor_sample. */
+#define M2_SENSOR_ACCELEROMETER 1
+#define M2_SENSOR_GYROSCOPE     4
+#define M2_SENSOR_GRAVITY       9
 
 typedef enum {
     M2_INPUT_NONE   = 0,
@@ -27,9 +33,9 @@ typedef struct {
     int32_t         meta_state;
     int32_t         repeat_count;
     int32_t         pointer_count;
-    int32_t         pointer_ids[2];
-    float           x[2];
-    float           y[2];
+    int32_t         pointer_ids[M2_INPUT_MAX_POINTERS];
+    float           x[M2_INPUT_MAX_POINTERS];
+    float           y[M2_INPUT_MAX_POINTERS];
     int32_t         button_state;
     int32_t         tool_type;
     int64_t         event_time_ms;
@@ -114,6 +120,7 @@ typedef struct m2_config_s {
     int       (*is_gamepad_present)(void);
     const char *(*get_gamepad_name)(int device_id);
     void      (*on_input_injected)(void);
+    int       (*poll_sensor_sample)(int sensor_type, float out_xyz[3], int64_t *out_timestamp_ns);
     uint32_t  (*get_swap_count)(void);
     uint32_t  (*get_draw_count)(void);
 } m2_config_t;

@@ -12,8 +12,27 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
+
+static_assert(M2_INPUT_MAX_POINTERS == 8, "m2_input_event_t must carry 8 touch pointers");
+static_assert(sizeof(((m2_input_event_t *)nullptr)->pointer_ids) ==
+                  M2_INPUT_MAX_POINTERS * sizeof(int32_t),
+              "pointer_ids must be sized by M2_INPUT_MAX_POINTERS");
+static_assert(sizeof(((m2_input_event_t *)nullptr)->x) == M2_INPUT_MAX_POINTERS * sizeof(float),
+              "x must be sized by M2_INPUT_MAX_POINTERS");
+static_assert(sizeof(((m2_input_event_t *)nullptr)->y) == M2_INPUT_MAX_POINTERS * sizeof(float),
+              "y must be sized by M2_INPUT_MAX_POINTERS");
+static_assert(M2_SENSOR_ACCELEROMETER == 1, "M2_SENSOR_ACCELEROMETER must match TYPE_ACCELEROMETER");
+static_assert(M2_SENSOR_GYROSCOPE == 4, "M2_SENSOR_GYROSCOPE must match TYPE_GYROSCOPE");
+static_assert(M2_SENSOR_GRAVITY == 9, "M2_SENSOR_GRAVITY must match TYPE_GRAVITY");
+static_assert(std::is_same<decltype(m2_config_t::poll_sensor_sample),
+                           int (*)(int, float *, int64_t *)>::value,
+              "m2_config_t must expose the poll_sensor_sample callback");
+static_assert(std::is_same<decltype(M2RuntimeState::poll_sensor_sample),
+                           int (*)(int, float *, int64_t *)>::value,
+              "M2RuntimeState must store the poll_sensor_sample callback");
 
 static int dummy_pop_input_event(m2_input_event_t *out_ev) {
     if (out_ev) std::memset(out_ev, 0, sizeof(*out_ev));
@@ -31,6 +50,16 @@ static const char *dummy_get_gamepad_name(int device_id) {
     return "Dummy Gamepad";
 }
 static void dummy_on_input_injected(void) {}
+
+static int sentinel_poll_sensor_sample(int sensor_type, float out_xyz[3],
+                                       int64_t *out_timestamp_ns) {
+    if (!out_xyz || !out_timestamp_ns) return -1;
+    out_xyz[0] = 0.25f;
+    out_xyz[1] = -1.5f;
+    out_xyz[2] = 9.75f;
+    *out_timestamp_ns = 123456789LL;
+    return sensor_type == M2_SENSOR_ACCELEROMETER ? 0 : -1;
+}
 
 static void check_state_defaults(M2RuntimeState &s) {
     TEST_CHECK(s.lib_dir.empty());
@@ -80,6 +109,7 @@ static void check_state_defaults(M2RuntimeState &s) {
     TEST_CHECK(s.is_gamepad_present == nullptr);
     TEST_CHECK(s.get_gamepad_name == nullptr);
     TEST_CHECK(s.on_input_injected == nullptr);
+    TEST_CHECK(s.poll_sensor_sample == nullptr);
 
     std::lock_guard<std::mutex> lock(s.prefs_mtx);
     TEST_CHECK(s.prefs_buckets.empty());
@@ -133,6 +163,7 @@ static void test_reset_state_restores_all_fields(void) {
     s.is_gamepad_present = dummy_is_gamepad_present;
     s.get_gamepad_name = dummy_get_gamepad_name;
     s.on_input_injected = dummy_on_input_injected;
+    s.poll_sensor_sample = sentinel_poll_sensor_sample;
     {
         std::lock_guard<std::mutex> lock(s.prefs_mtx);
         s.prefs_buckets["playerprefs"].ints["mutated"] = 1;
@@ -861,11 +892,54 @@ static void test_cocos2dx_audio_hooks(void) {
     std::printf("[PASS] test_cocos2dx_audio_hooks\n");
 }
 
+static void test_sensor_callback_copy_and_reset(void) {
+    std::string tmp = make_temp_dir("talos_m2_sensor_cb");
+    std::string data_dir = tmp + "/data";
+    m2_config_t cfg{};
+    cfg.data_dir = data_dir.c_str();
+    cfg.package_name = "com.example.sensor";
+    cfg.frames = 1;
+    cfg.poll_sensor_sample = sentinel_poll_sensor_sample;
+
+    M2RuntimeState &s = m2_runtime_state();
+    m2_runtime_reset_state();
+
+    /* Init copies the sensor callback into runtime state. */
+    TEST_CHECK(jni_m2_init(&cfg) == 0);
+    TEST_CHECK(s.poll_sensor_sample == sentinel_poll_sensor_sample);
+    float xyz[3] = {0.0f, 0.0f, 0.0f};
+    int64_t ts = 0;
+    TEST_CHECK(s.poll_sensor_sample(M2_SENSOR_ACCELEROMETER, xyz, &ts) == 0);
+    TEST_CHECK(xyz[0] == 0.25f && xyz[1] == -1.5f && xyz[2] == 9.75f);
+    TEST_CHECK(ts == 123456789LL);
+    TEST_CHECK(s.poll_sensor_sample(M2_SENSOR_GYROSCOPE, xyz, &ts) == -1);
+
+    /* Shutdown/reset clears it. */
+    jni_m2_shutdown();
+    check_state_defaults(s);
+    TEST_CHECK(s.poll_sensor_sample == nullptr);
+
+    /* Init without a callback leaves it null; reset clears a direct mutation. */
+    cfg.poll_sensor_sample = nullptr;
+    TEST_CHECK(jni_m2_init(&cfg) == 0);
+    TEST_CHECK(s.poll_sensor_sample == nullptr);
+    jni_m2_shutdown();
+
+    s.poll_sensor_sample = sentinel_poll_sensor_sample;
+    m2_runtime_reset_state();
+    TEST_CHECK(s.poll_sensor_sample == nullptr);
+    check_state_defaults(s);
+
+    rm_rf_dir(tmp.c_str());
+    std::printf("[PASS] test_sensor_callback_copy_and_reset\n");
+}
+
 int main(void) {
     test_reset_before_init_is_safe();
     test_reset_state_restores_all_fields();
     test_reset_m2_class_globals_audit();
     test_sdk_int_hook_tracks_state();
+    test_sensor_callback_copy_and_reset();
     test_repeated_jni_init_shutdown_cycles();
     test_cocos2dx_state_and_hooks();
     test_cocos2dx_init_defaults();
