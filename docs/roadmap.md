@@ -190,8 +190,9 @@ package; version 1.3.1 not in catalog (recipe verified on 1.2.x)".
 
 ## 4. Config-Driven Touch & Handheld Controls
 
-Full design lives in `.claude/PRPs/plans/config-driven-control-supports.plan.md`
-(8 tasks, detailed spec). Summary:
+**Status:** implemented (all 8 tasks shipped; see
+`.claude/PRPs/plans/config-driven-control-supports.plan.md` for the original
+design and `docs/porting-guide.md` for the user-facing `[input.*]` reference).
 
 ### Goal
 
@@ -199,26 +200,43 @@ Make Android games with touch-only UIs, partial gamepad support, or tilt mechani
 playable on handheld Linux devices (RG351P/ArkOS) via gamepad → touch/sensor
 synthesis, configured declaratively — no touchscreen, no game binary changes.
 
-### Scope
+### Implementation
 
-- **8-finger multi-touch:** expand `m2_input_event_t` beyond 2 pointers; proper
-  `ACTION_POINTER_DOWN` / `ACTION_POINTER_UP` packing across `m5_input`,
-  `ndk_stubs_m1` (`AMotionEvent`) and Java `MotionEvent`.
-- **Unity `on_filter_input` parity:** `jni_bridge_m2.cpp` currently skips
-  `cfg->on_filter_input` (NativeActivity path calls it).
-- **Declarative action layers & bindings in `m5_input`:** button → key remap /
-  touch tap/hold / timed swipe; stick → virtual touch joystick or relative drag;
-  hold/toggle layers with stuck-touch cleanup; virtual pointer IDs 64..79 kept
-  disjoint from physical 0..31.
+- **8-finger multi-touch:** `m2_input_event_t` carries 8 pointers
+  (`M2_INPUT_MAX_POINTERS`); `ACTION_POINTER_DOWN` / `ACTION_POINTER_UP` packing
+  flows through M5 touch slots (`src/input/sdl2_input_m5.c`), `AMotionEvent`
+  getters (`src/stubs/ndk_stubs_m1.c`) and Java `MotionEvent`
+  (`src/jni/android_framework_m2.cpp`).
+- **Unity `on_filter_input` parity:** the Unity input loop
+  (`src/engines/unity/android_unity_m2.cpp`) calls `cfg->on_filter_input` and
+  skips filtered events, matching NativeActivity.
+- **Declarative action layers & bindings (`m5_input`):**
+  `src/input/sdl2_input_m5.c` implements the control-profile engine (button →
+  key / touch tap-hold / timed swipe / layers; stick → virtual touch joystick or
+  relative drag; hold/toggle layers with stuck-touch cleanup; virtual pointer
+  IDs 64..79 kept disjoint from physical 0..31, 79 reserved for the cursor).
 - **Virtual mouse cursor overlay:** toggleable hotkey-driven GLES2 cursor quad
-  rendered in `m3_eglSwapBuffers` via `m3_graphics_set_cursor(...)`, logs
-  `[M5-CURSOR] x=... y=...` for layout authoring. Respects the CMake DAG
-  (`talos_loader`/`talos_graphics` never depend on `talos_input`).
-- **Synthetic sensors:** Accelerometer / Gyroscope / Gravity from stick tilt,
-  delivered both through the 104-byte ARM NDK `ASensorEvent` queue
-  (`ndk_sensor_set_provider`) and Java `SensorManager` / `SensorEventListener`.
-- **Config & CLI:** `[input.*]` INI section + CLI flags wired in `talos_app.c`.
-- **Tests:** `test_m5_input.cpp`, `test_m3_graphics.cpp`, `test_ndk_runtime.cpp`.
+  rendered in `m3_eglSwapBuffers` (`src/graphics/egl_gles_m3.c`,
+  `m3_graphics_set_cursor(...)`), with throttled `[M5-CURSOR] x=... y=...` logs
+  for layout authoring. Respects the CMake DAG (`talos_loader`/`talos_graphics`
+  never depend on `talos_input`).
+- **Synthetic sensors:** Accelerometer / Gyroscope / Gravity from stick tilt via
+  `m5_input_get_sensor_sample`, delivered both through the 104-byte ARM NDK
+  `ASensorEvent` queue + provider (`src/stubs/ndk_stubs_m1.c`,
+  `ndk_sensor_set_provider`) and Java `SensorManager` / `SensorEventListener`
+  (`src/jni/android_sensor_m2.cpp`, dispatched per frame by the Unity and
+  NativeActivity loops).
+- **Config & CLI:** `[input.*]` INI parser
+  (`src/loader/talos_input_config.c`), `--cursor-hotkey` / `--accel-stick` flags
+  (`src/loader/talos_cli.c`), and the heap control profile built in
+  `src/loader/talos_runtime.c` (wrapper `profile.control_profile` defaults → CLI
+  → INI, INI wins) wired into `opts->m5.control_profile`, the frame-poll cursor
+  mirror, the sensor provider, and shutdown cleanup; usage text in
+  `src/loader/talos_app.c`.
+- **Tests:** `tests/test_m5_input.cpp`, `tests/test_m3_graphics.cpp`,
+  `tests/test_ndk_runtime.cpp`, `tests/test_apk_config.cpp`,
+  `tests/test_cli.cpp`, `tests/test_runtime_prepare.cpp`,
+  `tests/test_m2_state.cpp`.
 
 ### Relation to the rest of the roadmap
 

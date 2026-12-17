@@ -12,14 +12,14 @@ Talos loads unmodified 32-bit Android ARMv7 (`armeabi-v7a`, EABI soft-float ABI)
 - **Graphics, Audio, Input & CLI (`talos::graphics`, `talos::audio`, `talos::input`, `talos::app`):**
   - OpenGL ES 2.0/3.x and EGL 1.4 over SDL2 (`KMSDRM`/Mali GBM or desktop OpenGL) plus Mesa Surfaceless offscreen mode (`TALOS_OFFSCREEN=1`).
   - OpenSL ES 1.0.1 PCM output over SDL2 (`AUDIO_S16LSB`) with dummy/null mode (`TALOS_AUDIO_DUMMY=1`).
-  - SDL2 GameController, keyboard, and touch translation to Android `KeyEvent`/`MotionEvent` (`M5_RSTICK_Z_RZ` or `M5_RSTICK_RX_RY`).
-  - Drop-in `talos-loader` runner: pass `game.apk` (or `game.ini`) and it auto-configures from the APK manifest (package, activity, engine, ABI), extracts libraries into a stamped cache, discovers OBBs, applies sidecar INI settings (`[app]`, `[libraries]`, `[paths]`, `[jni.deny]`, `[jni.settings]`, `[jni.hooks]`), traces unimplemented JNI members with `--generate-config`, and boots the full M5 runtime; `talos_run_cli(..., const talos_game_profile_t *)` embeds the same runner in wrapper repositories.
+  - SDL2 GameController, keyboard, and touch translation to Android `KeyEvent`/`MotionEvent` (up to 8 simultaneous touch pointers; `M5_RSTICK_Z_RZ` or `M5_RSTICK_RX_RY`), plus declarative control profiles (`[input.*]` INI / `--cursor-hotkey`, `--accel-stick`): button → key/touch/swipe/layer bindings, stick → touch joystick/drag/synthetic tilt, GLES2 virtual cursor overlay, and synthetic accelerometer/gyroscope/gravity via NDK `ASensorEvent` and Java `SensorManager`.
+  - Drop-in `talos-loader` runner: pass `game.apk` (or `game.ini`) and it auto-configures from the APK manifest (package, activity, engine, ABI), extracts libraries into a stamped cache, discovers OBBs, applies sidecar INI settings (`[app]`, `[libraries]`, `[paths]`, `[jni.deny]`, `[jni.settings]`, `[jni.hooks]`, `[input.*]`), traces unimplemented JNI members with `--generate-config`, and boots the full M5 runtime; `talos_run_cli(..., const talos_game_profile_t *)` embeds the same runner in wrapper repositories.
 
 ## Repository Layout
 
-- `include/loader/` — Public headers (`so_util.h`, `abi_bionic.h`, `m2_runtime.h`, `talos_engine.h`, `m3_graphics.h`, `m4_audio.h`, `m4_sound.h`, `m5_input.h`, `talos_app.h`, `talos_jni_ext.hpp`)
+- `include/loader/` — Public headers (`so_util.h`, `abi_bionic.h`, `m2_runtime.h`, `talos_engine.h`, `m3_graphics.h`, `m4_audio.h`, `m4_sound.h`, `m5_input.h`, `talos_app.h`, `talos_cli.h`, `talos_config.h`, `talos_jni_ext.hpp`)
 - `src/abi/` — Bionic-to-glibc ABI wrappers and ARM assembly helpers (`-fvisibility=hidden`)
-- `src/loader/` — ELF loader, dynamic symbol registry (`dynlib_table.c`), Boehm GC bridge, runtime orchestration (`talos_runtime.c`), APK/INI auto-configuration (`apk_inspect.c`, `talos_config.c`), CLI parser (`talos_cli.c`), and `talos_app.c`
+- `src/loader/` — ELF loader, dynamic symbol registry (`dynlib_table.c`), Boehm GC bridge, runtime orchestration (`talos_runtime.c`), APK/INI auto-configuration (`apk_inspect.c`, `talos_config.c`), `[input.*]` control-mapping parser (`talos_input_config.c`), CLI parser (`talos_cli.c`), and `talos_app.c`
 - `src/jni/` — `libjnivm` Android/Unity class hierarchy, Java framework bridge hooks, `softfp` JNI wrappers, and JNI runtime bridge (`jni_bridge_m2.cpp`)
 - `src/engines/` — static engine descriptor registry (`talos_engine_registry.cpp`) and per-engine packs under `unity/`, `cocos2dx/`, `native_activity/`, `sdl/` (engine descriptors, JNI class registration/hooks, and boot loops)
 - `src/graphics/`, `src/audio/`, `src/input/` — SDL2 EGL/GLES, OpenSL ES (`opensl_sdl2_m4.c`), and input backends, plus the host OGG file mixer (`m4_sound_m4.c`)
@@ -47,7 +47,7 @@ docker run --rm --platform linux/arm/v7 -v "$PWD":/workspace -w /workspace talos
 
 It parses `AndroidManifest.xml` automatically (package, activity, version, engine, ABI), extracts `armeabi-v7a` libraries into a stamped cache under `<data-dir>/lib_cache/<package>/` (default `./savedata`), discovers a matching OBB next to the APK or in `obb/<package>/`, sorts libraries by `DT_NEEDED`, and boots the full M3/M4/M5 runtime (frame limit defaults to continuous). Unity, Cocos2d-x (a `libcocos2d*` library or an `org/cocos2dx/lib/` marker in a root `.dex`), and NativeActivity APKs are routed automatically; SDLActivity APKs are rejected for now. `--cocos2dx` forces the Cocos2d-x Java/JNI bridge, whose boot accepts guest `JNI_OnLoad` versions `1.1`, `1.2`, `1.4`, and `1.6` (Cocos2d-x libraries commonly return `1.4`).
 
-For per-game tuning, drop a `game.ini` next to `game.apk` (or `talos.ini` in the APK directory); it is auto-loaded and can set the display/device profile, library order, JNI hooks (including `argN` pass-through return specs), denied class prefixes, and Unity settings. When a game needs unimplemented JNI members, trace them into a starter INI:
+For per-game tuning, drop a `game.ini` next to `game.apk` (or `talos.ini` in the APK directory); it is auto-loaded and can set the display/device profile, library order, JNI hooks (including `argN` pass-through return specs), denied class prefixes, Unity settings, and `[input.*]` control mappings (button/stick bindings, virtual cursor, synthetic sensors). When a game needs unimplemented JNI members, trace them into a starter INI:
 
 ```sh
 # Trace missing JNI members and write a starter INI next to the APK
@@ -57,7 +57,7 @@ For per-game tuning, drop a `game.ini` next to `game.apk` (or `talos.ini` in the
 TALOS_OFFSCREEN=1 ./build-armhf/talos-loader --offscreen --audio dummy --frames 10 game.apk
 ```
 
-See [docs/porting-guide.md](docs/porting-guide.md) for the INI reference, `[jni.hooks]` return-spec syntax, and the troubleshooting flow.
+See [docs/porting-guide.md](docs/porting-guide.md) for the INI reference, `[input.*]` control-mapping schema (including `--cursor-hotkey` / `--accel-stick`), `[jni.hooks]` return-spec syntax, and the troubleshooting flow.
 
 ## Testing & Coverage
 

@@ -34,6 +34,9 @@ TALOS_OFFSCREEN=1 ./build-armhf/talos-loader --offscreen --audio dummy --frames 
 # Force the Cocos2d-x Java/JNI bridge (auto-detected from the APK normally)
 ./build-armhf/talos-loader --cocos2dx game.apk
 
+# Right stick drives synthetic accelerometer tilt; L3 toggles the virtual cursor
+./build-armhf/talos-loader --accel-stick right --cursor-hotkey l3 game.apk
+
 # Headless M2 JNI boot check for a Cocos2d-x APK
 ./build-armhf/talos-loader --m2 --cocos2dx --frames 5 game.apk
 
@@ -123,18 +126,110 @@ Sections and keys:
 | `[jni.deny]` | Class-name prefixes hidden from `FindClass`; each key is a prefix (value ignored unless `false`/`0`). Appended after wrapper-profile denylist entries. |
 | `[jni.settings]` | Extra `UnityPlayer.getSettings()` entries; `true`/`false` parse as bool, integer literals (`strtol` base 0) as int, everything else as string. |
 | `[jni.hooks]` | Config-driven JNI stubs; see section 3. |
+| `[input]`, `[input.layer.<name>]`, `[input.stick.<id>]`, `[input.cursor]`, `[input.sensors]` | Config-driven control mappings (layers/bindings, stick modes, virtual cursor, synthetic sensors); see [Touch & Handheld Controls](#touch--handheld-controls-input) below. |
 
 For Cocos2d-x APKs, set `runtime_mode = "cocos2dx"` in `[app]` (also selected automatically when engine detection reports `cocos2dx`; if that auto-selection overrides an explicit runtime mode, a `[APK] WARN: engine detection auto-selected ...` notice is printed). An engine without a runtime boot implementation (currently `sdl`) is rejected during preparation with `[M2] FAIL: engine '<id>' has no runtime boot implementation` before any APK cache extraction or other side effects. Game-specific Java members (`MainActivity` helpers, ad/IAP/cloud SDKs, etc.) are not implemented in Talos; trace them with `--generate-config` and fill `[jni.hooks]`/`[jni.deny]`, or add C++ hooks via a wrapper's `on_register_jni`.
 
-Limits: 16 `[libraries] order` entries, 32 `[jni.deny]` prefixes, 64 `[jni.hooks]` entries, 32 `[jni.settings]` entries, 256 generic key/value entries, and 512-byte string values.
+Limits: 16 `[libraries] order` entries, 32 `[jni.deny]` prefixes, 64 `[jni.hooks]` entries, 32 `[jni.settings]` entries, 512 generic key/value entries, and 512-byte string values.
 
 Precedence notes:
 
 - `--apk`, `--obb`, `--package`, `--activity`, and `--lib` on the command line override the corresponding INI values (`[paths] apk/obb`, `[app] package/activity`, `[libraries] order`).
 - Other values from a loaded INI (`width`, `height`, `dpi`, `gles`, `frames`, `runtime_mode`, `version_code`/`version_name`, device profile, `data_dir`, `assets_dir`, `il2cpp_lib`) are applied during preparation and take precedence over CLI flags and profile defaults.
+- Control-profile settings layer as wrapper `profile.control_profile` defaults -> CLI (`--cursor-hotkey`, `--accel-stick`) -> INI `[input.*]` (INI wins). When none of them is present the runtime runs without a control profile (unchanged defaults).
 - `runtime_mode` (from `--engine`, `--native-activity`, `--cocos2dx`, or INI `[app] runtime_mode`) is explicit: APK engine detection with auto-select (currently `cocos2dx`) may still override it, logging `[APK] WARN: engine detection auto-selected '<detected>', overriding explicit runtime_mode '<previous>'`, whereas the default Unity mode is switched silently. Explicit selection of an engine with no boot implementation (currently `sdl`) fails during preparation before any side effects. When no `[libraries] order`, `--lib`, or APK-discovered libs are present, default `.so` names come from the active engine descriptor (Unity: `libmain.so`, `libunity.so`, `libil2cpp.so`).
 - Keys parsed by the INI loader but not applied to the runtime yet: `[app] name`, `[app] vsync`, `[app] fullscreen`. Use `--title`, `--no-vsync`, and `--fullscreen`/`--windowed` on the command line instead.
 - Anything not set is inherited from the APK manifest (package/activity/version) and built-in defaults (`480x320`, `160` dpi, `./savedata`).
+
+### Touch & Handheld Controls (`[input.*]`)
+
+Games with touch-only UIs, partial gamepad support, or tilt mechanics can be played on handheld Linux devices by mapping gamepad input to touches, layers, a virtual cursor, and synthetic sensors directly from the sidecar INI. All `input` sections are applied in file order (later bindings win); non-input sections are ignored. Invalid keys/values and limit overflows print `[CFG] WARN: [input] <section>.<key>: <reason>` to stderr and are skipped — boot continues.
+
+| Section | Purpose |
+|---|---|
+| `[input]` | Base layer button bindings (always active unless hidden by a layer with `suppress_unmapped = true`). |
+| `[input.layer.<name>]` | Named overlay layer; `<name>` matches `[A-Za-z0-9_-]{1,31}`. Active layers stack over the base layer and the highest active layer wins; max 8 layers total (base + 7 named), ordered by first appearance in the file. |
+| `[input.stick.left]`, `[input.stick.right]`, `[input.stick.dpad]` | Global analog-stick behavior (not per layer). |
+| `[input.cursor]` | Virtual mouse cursor overlay: hotkey, driving stick, speed, logging. |
+| `[input.sensors]` | Synthetic sensor enablement and smoothing. |
+
+Per-layer button keys: `a`, `b`, `x`, `y`, `l1`, `r1`, `l2`, `r2`, `l3`, `r3`, `start`, `select`, `guide`, `up`, `down`, `left`, `right`, `back` (`dpad_up`/`dpad_down`/`dpad_left`/`dpad_right` are aliases). Each layer also accepts `suppress_unmapped = true|false` (swallow unmapped physical buttons instead of passing them through). Max 32 bindings per layer. Button actions:
+
+| Value | Meaning |
+|---|---|
+| `passthrough` | Default: forward the original gamepad event. |
+| `key <keycode\|alias>` | Inject an Android keycode (`back=4`, `home=3`, `enter=66`, `dpad_up=19`, `dpad_down=20`, `dpad_left=21`, `dpad_right=22`, `space=62`, `escape=111`, `tab=61`, `volume_up=24`, `volume_down=25`, or numeric `0..65535`). |
+| `touch <x> <y>` | Press/release a normalized `[0,1]` touch point on button down/up. |
+| `swipe <x1> <y1> <x2> <y2> <ms>` | Constant-speed swipe from `(x1,y1)` to `(x2,y2)` on press (`0` ms clamps to `1` ms). |
+| `layer_hold <name>` | Activate the named layer while the button is held. |
+| `layer_toggle <name>` | Toggle the named layer on each press. |
+| `cursor` | Toggle the virtual cursor on press. |
+| `block` | Swallow the button. |
+
+Virtual touches use pointer IDs `64..79`, kept disjoint from physical fingers (`0..31`); pointer ID `79` is reserved for the virtual cursor, and stuck virtual touches are released on focus loss and shutdown.
+
+Stick keys (`[input.stick.<id>]`):
+
+- `mode = passthrough | touch_joystick | touch_drag | sensor_accel | sensor_gyro` (default `passthrough`).
+- `touch_joystick`: `center = <x> <y>`, `radius = <rx> <ry>` (normalized `[0,1]`), `recenter = true|false`.
+- `touch_drag`: `anchor = <x> <y>`, `sensitivity = <float>`, `recenter = true|false`.
+- `sensor_accel`: `max_tilt_g = <float>` (default `1.0`), `invert_x`, `invert_y`.
+- `sensor_gyro`: `max_rad_s = <float>` (default `2.0`), `invert_x`, `invert_y`.
+
+Cursor keys (`[input.cursor]`; applying any entry enables the cursor):
+
+- `hotkey = <btn>` or `<btn1>+<btn2>` (e.g. `l3`, `select+x`) — toggles cursor visibility/control.
+- `stick = left | right` (default `left`) — stick that drives the cursor.
+- `speed = <px/s>` (default `240`, must be `> 0` and `<= 2000`).
+- `start_active = true|false` — cursor visible at startup without a hotkey.
+- `log_coords = true|false` (default `true`) — emit throttled `[M5-CURSOR] x=... y=...` logs (~250 ms) for authoring `touch`/`swipe`/stick coordinates.
+
+Sensor keys (`[input.sensors]`, default all off):
+
+- `accel = true|false`, `gyro = true|false`, `smoothing = <0..1>` (default `0.0`, `0` = raw).
+- A stick in `sensor_accel` / `sensor_gyro` mode drives the synthetic sample. Samples are delivered through both the 104-byte ARM NDK `ASensorEvent` queue and Java `SensorManager`/`SensorEventListener` (`TYPE_ACCELEROMETER`, `TYPE_GYROSCOPE`, and `TYPE_GRAVITY` derived from the accel sample).
+
+CLI equivalents (missing/invalid values print a diagnostic plus usage and exit non-zero):
+
+- `--cursor-hotkey <spec>` — toggle hotkey (single button or `btn+btn` chord); implies cursor enabled. Invalid specs (`banana`, `a+`, `a+a`) are rejected.
+- `--accel-stick left|right|none` (default `none`) — move the `sensor_accel` role to the chosen stick and enable `accel`, or clear any accel stick and disable `accel`.
+- Precedence: wrapper `talos_game_profile_t.control_profile` defaults -> CLI flags -> INI `[input.*]` (INI wins). With no profile, CLI flags, or `[input.*]` entries the runtime runs without a control profile.
+
+Example sidecar INI:
+
+```ini
+[input]
+a = touch 0.85 0.80          # jump button in corner
+b = touch 0.15 0.85
+y = layer_hold aim
+up = key dpad_up
+
+[input.layer.aim]
+l1 = swipe 0.50 0.80 0.50 0.20 250
+x = block
+
+[input.stick.left]
+mode = touch_joystick
+center = 0.20 0.75
+radius = 0.12 0.12
+recenter = true
+
+[input.stick.right]
+mode = touch_drag
+anchor = 0.60 0.50
+sensitivity = 1.5
+
+[input.cursor]
+hotkey = l3
+stick = right
+speed = 240
+
+[input.sensors]
+accel = true
+smoothing = 0.2
+```
+
+Limits: 8 layers total (base + 7 named), 32 bindings per layer, and 3 stick configs.
 
 ## 3. Fix Missing JNI with `--generate-config`
 
@@ -241,4 +336,4 @@ int main(int argc, char **argv) {
 }
 ```
 
-A wrapper binary built with `talos_run_cli` keeps the full `talos-loader` CLI and sidecar INI support. The profile supplies defaults and fallbacks (`package_name`, `activity_class`, `runtime_mode`, display/gamepad defaults, `default_libs`, `default_lib_dir`, `default_apk_path`, `default_obb_path`, `denied_class_prefixes`, `extra_settings`) and optionally hooks into the lifecycle via `on_modules_loaded`, `on_register_jni`, `on_boot_and_run`, `on_filter_input`, `on_parse_arg`, and `print_extra_usage` (see `include/loader/talos_app.h`).
+A wrapper binary built with `talos_run_cli` keeps the full `talos-loader` CLI and sidecar INI support. The profile supplies defaults and fallbacks (`package_name`, `activity_class`, `runtime_mode`, display/gamepad defaults, `default_libs`, `default_lib_dir`, `default_apk_path`, `default_obb_path`, `denied_class_prefixes`, `extra_settings`, `control_profile`) and optionally hooks into the lifecycle via `on_modules_loaded`, `on_register_jni`, `on_boot_and_run`, `on_filter_input`, `on_parse_arg`, and `print_extra_usage` (see `include/loader/talos_app.h`).
