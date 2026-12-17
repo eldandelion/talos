@@ -338,4 +338,16 @@ if(TALOS_BUILD_TESTS)
         )
     endif()
     add_test(NAME talos_m2_state_tests COMMAND talos_m2_state_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+    add_executable(talos_engine_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_engine_registry.cpp)
+    target_compile_options(talos_engine_tests PRIVATE ${TALOS_ARM_TARGET_FLAGS} -Wall -Wextra -Wno-unused-parameter)
+    target_link_libraries(talos_engine_tests PRIVATE talos_runtime)
+    if(UNIX AND NOT APPLE)
+        target_link_options(talos_engine_tests PRIVATE
+            -Wl,--dynamic-list=${TALOS_EXPORTS_LIST}
+            -static-libstdc++
+            -static-libgcc
+        )
+    endif()
+    add_test(NAME talos_engine_tests COMMAND talos_engine_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 endif()
