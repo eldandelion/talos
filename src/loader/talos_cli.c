@@ -2,9 +2,23 @@
 #include "loader/talos_defaults.h"
 #include "loader/talos_engine.h"
 
+#include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* Strict base-10 integer parse: digits only, full string, value in [min, max]. */
+static int parse_int(const char *str, int min, int max, int *out) {
+    if (!str || str[0] < '0' || str[0] > '9') return -1;
+    char *endp = NULL;
+    errno = 0;
+    long v = strtol(str, &endp, 10);
+    if (endp == str || *endp != '\0' || errno == ERANGE || v < min || v > max)
+        return -1;
+    *out = (int)v;
+    return 0;
+}
 
 void talos_cli_options_init(talos_cli_options_t *opts,
                             const talos_game_profile_t *profile) {
@@ -98,17 +112,29 @@ talos_cli_status_t talos_cli_parse(talos_cli_options_t *opts,
             opts->use_m5 = 0;
             opts->force_m1_only = 1;
         } else if (strncmp(argv[i], "--m2-frames=", 12) == 0) {
+            int frames = 0;
+            if (parse_int(argv[i] + 12, 0, INT_MAX, &frames) != 0) {
+                fprintf(stderr, "Invalid --m2-frames value '%s' (expected non-negative integer)\n",
+                        argv[i] + 12);
+                return TALOS_CLI_ERROR;
+            }
             opts->use_m2 = 1;
             opts->use_m3 = 0;
             opts->use_m4 = 0;
             opts->use_m5 = 0;
-            cfg->frames = atoi(argv[i] + 12);
+            cfg->frames = frames;
         } else if (strncmp(argv[i], "--m3-frames=", 12) == 0) {
+            int frames = 0;
+            if (parse_int(argv[i] + 12, 0, INT_MAX, &frames) != 0) {
+                fprintf(stderr, "Invalid --m3-frames value '%s' (expected non-negative integer)\n",
+                        argv[i] + 12);
+                return TALOS_CLI_ERROR;
+            }
             opts->use_m2 = 1;
             opts->use_m3 = 1;
             if (m4_cfg->backend != M4_AUDIO_DISABLED) opts->use_m4 = 1;
             if (!opts->disable_input) opts->use_m5 = 1;
-            cfg->frames = atoi(argv[i] + 12);
+            cfg->frames = frames;
         } else if (strcmp(argv[i], "--lib") == 0 && i + 1 < argc) {
             if (opts->cli_lib_count >= TALOS_MAX_MODULES) {
                 fprintf(stderr, "Too many --lib arguments (max %d)\n", TALOS_MAX_MODULES);
@@ -116,11 +142,23 @@ talos_cli_status_t talos_cli_parse(talos_cli_options_t *opts,
             }
             opts->cli_libs[opts->cli_lib_count++] = argv[++i];
         } else if (strcmp(argv[i], "--width") == 0 && i + 1 < argc) {
-            m3_cfg->width = atoi(argv[++i]);
+            const char *val = argv[++i];
+            if (parse_int(val, 1, INT_MAX, &m3_cfg->width) != 0) {
+                fprintf(stderr, "Invalid --width value '%s' (expected positive integer)\n", val);
+                return TALOS_CLI_ERROR;
+            }
         } else if (strcmp(argv[i], "--height") == 0 && i + 1 < argc) {
-            m3_cfg->height = atoi(argv[++i]);
+            const char *val = argv[++i];
+            if (parse_int(val, 1, INT_MAX, &m3_cfg->height) != 0) {
+                fprintf(stderr, "Invalid --height value '%s' (expected positive integer)\n", val);
+                return TALOS_CLI_ERROR;
+            }
         } else if (strcmp(argv[i], "--dpi") == 0 && i + 1 < argc) {
-            cfg->display_dpi = atoi(argv[++i]);
+            const char *val = argv[++i];
+            if (parse_int(val, 1, INT_MAX, &cfg->display_dpi) != 0) {
+                fprintf(stderr, "Invalid --dpi value '%s' (expected positive integer)\n", val);
+                return TALOS_CLI_ERROR;
+            }
         } else if (strcmp(argv[i], "--title") == 0 && i + 1 < argc) {
             m3_cfg->window_title = argv[++i];
         } else if (strcmp(argv[i], "--package") == 0 && i + 1 < argc) {
@@ -206,7 +244,12 @@ talos_cli_status_t talos_cli_parse(talos_cli_options_t *opts,
             cfg->obb_path = argv[++i];
         } else if (strcmp(argv[i], "--assets-dir") == 0 && i + 1 < argc) {
             cfg->assets_dir = argv[++i];
-        } else if (strcmp(argv[i], "--engine") == 0 && i + 1 < argc) {
+        } else if (strcmp(argv[i], "--engine") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "Missing value for --engine\n");
+                opts->want_usage = 1;
+                return TALOS_CLI_ERROR;
+            }
             const char *engine_id = argv[++i];
             const talos_engine_desc_t *engine = talos_engine_find(engine_id);
             if (!engine) {
@@ -221,7 +264,11 @@ talos_cli_status_t talos_cli_parse(talos_cli_options_t *opts,
         } else if (strcmp(argv[i], "--data-dir") == 0 && i + 1 < argc) {
             cfg->data_dir = argv[++i];
         } else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
-            cfg->frames = atoi(argv[++i]);
+            const char *val = argv[++i];
+            if (parse_int(val, 0, INT_MAX, &cfg->frames) != 0) {
+                fprintf(stderr, "Invalid --frames value '%s' (expected non-negative integer)\n", val);
+                return TALOS_CLI_ERROR;
+            }
         } else if (strcmp(argv[i], "--dump-jni") == 0 && i + 1 < argc) {
             cfg->dump_jni_path = argv[++i];
         } else if (strcmp(argv[i], "--config") == 0 && i + 1 < argc) {

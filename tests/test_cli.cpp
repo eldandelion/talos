@@ -1,5 +1,6 @@
 #include "loader/talos_cli.h"
 #include "loader/talos_defaults.h"
+#include "loader/talos_engine.h"
 #include "test_util.h"
 
 #include <cmath>
@@ -310,7 +311,7 @@ static void test_engine_flag(void) {
     TEST_CHECK(parse_args(&opts, nullptr, {"--engine", "sdl"}) == TALOS_CLI_OK);
     TEST_CHECK(opts.m2.runtime_mode == M2_RUNTIME_SDL);
 
-    /* Unknown id is rejected with a diagnostic; missing value falls back to unknown option. */
+    /* Unknown id is rejected with a diagnostic; missing value reports "Missing value for --engine". */
     talos_cli_options_init(&opts, nullptr);
     std::string err = capture_stderr([&] {
         TEST_CHECK(parse_args(&opts, nullptr, {"--engine", "bogus"}) == TALOS_CLI_ERROR);
@@ -322,7 +323,7 @@ static void test_engine_flag(void) {
     err = capture_stderr([&] {
         TEST_CHECK(parse_args(&opts, nullptr, {"--engine"}) == TALOS_CLI_ERROR);
     });
-    TEST_CHECK(err.find("Unknown option: --engine") != std::string::npos);
+    TEST_CHECK(err.find("Missing value for --engine") != std::string::npos);
     TEST_CHECK(opts.want_usage == 1);
 
     std::printf("[PASS] test_engine_flag\n");
@@ -516,6 +517,65 @@ static void test_invalid_values(void) {
         TEST_CHECK(opts.want_usage == 0);
     }
 
+    /* Garbage or out-of-range numeric values are rejected without mutating state. */
+    for (const char *bad : {"abc", "7x", "", "-1", "+5", " 5", "-0", "99999999999999999999"}) {
+        talos_cli_options_init(&opts, nullptr);
+        std::string num_err = capture_stderr([&] {
+            st = parse_args(&opts, nullptr, {"--frames", bad});
+        });
+        TEST_CHECK(st == TALOS_CLI_ERROR);
+        TEST_CHECK(num_err.find("Invalid --frames value") != std::string::npos);
+        TEST_CHECK(opts.want_usage == 0);
+        TEST_CHECK(opts.m2.frames == 5);
+    }
+
+    struct { const char *flag; const char *diagnostic; } dim_flags[] = {
+        {"--width", "Invalid --width value"},
+        {"--height", "Invalid --height value"},
+        {"--dpi", "Invalid --dpi value"},
+    };
+    for (const auto &df : dim_flags) {
+        for (const char *bad : {"abc", "0", "-5", "12px", "99999999999999999999"}) {
+            talos_cli_options_init(&opts, nullptr);
+            int width0 = opts.m3.width, height0 = opts.m3.height, dpi0 = opts.m2.display_dpi;
+            std::string dim_err = capture_stderr([&] {
+                st = parse_args(&opts, nullptr, {df.flag, bad});
+            });
+            TEST_CHECK(st == TALOS_CLI_ERROR);
+            TEST_CHECK(dim_err.find(df.diagnostic) != std::string::npos);
+            TEST_CHECK(opts.want_usage == 0);
+            TEST_CHECK(opts.m3.width == width0 && opts.m3.height == height0 &&
+                       opts.m2.display_dpi == dpi0);
+        }
+    }
+
+    for (const char *bad : {"", "abc", "-1", "3z", "99999999999999999999"}) {
+        talos_cli_options_init(&opts, nullptr);
+        std::string eq_err = capture_stderr([&] {
+            st = parse_args(&opts, nullptr, {std::string("--m2-frames=") + bad});
+        });
+        TEST_CHECK(st == TALOS_CLI_ERROR);
+        TEST_CHECK(eq_err.find("Invalid --m2-frames value") != std::string::npos);
+        TEST_CHECK(opts.use_m2 == 0 && opts.m2.frames == 5);
+        TEST_CHECK(opts.want_usage == 0);
+    }
+
+    for (const char *bad : {"", "abc", "-1", "3z", "99999999999999999999"}) {
+        talos_cli_options_init(&opts, nullptr);
+        std::string eq_err = capture_stderr([&] {
+            st = parse_args(&opts, nullptr, {std::string("--m3-frames=") + bad});
+        });
+        TEST_CHECK(st == TALOS_CLI_ERROR);
+        TEST_CHECK(eq_err.find("Invalid --m3-frames value") != std::string::npos);
+        TEST_CHECK(opts.use_m3 == 0 && opts.m2.frames == 5);
+        TEST_CHECK(opts.want_usage == 0);
+    }
+
+    /* Boundary values stay valid: --frames 0 (continuous), --width 1. */
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"--frames", "0", "--width", "1"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.m2.frames == 0 && opts.m3.width == 1);
+
     /* Unknown flag prints diagnostic and asks the caller to print usage. */
     talos_cli_options_init(&opts, nullptr);
     err = capture_stderr([&] {
@@ -556,6 +616,30 @@ static void test_help(void) {
     std::printf("[PASS] test_help\n");
 }
 
+static void test_help_lists_engine_ids(void) {
+    int rc = -1;
+    std::string err = capture_stderr([&] {
+        char a0[] = "talos-loader";
+        char a1[] = "--help";
+        char *argv[] = {a0, a1, nullptr};
+        rc = talos_run_cli(2, argv, nullptr);
+    });
+    TEST_CHECK(rc == 0);
+    TEST_CHECK(err.find("Headless M2 JNI runtime boot check (selected engine)") != std::string::npos);
+
+    size_t pos = err.find("--engine <id>");
+    TEST_CHECK(pos != std::string::npos);
+    size_t eol = err.find('\n', pos);
+    TEST_CHECK(eol != std::string::npos);
+    std::string engine_line = err.substr(pos, eol - pos);
+    for (size_t i = 0; i < talos_engine_count(); i++) {
+        const talos_engine_desc_t *e = talos_engine_at(i);
+        TEST_CHECK(e && e->id);
+        TEST_CHECK(engine_line.find(e->id) != std::string::npos);
+    }
+    std::printf("[PASS] test_help_lists_engine_ids\n");
+}
+
 int main(void) {
     test_defaults();
     test_profile_defaults_and_hooks();
@@ -566,6 +650,7 @@ int main(void) {
     test_positionals();
     test_invalid_values();
     test_help();
-    std::printf("[PASS] test_cli: all 9 tests passed\n");
+    test_help_lists_engine_ids();
+    std::printf("[PASS] test_cli: all 10 tests passed\n");
     return 0;
 }

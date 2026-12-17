@@ -1,12 +1,32 @@
 #include "loader/talos_app.h"
 #include "loader/talos_cli.h"
 #include "loader/talos_defaults.h"
+#include "loader/talos_engine.h"
 #include "loader/talos_runtime_internal.h"
 
 #include <stdio.h>
 
+static void format_engine_ids(char *buf, size_t cap) {
+    if (cap == 0) return;
+    size_t off = 0;
+    buf[0] = '\0';
+    for (size_t i = 0; i < talos_engine_count(); i++) {
+        const talos_engine_desc_t *e = talos_engine_at(i);
+        if (!e || !e->id) continue;
+        int n = snprintf(buf + off, cap - off, "%s%s", off ? ", " : "", e->id);
+        if (n < 0 || (size_t)n >= cap - off) {
+            if (off >= 2) off -= 2;
+            buf[off] = '\0';
+            break;
+        }
+        off += (size_t)n;
+    }
+}
+
 static void print_usage(const char *prog, const talos_game_profile_t *profile) {
     const char *title = (profile && profile->app_name) ? profile->app_name : "Talos";
+    char engine_ids[128];
+    format_engine_ids(engine_ids, sizeof(engine_ids));
     fprintf(stderr,
             "%s (Talos Android-to-ARM-Linux translation layer)\n"
             "Usage:\n"
@@ -16,7 +36,7 @@ static void print_usage(const char *prog, const talos_game_profile_t *profile) {
             "  (default)             game.apk/game.ini: auto-configures and runs the full M5\n"
             "                        graphics/audio/input runtime; .so dir: M1 load check\n"
             "  --m1-only             Force M1 verification only\n"
-            "  --m2                  Headless M2 JNI runtime boot check (Unity / Cocos2d-x)\n"
+            "  --m2                  Headless M2 JNI runtime boot check (selected engine)\n"
             "  --m3 | --m4 | --m5    Full graphics/audio/input runtime\n"
             "\n"
             "APK / Config:\n"
@@ -53,7 +73,7 @@ static void print_usage(const char *prog, const talos_game_profile_t *profile) {
             "  --assets-dir <dir>    Extracted APK assets/ directory\n"
             "  --native-activity     Boot via ANativeActivity_onCreate instead of UnityPlayer\n"
             "  --cocos2dx            Boot via Cocos2d-x Java/JNI bridge instead of UnityPlayer\n"
-            "  --engine <id>         Select engine by id (unity, native_activity, cocos2dx)\n"
+            "  --engine <id>         Select engine by id (%s)\n"
             "  --data-dir <dir>      Writable save/cache root (default ./savedata)\n"
             "  --package <name>      Android package name\n"
             "  --activity <class>    Launch Activity class name\n"
@@ -65,7 +85,8 @@ static void print_usage(const char *prog, const talos_game_profile_t *profile) {
             title, prog,
             (profile && profile->default_width > 0) ? profile->default_width : TALOS_DEFAULT_WIDTH,
             (profile && profile->default_height > 0) ? profile->default_height : TALOS_DEFAULT_HEIGHT,
-            (profile && profile->default_dpi > 0) ? profile->default_dpi : TALOS_DEFAULT_DPI);
+            (profile && profile->default_dpi > 0) ? profile->default_dpi : TALOS_DEFAULT_DPI,
+            engine_ids);
     if (profile && profile->print_extra_usage) {
         profile->print_extra_usage(stderr, prog, profile->user_data);
     }
