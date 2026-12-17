@@ -67,6 +67,128 @@ extern "C" {
 #define M5_KEYCODE_BUTTON_START   108
 #define M5_KEYCODE_BUTTON_SELECT  109
 
+/* Control-profile limits */
+#define M5_MAX_LAYERS               8
+#define M5_MAX_BINDINGS_PER_LAYER  32
+#define M5_MAX_STICKS              3
+#define M5_LAYER_NAME_MAX          32
+
+/* Defaults applied by control-profile consumers */
+#define M5_DEFAULT_CURSOR_SPEED_PX 240.0f
+#define M5_DEFAULT_MAX_TILT_G      1.0f
+#define M5_DEFAULT_MAX_RAD_S       2.0f
+
+/* Logical gamepad buttons (including d-pad aliases resolved by
+ * m5_button_from_name). "guide" is an alias of "back" and both refer to the
+ * Android BACK button emitted by the SDL guide button. */
+typedef enum {
+    M5_BTN_NONE = -1,
+    M5_BTN_A = 0,
+    M5_BTN_B,
+    M5_BTN_X,
+    M5_BTN_Y,
+    M5_BTN_L1,
+    M5_BTN_R1,
+    M5_BTN_L2,
+    M5_BTN_R2,
+    M5_BTN_L3,
+    M5_BTN_R3,
+    M5_BTN_START,
+    M5_BTN_SELECT,
+    M5_BTN_GUIDE,
+    M5_BTN_UP,
+    M5_BTN_DOWN,
+    M5_BTN_LEFT,
+    M5_BTN_RIGHT,
+    M5_BTN_BACK,
+    M5_BTN_COUNT
+} m5_button_id_t;
+
+typedef enum {
+    M5_STICK_LEFT = 0,
+    M5_STICK_RIGHT = 1,
+    M5_STICK_DPAD = 2
+} m5_stick_id_t;
+
+typedef enum {
+    M5_BIND_NONE = 0,
+    M5_BIND_PASSTHROUGH,
+    M5_BIND_KEY,
+    M5_BIND_TOUCH,
+    M5_BIND_SWIPE,
+    M5_BIND_LAYER_HOLD,
+    M5_BIND_LAYER_TOGGLE,
+    M5_BIND_CURSOR,
+    M5_BIND_BLOCK
+} m5_bind_action_t;
+
+typedef struct {
+    m5_button_id_t   button;
+    m5_bind_action_t action;
+    int              keycode;      /* M5_BIND_KEY: Android keycode */
+    float            norm_x;       /* M5_BIND_TOUCH/SWIPE: start point [0,1] */
+    float            norm_y;
+    float            norm_x2;      /* M5_BIND_SWIPE: end point [0,1] */
+    float            norm_y2;
+    int              duration_ms;  /* M5_BIND_SWIPE: duration (min 1 ms) */
+    int              target_layer; /* M5_BIND_LAYER_HOLD/TOGGLE: layer index 1..7 */
+} m5_button_binding_t;
+
+typedef enum {
+    M5_STICK_PASSTHROUGH = 0,
+    M5_STICK_TOUCH_JOYSTICK,
+    M5_STICK_TOUCH_DRAG,
+    M5_STICK_SENSOR_ACCEL,
+    M5_STICK_SENSOR_GYRO
+} m5_stick_mode_t;
+
+typedef struct {
+    m5_stick_mode_t mode;
+    float           center_x;    /* touch_joystick: normalized center */
+    float           center_y;
+    float           radius_x;    /* touch_joystick: normalized radius */
+    float           radius_y;
+    float           anchor_x;    /* touch_drag: normalized start point */
+    float           anchor_y;
+    float           sensitivity; /* touch_drag: normalized units per second */
+    int             recenter;    /* touch_joystick/touch_drag: lift on release */
+    float           max_tilt_g;  /* sensor_accel: default 1.0 */
+    float           max_rad_s;   /* sensor_gyro: default 2.0 */
+    int             invert_x;    /* sensor_accel/sensor_gyro */
+    int             invert_y;
+} m5_stick_profile_t;
+
+typedef struct {
+    char                name[M5_LAYER_NAME_MAX];
+    int                 suppress_unmapped;
+    m5_button_binding_t buttons[M5_MAX_BINDINGS_PER_LAYER];
+    size_t              button_count;
+} m5_layer_profile_t;
+
+typedef struct {
+    int            enabled;
+    int            start_active;
+    m5_button_id_t hotkey_btn;       /* single hotkey or first chord button */
+    m5_button_id_t hotkey_chord_btn; /* second chord button or M5_BTN_NONE */
+    m5_stick_id_t  stick;            /* driving stick (default LEFT) */
+    float          speed_px_per_sec; /* default 240, > 0, <= 2000 */
+    int            log_coords;       /* emit throttled [M5-CURSOR] logs */
+} m5_cursor_config_t;
+
+typedef struct {
+    int   accel_enabled;
+    int   gyro_enabled;
+    float smoothing; /* 0..1, 0 = raw */
+} m5_sensor_config_t;
+
+typedef struct {
+    m5_layer_profile_t layers[M5_MAX_LAYERS]; /* layers[0] is the base layer */
+    size_t             layer_count;
+    m5_stick_profile_t sticks[M5_MAX_STICKS];
+    m5_cursor_config_t cursor;
+    m5_sensor_config_t sensor;
+} m5_control_profile_t;
+
 typedef enum {
     M5_RSTICK_Z_RZ  = 0, /* Standard Android InputDevice right stick: AXIS_Z (11) / AXIS_RZ (14) */
     M5_RSTICK_RX_RY = 1  /* Unity 5.x / Xbox-mapped right stick: AXIS_RX (12) / AXIS_RY (13) */
@@ -81,6 +203,7 @@ typedef struct {
     int                   virtual_gamepad;    /* 1 = report virtual gamepad profile even when 0 physical pads open */
     const char           *gamepad_name;       /* Optional InputDevice.getName() string (default "Generic Gamepad") */
     m5_right_stick_mode_t right_stick_mode;   /* Right-stick axis mapping (default M5_RSTICK_Z_RZ) */
+    const m5_control_profile_t *control_profile; /* Optional declarative bindings (copied by value) */
 } m5_input_config_t;
 
 typedef struct {
@@ -115,6 +238,18 @@ void        m5_input_notify_injected(void);
 void m5_input_push_key(int device_id, int source, int action, int keycode, int meta);
 void m5_input_push_joy_axis(int device_id, int axis, float value);
 void m5_input_push_touch(int action, int pointer_id, float x, float y);
+void m5_input_push_button(m5_button_id_t btn, int pressed);
+void m5_input_push_sensor(int sensor_type, float x, float y, float z, int64_t timestamp_ns);
+
+/* Declarative control-profile engine */
+void m5_input_set_control_profile(const m5_control_profile_t *profile);
+void m5_input_tick(uint32_t now_ms); /* advances timers/swipes/sticks/cursor; dt clamped [0,100] ms */
+void m5_input_get_cursor_state(int *out_visible, float *out_norm_x, float *out_norm_y, int *out_pressed);
+int  m5_input_get_sensor_sample(int sensor_type, float out_xyz[3], int64_t *out_timestamp_ns);
+
+/* Name parsers shared with CLI/INI config modules. Return M5_BTN_NONE / -1 on error. */
+m5_button_id_t m5_button_from_name(const char *name);
+int m5_hotkey_parse(const char *spec, m5_button_id_t *out_btn, m5_button_id_t *out_chord_btn);
 
 int  m5_input_get_controller_count(void);
 void m5_input_get_stats(m5_input_stats_t *out_stats);

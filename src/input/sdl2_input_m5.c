@@ -2,6 +2,7 @@
 #include "loader/talos_defaults.h"
 
 #include <SDL.h>
+#include <ctype.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -52,6 +53,92 @@ static size_t           g_q_count = 0;
 static int              g_focus_pending = 0;
 static int              g_focus_value = 1;
 static m5_input_stats_t g_stats;
+
+/* --------------------------------------------------------------------------
+ * Control-profile engine state
+ * -------------------------------------------------------------------------- */
+#define M5_VIRT_POINTER_SLOTS (M5_VIRT_POINTER_ID_MAX - M5_VIRT_POINTER_ID_BASE + 1)
+#define M5_CURSOR_SLOT_INDEX  (M5_VIRT_POINTER_SLOTS - 1) /* pointer id 79 */
+#define M5_CURSOR_LOG_INTERVAL_MS 250u
+#define M5_STICK_EPS 1e-4f
+
+typedef enum {
+    M5_VOWNER_NONE = 0,
+    M5_VOWNER_BUTTON_TOUCH,
+    M5_VOWNER_BUTTON_SWIPE,
+    M5_VOWNER_STICK,
+    M5_VOWNER_CURSOR
+} m5_vowner_t;
+
+typedef struct {
+    int         active;
+    m5_vowner_t owner;
+    int         owner_id;
+    float       px;
+    float       py;
+} m5_vslot_t;
+
+typedef struct {
+    int      active;
+    int      button;
+    float    x0, y0;
+    float    x1, y1;
+    uint32_t elapsed_ms;
+    uint32_t duration_ms;
+} m5_swipe_state_t;
+
+typedef struct {
+    int                pressed;
+    m5_button_binding_t binding; /* action applied on press, NONE when inactive */
+    int                keycode_emitted;
+    int32_t            key_source;
+    int                touch_slot;
+} m5_btn_state_t;
+
+typedef struct {
+    float x;
+    float y;
+    int   touch_down;
+    int   slot;
+    float drag_nx;
+    float drag_ny;
+} m5_stick_runtime_t;
+
+static m5_control_profile_t g_profile;
+static int                  g_profile_loaded = 0;
+static uint8_t              g_layer_active[M5_MAX_LAYERS];
+static int                  g_layer_hold_count[M5_MAX_LAYERS];
+static int                  g_layer_toggled[M5_MAX_LAYERS];
+static m5_vslot_t           g_vslots[M5_VIRT_POINTER_SLOTS];
+static m5_swipe_state_t     g_swipes[M5_BTN_COUNT];
+static m5_btn_state_t       g_button_state[M5_BTN_COUNT];
+static m5_stick_runtime_t   g_stick_rt[M5_MAX_STICKS];
+static uint32_t             g_last_tick_ms = 0;
+
+/* Cursor runtime */
+static int      g_cursor_visible = 0;
+static int      g_cursor_pressed = 0;
+static float    g_cursor_nx = 0.5f;
+static float    g_cursor_ny = 0.5f;
+static int      g_cursor_back_down = 0;
+static int      g_cursor_hotkey_armed = 0;
+static int      g_cursor_log_started = 0;
+static uint32_t g_cursor_last_log_ms = 0;
+
+/* Sensor runtime (one sample store per sensor type) */
+static float   g_sensor_accel_target[3];
+static float   g_sensor_accel_out[3];
+static float   g_sensor_gyro_target[3];
+static float   g_sensor_gyro_out[3];
+static float   g_sensor_override_accel[3];
+static float   g_sensor_override_gyro[3];
+static float   g_sensor_override_gravity[3];
+static int     g_sensor_has_accel_override = 0;
+static int     g_sensor_has_gyro_override = 0;
+static int     g_sensor_has_gravity_override = 0;
+static int64_t g_sensor_accel_ts_ns = 0;
+static int64_t g_sensor_gyro_ts_ns = 0;
+static int64_t g_sensor_gravity_ts_ns = 0;
 
 static int64_t current_event_time_ms(void) {
     return (int64_t)SDL_GetTicks();
@@ -159,7 +246,7 @@ static void emit_touch_locked(int32_t action) {
 /* Feed one pointer transition into the multi-pointer touch table. Callers pass
  * an unpacked action; Android ACTION_POINTER_DOWN/UP packing, pointer
  * compaction, and the M2_INPUT_MAX_POINTERS cap are derived from table state. */
-static void push_touch_locked(int32_t action, int32_t pointer_id, float x, float y) {
+static int push_touch_locked(int32_t action, int32_t pointer_id, float x, float y) {
     int masked = action & M5_ACTION_MASK;
     int idx = find_touch_locked(pointer_id);
 
@@ -169,9 +256,9 @@ static void push_touch_locked(int32_t action, int32_t pointer_id, float x, float
             g_touches[idx].x = x;
             g_touches[idx].y = y;
             emit_touch_locked(g_touch_count == 1 ? M5_ACTION_DOWN : M5_ACTION_MOVE);
-            return;
+            return 1;
         }
-        if (g_touch_count >= M2_INPUT_MAX_POINTERS) return; /* drop 9th+ pointer */
+        if (g_touch_count >= M2_INPUT_MAX_POINTERS) return 0; /* drop 9th+ pointer */
         int slot = g_touch_count++;
         g_touches[slot].id = pointer_id;
         g_touches[slot].x = x;
@@ -181,25 +268,25 @@ static void push_touch_locked(int32_t action, int32_t pointer_id, float x, float
                              : (M5_ACTION_POINTER_DOWN |
                                 ((int32_t)slot << M5_ACTION_POINTER_INDEX_SHIFT));
         emit_touch_locked(packed);
-        return;
+        return 1;
     }
 
     if (masked == M5_ACTION_MOVE) {
-        if (idx < 0) return;
+        if (idx < 0) return 0;
         g_touches[idx].x = x;
         g_touches[idx].y = y;
         emit_touch_locked(M5_ACTION_MOVE);
-        return;
+        return 1;
     }
 
     if (masked == M5_ACTION_UP || masked == M5_ACTION_POINTER_UP) {
-        if (idx < 0) return;
+        if (idx < 0) return 0;
         g_touches[idx].x = x;
         g_touches[idx].y = y;
         if (g_touch_count == 1) {
             emit_touch_locked(M5_ACTION_UP);
             g_touch_count = 0;
-            return;
+            return 1;
         }
         int32_t packed = M5_ACTION_POINTER_UP |
                          ((int32_t)idx << M5_ACTION_POINTER_INDEX_SHIFT);
@@ -208,15 +295,16 @@ static void push_touch_locked(int32_t action, int32_t pointer_id, float x, float
             g_touches[i] = g_touches[i + 1];
         }
         g_touch_count--;
-        return;
+        return 1;
     }
 
     if (masked == M5_ACTION_CANCEL) {
-        if (g_touch_count <= 0) return;
+        if (g_touch_count <= 0) return 0;
         emit_touch_locked(M5_ACTION_CANCEL);
         g_touch_count = 0;
-        return;
+        return 1;
     }
+    return 0;
 }
 
 /* SDL finger ids map into the physical pointer id range 0..31. */
@@ -375,11 +463,971 @@ static int map_sdl_controller_button(Uint8 btn, int *out_dpad_idx) {
     }
 }
 
+static m5_button_id_t map_sdl_controller_button_id(Uint8 btn) {
+    switch (btn) {
+        case SDL_CONTROLLER_BUTTON_A:             return M5_BTN_A;
+        case SDL_CONTROLLER_BUTTON_B:             return M5_BTN_B;
+        case SDL_CONTROLLER_BUTTON_X:             return M5_BTN_X;
+        case SDL_CONTROLLER_BUTTON_Y:             return M5_BTN_Y;
+        case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:  return M5_BTN_L1;
+        case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: return M5_BTN_R1;
+        case SDL_CONTROLLER_BUTTON_LEFTSTICK:     return M5_BTN_L3;
+        case SDL_CONTROLLER_BUTTON_RIGHTSTICK:    return M5_BTN_R3;
+        case SDL_CONTROLLER_BUTTON_START:         return M5_BTN_START;
+        case SDL_CONTROLLER_BUTTON_BACK:          return M5_BTN_SELECT;
+        case SDL_CONTROLLER_BUTTON_GUIDE:         return M5_BTN_GUIDE;
+        case SDL_CONTROLLER_BUTTON_DPAD_UP:       return M5_BTN_UP;
+        case SDL_CONTROLLER_BUTTON_DPAD_DOWN:     return M5_BTN_DOWN;
+        case SDL_CONTROLLER_BUTTON_DPAD_LEFT:     return M5_BTN_LEFT;
+        case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:    return M5_BTN_RIGHT;
+        default:                                  return M5_BTN_NONE;
+    }
+}
+
+static m5_button_id_t canonical_button(m5_button_id_t btn) {
+    /* "guide" is an alias of "back": both refer to the Android BACK button. */
+    return (btn == M5_BTN_GUIDE) ? M5_BTN_BACK : btn;
+}
+
+static m5_stick_mode_t stick_mode_locked(int stick_id) {
+    if (!g_profile_loaded) return M5_STICK_PASSTHROUGH;
+    if (stick_id < 0 || stick_id >= M5_MAX_STICKS) return M5_STICK_PASSTHROUGH;
+    return g_profile.sticks[stick_id].mode;
+}
+
+static int logical_button_keycode(m5_button_id_t btn, int *out_dpad_idx) {
+    if (out_dpad_idx) *out_dpad_idx = -1;
+    switch (canonical_button(btn)) {
+        case M5_BTN_A:      return M5_KEYCODE_BUTTON_A;
+        case M5_BTN_B:      return M5_KEYCODE_BUTTON_B;
+        case M5_BTN_X:      return M5_KEYCODE_BUTTON_X;
+        case M5_BTN_Y:      return M5_KEYCODE_BUTTON_Y;
+        case M5_BTN_L1:     return M5_KEYCODE_BUTTON_L1;
+        case M5_BTN_R1:     return M5_KEYCODE_BUTTON_R1;
+        case M5_BTN_L2:     return M5_KEYCODE_BUTTON_L2;
+        case M5_BTN_R2:     return M5_KEYCODE_BUTTON_R2;
+        case M5_BTN_L3:     return M5_KEYCODE_BUTTON_THUMBL;
+        case M5_BTN_R3:     return M5_KEYCODE_BUTTON_THUMBR;
+        case M5_BTN_START:  return M5_KEYCODE_BUTTON_START;
+        case M5_BTN_SELECT: return M5_KEYCODE_BUTTON_SELECT;
+        case M5_BTN_BACK:   return M5_KEYCODE_BACK;
+        case M5_BTN_UP:
+            if (out_dpad_idx) *out_dpad_idx = 0;
+            return M5_KEYCODE_DPAD_UP;
+        case M5_BTN_DOWN:
+            if (out_dpad_idx) *out_dpad_idx = 1;
+            return M5_KEYCODE_DPAD_DOWN;
+        case M5_BTN_LEFT:
+            if (out_dpad_idx) *out_dpad_idx = 2;
+            return M5_KEYCODE_DPAD_LEFT;
+        case M5_BTN_RIGHT:
+            if (out_dpad_idx) *out_dpad_idx = 3;
+            return M5_KEYCODE_DPAD_RIGHT;
+        default:            return 0;
+    }
+}
+
+/* ---------------- Virtual touch pointer pool ---------------- */
+
+static void vptr_release_locked(int slot, int32_t action) {
+    if (slot < 0 || slot >= M5_VIRT_POINTER_SLOTS) return;
+    m5_vslot_t *vs = &g_vslots[slot];
+    if (!vs->active) return;
+    int32_t pid = M5_VIRT_POINTER_ID_BASE + slot;
+    push_touch_locked(action == M5_ACTION_CANCEL ? M5_ACTION_CANCEL : M5_ACTION_UP,
+                      pid, vs->px, vs->py);
+    vs->active = 0;
+    vs->owner = M5_VOWNER_NONE;
+    vs->owner_id = 0;
+    vs->px = 0.0f;
+    vs->py = 0.0f;
+}
+
+static int vptr_alloc_non_cursor_locked(void) {
+    /* Reserve the last slot (pointer id 79) for the virtual cursor. */
+    for (int slot = 0; slot < M5_CURSOR_SLOT_INDEX; slot++) {
+        if (!g_vslots[slot].active) return slot;
+    }
+    return -1;
+}
+
+static int vptr_press_locked(int slot, m5_vowner_t owner, int owner_id, float px, float py) {
+    if (slot < 0 || slot >= M5_VIRT_POINTER_SLOTS) return -1;
+    if (g_vslots[slot].active) vptr_release_locked(slot, M5_ACTION_UP);
+    int32_t pid = M5_VIRT_POINTER_ID_BASE + slot;
+    if (!push_touch_locked(M5_ACTION_DOWN, pid, px, py)) return -1;
+    g_vslots[slot].active = 1;
+    g_vslots[slot].owner = owner;
+    g_vslots[slot].owner_id = owner_id;
+    g_vslots[slot].px = px;
+    g_vslots[slot].py = py;
+    return slot;
+}
+
+static void vptr_move_locked(int slot, float px, float py) {
+    if (slot < 0 || slot >= M5_VIRT_POINTER_SLOTS) return;
+    m5_vslot_t *vs = &g_vslots[slot];
+    if (!vs->active) return;
+    if (fabsf(px - vs->px) < 1e-4f && fabsf(py - vs->py) < 1e-4f) return;
+    int32_t pid = M5_VIRT_POINTER_ID_BASE + slot;
+    if (!push_touch_locked(M5_ACTION_MOVE, pid, px, py)) return;
+    vs->px = px;
+    vs->py = py;
+}
+
+static int vptr_find_owner_locked(m5_vowner_t owner, int owner_id) {
+    for (int slot = 0; slot < M5_VIRT_POINTER_SLOTS; slot++) {
+        if (g_vslots[slot].active && g_vslots[slot].owner == owner &&
+            g_vslots[slot].owner_id == owner_id) {
+            return slot;
+        }
+    }
+    return -1;
+}
+
+static void vptr_release_all_locked(void) {
+    for (int slot = 0; slot < M5_VIRT_POINTER_SLOTS; slot++) {
+        if (!g_vslots[slot].active) continue;
+        int32_t pid = M5_VIRT_POINTER_ID_BASE + slot;
+        push_touch_locked(M5_ACTION_UP, pid, g_vslots[slot].px, g_vslots[slot].py);
+        g_vslots[slot].active = 0;
+        g_vslots[slot].owner = M5_VOWNER_NONE;
+        g_vslots[slot].owner_id = 0;
+    }
+    /* Safety net: release any leftover virtual pointer still in the touch table. */
+    for (;;) {
+        int idx = -1;
+        for (int i = 0; i < g_touch_count; i++) {
+            if (g_touches[i].id >= M5_VIRT_POINTER_ID_BASE &&
+                g_touches[i].id <= M5_VIRT_POINTER_ID_MAX) {
+                idx = i;
+                break;
+            }
+        }
+        if (idx < 0) break;
+        push_touch_locked(M5_ACTION_UP, g_touches[idx].id, g_touches[idx].x, g_touches[idx].y);
+    }
+}
+
+/* ---------------- Sensor state / reset ---------------- */
+
+static void engine_reset_sensor_state_locked(void) {
+    memset(g_sensor_accel_target, 0, sizeof(g_sensor_accel_target));
+    memset(g_sensor_accel_out, 0, sizeof(g_sensor_accel_out));
+    memset(g_sensor_gyro_target, 0, sizeof(g_sensor_gyro_target));
+    memset(g_sensor_gyro_out, 0, sizeof(g_sensor_gyro_out));
+    memset(g_sensor_override_accel, 0, sizeof(g_sensor_override_accel));
+    memset(g_sensor_override_gyro, 0, sizeof(g_sensor_override_gyro));
+    memset(g_sensor_override_gravity, 0, sizeof(g_sensor_override_gravity));
+    g_sensor_has_accel_override = 0;
+    g_sensor_has_gyro_override = 0;
+    g_sensor_has_gravity_override = 0;
+    g_sensor_accel_ts_ns = 0;
+    g_sensor_gyro_ts_ns = 0;
+    g_sensor_gravity_ts_ns = 0;
+    if (g_profile_loaded && g_profile.sensor.accel_enabled) {
+        g_sensor_accel_target[2] = 9.81f;
+        g_sensor_accel_out[2] = 9.81f;
+    }
+}
+
+static void engine_reset_state_locked(const m5_control_profile_t *profile) {
+    vptr_release_all_locked();
+    memset(g_swipes, 0, sizeof(g_swipes));
+    memset(g_button_state, 0, sizeof(g_button_state));
+    for (int i = 0; i < M5_BTN_COUNT; i++) g_button_state[i].touch_slot = -1;
+    memset(g_stick_rt, 0, sizeof(g_stick_rt));
+    for (int i = 0; i < M5_MAX_STICKS; i++) g_stick_rt[i].slot = -1;
+    memset(g_layer_active, 0, sizeof(g_layer_active));
+    memset(g_layer_hold_count, 0, sizeof(g_layer_hold_count));
+    memset(g_layer_toggled, 0, sizeof(g_layer_toggled));
+
+    memset(&g_profile, 0, sizeof(g_profile));
+    g_profile_loaded = 0;
+    if (profile) {
+        g_profile = *profile;
+        if (g_profile.layer_count > M5_MAX_LAYERS) g_profile.layer_count = M5_MAX_LAYERS;
+        for (size_t li = 0; li < M5_MAX_LAYERS; li++) {
+            m5_layer_profile_t *layer = &g_profile.layers[li];
+            if (layer->button_count > M5_MAX_BINDINGS_PER_LAYER) {
+                layer->button_count = M5_MAX_BINDINGS_PER_LAYER;
+            }
+            layer->name[M5_LAYER_NAME_MAX - 1] = '\0';
+        }
+        if (g_profile.cursor.stick < M5_STICK_LEFT || g_profile.cursor.stick > M5_STICK_DPAD) {
+            g_profile.cursor.stick = M5_STICK_LEFT;
+        }
+        if (!(g_profile.cursor.speed_px_per_sec > 0.0f)) {
+            g_profile.cursor.speed_px_per_sec = M5_DEFAULT_CURSOR_SPEED_PX;
+        }
+        if (g_profile.cursor.speed_px_per_sec > 2000.0f) {
+            g_profile.cursor.speed_px_per_sec = 2000.0f;
+        }
+        if (!(g_profile.sensor.smoothing >= 0.0f)) g_profile.sensor.smoothing = 0.0f;
+        if (g_profile.sensor.smoothing > 1.0f) g_profile.sensor.smoothing = 1.0f;
+        for (int si = 0; si < M5_MAX_STICKS; si++) {
+            if (!(g_profile.sticks[si].max_tilt_g > 0.0f)) {
+                g_profile.sticks[si].max_tilt_g = M5_DEFAULT_MAX_TILT_G;
+            }
+            if (!(g_profile.sticks[si].max_rad_s > 0.0f)) {
+                g_profile.sticks[si].max_rad_s = M5_DEFAULT_MAX_RAD_S;
+            }
+        }
+        g_profile_loaded = 1;
+        if (g_profile.layer_count > 0) g_layer_active[0] = 1;
+    }
+
+    g_cursor_visible = (g_profile_loaded && g_profile.cursor.enabled &&
+                        g_profile.cursor.start_active) ? 1 : 0;
+    g_cursor_pressed = 0;
+    g_cursor_nx = 0.5f;
+    g_cursor_ny = 0.5f;
+    g_cursor_back_down = 0;
+    g_cursor_hotkey_armed = 0;
+    g_cursor_log_started = 0;
+    g_cursor_last_log_ms = 0;
+
+    g_last_tick_ms = 0;
+    engine_reset_sensor_state_locked();
+}
+
+/* ---------------- Binding resolution & layer transitions ---------------- */
+
+static int engine_resolve_binding_locked(m5_button_id_t btn, m5_button_binding_t *out) {
+    m5_button_id_t cbtn = canonical_button(btn);
+    int found = 0;
+    int suppress = 0;
+    memset(out, 0, sizeof(*out));
+    out->button = cbtn;
+    if (!g_profile_loaded) {
+        out->action = M5_BIND_PASSTHROUGH;
+        return 0;
+    }
+    int count = (int)g_profile.layer_count;
+    if (count < 0) count = 0;
+    if (count > M5_MAX_LAYERS) count = M5_MAX_LAYERS;
+    for (int li = count - 1; li >= 0; li--) {
+        if (!g_layer_active[li]) continue;
+        const m5_layer_profile_t *layer = &g_profile.layers[li];
+        if (layer->suppress_unmapped) suppress = 1;
+        if (found) continue;
+        size_t n = layer->button_count;
+        if (n > M5_MAX_BINDINGS_PER_LAYER) n = M5_MAX_BINDINGS_PER_LAYER;
+        for (int bi = (int)n - 1; bi >= 0; bi--) {
+            const m5_button_binding_t *b = &layer->buttons[bi];
+            if (b->action == M5_BIND_NONE) continue;
+            if (b->action < M5_BIND_PASSTHROUGH || b->action > M5_BIND_BLOCK) continue;
+            if (canonical_button(b->button) == cbtn) {
+                *out = *b;
+                out->button = cbtn;
+                found = 1;
+                break;
+            }
+        }
+    }
+    if (found) return 1;
+    out->action = suppress ? M5_BIND_BLOCK : M5_BIND_PASSTHROUGH;
+    return 0;
+}
+
+static void update_dpad_stick_rt_locked(void);
+
+static void engine_recompute_layers_locked(int trigger_btn) {
+    uint8_t mask[M5_MAX_LAYERS];
+    memset(mask, 0, sizeof(mask));
+    int count = g_profile_loaded ? (int)g_profile.layer_count : 0;
+    if (count > M5_MAX_LAYERS) count = M5_MAX_LAYERS;
+    if (count > 0) mask[0] = 1;
+    for (int i = 1; i < count; i++) {
+        mask[i] = (g_layer_hold_count[i] > 0 || g_layer_toggled[i]) ? 1 : 0;
+    }
+    if (memcmp(mask, g_layer_active, sizeof(mask)) == 0) return;
+
+    /* Stuck-touch cleanup: release every active virtual touch immediately. */
+    vptr_release_all_locked();
+    memset(g_swipes, 0, sizeof(g_swipes));
+    for (int si = 0; si < M5_MAX_STICKS; si++) {
+        g_stick_rt[si].touch_down = 0;
+        g_stick_rt[si].slot = -1;
+        if (g_profile_loaded) {
+            g_stick_rt[si].drag_nx = g_profile.sticks[si].anchor_x;
+            g_stick_rt[si].drag_ny = g_profile.sticks[si].anchor_y;
+        }
+    }
+    g_cursor_pressed = 0;
+    if (g_cursor_back_down) {
+        push_key_locked(1, M5_SOURCE_GAMEPAD | M5_SOURCE_KEYBOARD,
+                        M5_ACTION_UP, M5_KEYCODE_BACK, 0);
+        g_cursor_back_down = 0;
+    }
+
+    int dpad_cleared = 0;
+    for (int b = 0; b < M5_BTN_COUNT; b++) {
+        if (b == trigger_btn) continue;
+        m5_btn_state_t *st = &g_button_state[b];
+        if (!st->pressed) continue;
+        m5_bind_action_t act = st->binding.action;
+        if (act == M5_BIND_PASSTHROUGH || act == M5_BIND_KEY) {
+            if (st->keycode_emitted != 0) {
+                push_key_locked(1, st->key_source ? st->key_source : (M5_SOURCE_GAMEPAD | M5_SOURCE_KEYBOARD),
+                                M5_ACTION_UP, st->keycode_emitted, 0);
+                st->keycode_emitted = 0;
+            }
+            if (act == M5_BIND_PASSTHROUGH) {
+                int dpad_idx = -1;
+                logical_button_keycode((m5_button_id_t)b, &dpad_idx);
+                if (dpad_idx >= 0 && g_dpad_dir[dpad_idx]) {
+                    g_dpad_dir[dpad_idx] = 0;
+                    dpad_cleared = 1;
+                }
+            }
+            st->binding.action = M5_BIND_NONE;
+            st->binding.keycode = 0;
+        } else if (act == M5_BIND_LAYER_HOLD) {
+            /* Keep stored layer-hold binding so its later release decrements the hold count. */
+        } else {
+            st->binding.action = M5_BIND_NONE;
+            st->binding.keycode = 0;
+            st->keycode_emitted = 0;
+            st->touch_slot = -1;
+        }
+    }
+    if (dpad_cleared) {
+        if (stick_mode_locked(M5_STICK_DPAD) != M5_STICK_PASSTHROUGH) {
+            update_dpad_stick_rt_locked();
+        } else {
+            update_hat_axes_locked(1);
+        }
+    }
+    memcpy(g_layer_active, mask, sizeof(mask));
+}
+
+/* ---------------- Cursor helpers ---------------- */
+
+static void cursor_emit_log_locked(void) {
+    if (!g_profile_loaded || !g_profile.cursor.log_coords) return;
+    printf("[M5-CURSOR] x=%.3f y=%.3f\n", g_cursor_nx, g_cursor_ny);
+    fflush(stdout);
+}
+
+static void cursor_release_press_locked(void) {
+    if (g_vslots[M5_CURSOR_SLOT_INDEX].active &&
+        g_vslots[M5_CURSOR_SLOT_INDEX].owner == M5_VOWNER_CURSOR) {
+        vptr_release_locked(M5_CURSOR_SLOT_INDEX, M5_ACTION_UP);
+    }
+    g_cursor_pressed = 0;
+}
+
+static void cursor_toggle_locked(void) {
+    g_cursor_visible = !g_cursor_visible;
+    if (!g_cursor_visible) {
+        cursor_release_press_locked();
+        if (g_cursor_back_down) {
+            push_key_locked(1, M5_SOURCE_GAMEPAD | M5_SOURCE_KEYBOARD,
+                            M5_ACTION_UP, M5_KEYCODE_BACK, 0);
+            g_cursor_back_down = 0;
+        }
+    }
+    if (g_profile_loaded && g_profile.cursor.log_coords) {
+        cursor_emit_log_locked();
+        g_cursor_log_started = 1;
+        g_cursor_last_log_ms = g_last_tick_ms;
+    }
+}
+
+static void cursor_press_locked(void) {
+    if (!g_cursor_visible || g_cursor_pressed) return;
+    float w = (float)g_cfg.width;
+    float h = (float)g_cfg.height;
+    int slot = vptr_press_locked(M5_CURSOR_SLOT_INDEX, M5_VOWNER_CURSOR, 0,
+                                 g_cursor_nx * w, g_cursor_ny * h);
+    if (slot >= 0) g_cursor_pressed = 1;
+}
+
+static void update_dpad_stick_rt_locked(void) {
+    g_stick_rt[M5_STICK_DPAD].x = (float)(g_dpad_dir[3] - g_dpad_dir[2]);
+    g_stick_rt[M5_STICK_DPAD].y = (float)(g_dpad_dir[1] - g_dpad_dir[0]);
+}
+
+/* ---------------- Button binding dispatch ---------------- */
+
+static void engine_apply_binding_press_locked(m5_button_id_t btn, const m5_button_binding_t *b,
+                                              int passthrough_keycode, int32_t source,
+                                              int dpad_idx) {
+    m5_btn_state_t *st = &g_button_state[btn];
+    st->binding = *b;
+    st->keycode_emitted = 0;
+    st->key_source = source;
+    st->touch_slot = -1;
+    int32_t effective_source = source ? source : (M5_SOURCE_GAMEPAD | M5_SOURCE_KEYBOARD);
+
+    switch (b->action) {
+        case M5_BIND_NONE:
+        case M5_BIND_PASSTHROUGH: {
+            if (dpad_idx >= 0 && stick_mode_locked(M5_STICK_DPAD) != M5_STICK_PASSTHROUGH) {
+                g_dpad_dir[dpad_idx] = 1;
+                update_dpad_stick_rt_locked();
+                break;
+            }
+            int kc = passthrough_keycode ? passthrough_keycode
+                                         : logical_button_keycode(btn, NULL);
+            if (kc != 0) {
+                push_key_locked(1, effective_source, M5_ACTION_DOWN, kc, 0);
+                st->keycode_emitted = kc;
+            }
+            if (dpad_idx >= 0) {
+                g_dpad_dir[dpad_idx] = 1;
+                update_hat_axes_locked(1);
+            }
+            break;
+        }
+        case M5_BIND_KEY: {
+            if (b->keycode != 0) {
+                push_key_locked(1, effective_source, M5_ACTION_DOWN, b->keycode, 0);
+                st->keycode_emitted = b->keycode;
+            }
+            break;
+        }
+        case M5_BIND_TOUCH: {
+            float nx = b->norm_x;
+            float ny = b->norm_y;
+            if (nx < 0.0f) nx = 0.0f;
+            if (nx > 1.0f) nx = 1.0f;
+            if (ny < 0.0f) ny = 0.0f;
+            if (ny > 1.0f) ny = 1.0f;
+            int slot = vptr_alloc_non_cursor_locked();
+            if (slot >= 0) {
+                slot = vptr_press_locked(slot, M5_VOWNER_BUTTON_TOUCH, (int)btn,
+                                         nx * (float)g_cfg.width,
+                                         ny * (float)g_cfg.height);
+            }
+            st->touch_slot = slot;
+            break;
+        }
+        case M5_BIND_SWIPE: {
+            int old_slot = vptr_find_owner_locked(M5_VOWNER_BUTTON_SWIPE, (int)btn);
+            if (old_slot >= 0) vptr_release_locked(old_slot, M5_ACTION_UP);
+            memset(&g_swipes[btn], 0, sizeof(g_swipes[btn]));
+            float nx = b->norm_x, ny = b->norm_y;
+            float nx2 = b->norm_x2, ny2 = b->norm_y2;
+            if (nx < 0.0f) nx = 0.0f;
+            if (nx > 1.0f) nx = 1.0f;
+            if (ny < 0.0f) ny = 0.0f;
+            if (ny > 1.0f) ny = 1.0f;
+            if (nx2 < 0.0f) nx2 = 0.0f;
+            if (nx2 > 1.0f) nx2 = 1.0f;
+            if (ny2 < 0.0f) ny2 = 0.0f;
+            if (ny2 > 1.0f) ny2 = 1.0f;
+            float w = (float)g_cfg.width;
+            float h = (float)g_cfg.height;
+            int slot = vptr_alloc_non_cursor_locked();
+            if (slot >= 0) {
+                slot = vptr_press_locked(slot, M5_VOWNER_BUTTON_SWIPE, (int)btn,
+                                         nx * w, ny * h);
+            }
+            if (slot >= 0) {
+                m5_swipe_state_t *sw = &g_swipes[btn];
+                sw->active = 1;
+                sw->button = (int)btn;
+                sw->x0 = nx * w;
+                sw->y0 = ny * h;
+                sw->x1 = nx2 * w;
+                sw->y1 = ny2 * h;
+                sw->elapsed_ms = 0;
+                sw->duration_ms = (b->duration_ms < 1) ? 1u : (uint32_t)b->duration_ms;
+            }
+            st->touch_slot = slot;
+            break;
+        }
+        case M5_BIND_LAYER_HOLD: {
+            int target = b->target_layer;
+            if (g_profile_loaded && target >= 1 && target < (int)g_profile.layer_count &&
+                target < M5_MAX_LAYERS) {
+                g_layer_hold_count[target]++;
+                engine_recompute_layers_locked((int)btn);
+            }
+            break;
+        }
+        case M5_BIND_LAYER_TOGGLE: {
+            int target = b->target_layer;
+            if (g_profile_loaded && target >= 1 && target < (int)g_profile.layer_count &&
+                target < M5_MAX_LAYERS) {
+                g_layer_toggled[target] = !g_layer_toggled[target];
+                engine_recompute_layers_locked((int)btn);
+            }
+            break;
+        }
+        case M5_BIND_CURSOR:
+            cursor_toggle_locked();
+            break;
+        case M5_BIND_BLOCK:
+        default:
+            break;
+    }
+}
+
+static void engine_apply_binding_release_locked(m5_button_id_t btn, int passthrough_keycode,
+                                                int32_t source, int dpad_idx) {
+    (void)passthrough_keycode;
+    (void)source;
+    m5_btn_state_t *st = &g_button_state[btn];
+    m5_button_binding_t b = st->binding;
+    if (b.action == M5_BIND_NONE) {
+        st->keycode_emitted = 0;
+        st->touch_slot = -1;
+        return;
+    }
+    switch (b.action) {
+        case M5_BIND_PASSTHROUGH:
+        case M5_BIND_KEY: {
+            if (st->keycode_emitted != 0) {
+                push_key_locked(1, st->key_source ? st->key_source : (M5_SOURCE_GAMEPAD | M5_SOURCE_KEYBOARD),
+                                M5_ACTION_UP, st->keycode_emitted, 0);
+            }
+            st->keycode_emitted = 0;
+            if (b.action == M5_BIND_PASSTHROUGH && dpad_idx >= 0) {
+                g_dpad_dir[dpad_idx] = 0;
+                if (stick_mode_locked(M5_STICK_DPAD) != M5_STICK_PASSTHROUGH) {
+                    update_dpad_stick_rt_locked();
+                } else {
+                    update_hat_axes_locked(1);
+                }
+            }
+            break;
+        }
+        case M5_BIND_TOUCH: {
+            int slot = vptr_find_owner_locked(M5_VOWNER_BUTTON_TOUCH, (int)btn);
+            if (slot >= 0) vptr_release_locked(slot, M5_ACTION_UP);
+            break;
+        }
+        case M5_BIND_SWIPE:
+            /* Swipe finishes its timed travel on its own; release does not cancel it. */
+            break;
+        case M5_BIND_LAYER_HOLD: {
+            int target = b.target_layer;
+            if (g_profile_loaded && target >= 1 && target < (int)g_profile.layer_count &&
+                target < M5_MAX_LAYERS) {
+                if (g_layer_hold_count[target] > 0) g_layer_hold_count[target]--;
+                engine_recompute_layers_locked((int)btn);
+            }
+            break;
+        }
+        case M5_BIND_LAYER_TOGGLE:
+        case M5_BIND_CURSOR:
+        case M5_BIND_BLOCK:
+        default:
+            break;
+    }
+    st->binding.action = M5_BIND_NONE;
+    st->binding.keycode = 0;
+    st->touch_slot = -1;
+}
+
+static void engine_handle_button_locked(m5_button_id_t btn_in, int pressed,
+                                        int passthrough_keycode, int32_t source, int dpad_idx) {
+    if (btn_in < 0 || btn_in >= M5_BTN_COUNT) return;
+    m5_button_id_t btn = canonical_button(btn_in);
+    m5_btn_state_t *st = &g_button_state[btn];
+    int want = pressed ? 1 : 0;
+    if ((st->pressed ? 1 : 0) == want) return;
+    st->pressed = want;
+
+    /* Hotkey handling (single button or two-button chord, toggles on press edge). */
+    if (g_profile_loaded && g_profile.cursor.enabled) {
+        m5_button_id_t h1 = canonical_button(g_profile.cursor.hotkey_btn);
+        m5_button_id_t h2 = canonical_button(g_profile.cursor.hotkey_chord_btn);
+        int is_h1 = (h1 >= 0 && h1 < M5_BTN_COUNT && btn == h1);
+        int is_h2 = (h2 >= 0 && h2 < M5_BTN_COUNT && btn == h2);
+        if (h1 >= 0 && h1 < M5_BTN_COUNT && h2 >= 0 && h2 < M5_BTN_COUNT) {
+            if (is_h1 || is_h2) {
+                int both = (g_button_state[h1].pressed && g_button_state[h2].pressed);
+                if (both && !g_cursor_hotkey_armed) {
+                    g_cursor_hotkey_armed = 1;
+                    cursor_toggle_locked();
+                }
+                if (!both) g_cursor_hotkey_armed = 0;
+                return;
+            }
+        } else if (is_h1 && h2 < 0) {
+            if (want) cursor_toggle_locked();
+            return;
+        }
+    }
+
+    /* Virtual cursor consumes A (click) and B (BACK) while visible. */
+    if (g_cursor_visible) {
+        if (btn == M5_BTN_A) {
+            if (want) cursor_press_locked();
+            else cursor_release_press_locked();
+            return;
+        }
+        if (btn == M5_BTN_B) {
+            if (want) {
+                if (!g_cursor_back_down) {
+                    push_key_locked(1, M5_SOURCE_GAMEPAD | M5_SOURCE_KEYBOARD,
+                                    M5_ACTION_DOWN, M5_KEYCODE_BACK, 0);
+                    g_cursor_back_down = 1;
+                }
+            } else if (g_cursor_back_down) {
+                push_key_locked(1, M5_SOURCE_GAMEPAD | M5_SOURCE_KEYBOARD,
+                                M5_ACTION_UP, M5_KEYCODE_BACK, 0);
+                g_cursor_back_down = 0;
+            }
+            return;
+        }
+    }
+
+    if (want) {
+        m5_button_binding_t b;
+        engine_resolve_binding_locked(btn, &b);
+        engine_apply_binding_press_locked(btn, &b, passthrough_keycode, source, dpad_idx);
+    } else {
+        engine_apply_binding_release_locked(btn, passthrough_keycode, source, dpad_idx);
+    }
+}
+
+/* ---------------- Tick-driven updates ---------------- */
+
+static void engine_update_swipes_locked(uint32_t dt_ms) {
+    for (int b = 0; b < M5_BTN_COUNT; b++) {
+        m5_swipe_state_t *sw = &g_swipes[b];
+        if (!sw->active) continue;
+        int slot = vptr_find_owner_locked(M5_VOWNER_BUTTON_SWIPE, b);
+        if (slot < 0) {
+            sw->active = 0;
+            continue;
+        }
+        sw->elapsed_ms += dt_ms;
+        float frac;
+        if (sw->elapsed_ms >= sw->duration_ms) frac = 1.0f;
+        else frac = (float)sw->elapsed_ms / (float)sw->duration_ms;
+        float px = sw->x0 + (sw->x1 - sw->x0) * frac;
+        float py = sw->y0 + (sw->y1 - sw->y0) * frac;
+        vptr_move_locked(slot, px, py);
+        if (sw->elapsed_ms >= sw->duration_ms) {
+            vptr_release_locked(slot, M5_ACTION_UP);
+            sw->active = 0;
+        }
+    }
+}
+
+static void engine_update_sticks_locked(uint32_t dt_ms) {
+    if (!g_profile_loaded) return;
+    float w = (float)g_cfg.width;
+    float h = (float)g_cfg.height;
+    float dt_s = (float)dt_ms / 1000.0f;
+
+    /* D-pad vector always mirrors raw d-pad direction state. */
+    update_dpad_stick_rt_locked();
+
+    for (int sid = 0; sid < M5_MAX_STICKS; sid++) {
+        const m5_stick_profile_t *sp = &g_profile.sticks[sid];
+        m5_stick_runtime_t *rt = &g_stick_rt[sid];
+        if (sp->mode == M5_STICK_TOUCH_JOYSTICK) {
+            float sx = rt->x, sy = rt->y;
+            int deflected = fabsf(sx) > M5_STICK_EPS || fabsf(sy) > M5_STICK_EPS;
+            if (deflected) {
+                float cx = sp->center_x * w;
+                float cy = sp->center_y * h;
+                float tx = (sp->center_x + sx * sp->radius_x) * w;
+                float ty = (sp->center_y + sy * sp->radius_y) * h;
+                if (!rt->touch_down) {
+                    int slot = vptr_alloc_non_cursor_locked();
+                    if (slot >= 0) {
+                        slot = vptr_press_locked(slot, M5_VOWNER_STICK, sid, cx, cy);
+                    }
+                    if (slot >= 0) {
+                        rt->touch_down = 1;
+                        rt->slot = slot;
+                    }
+                }
+                if (rt->touch_down) vptr_move_locked(rt->slot, tx, ty);
+            } else if (rt->touch_down) {
+                if (sp->recenter) {
+                    vptr_release_locked(rt->slot, M5_ACTION_UP);
+                    rt->touch_down = 0;
+                    rt->slot = -1;
+                }
+            }
+        } else if (sp->mode == M5_STICK_TOUCH_DRAG) {
+            float sx = rt->x, sy = rt->y;
+            int deflected = fabsf(sx) > M5_STICK_EPS || fabsf(sy) > M5_STICK_EPS;
+            if (deflected) {
+                if (!rt->touch_down) {
+                    rt->drag_nx = sp->anchor_x;
+                    rt->drag_ny = sp->anchor_y;
+                    int slot = vptr_alloc_non_cursor_locked();
+                    if (slot >= 0) {
+                        slot = vptr_press_locked(slot, M5_VOWNER_STICK, sid,
+                                                 sp->anchor_x * w, sp->anchor_y * h);
+                    }
+                    if (slot >= 0) {
+                        rt->touch_down = 1;
+                        rt->slot = slot;
+                    }
+                }
+                if (rt->touch_down) {
+                    rt->drag_nx += sx * sp->sensitivity * dt_s;
+                    rt->drag_ny += sy * sp->sensitivity * dt_s;
+                    vptr_move_locked(rt->slot, rt->drag_nx * w, rt->drag_ny * h);
+                }
+            } else if (rt->touch_down) {
+                if (sp->recenter) {
+                    vptr_release_locked(rt->slot, M5_ACTION_UP);
+                    rt->touch_down = 0;
+                    rt->slot = -1;
+                    rt->drag_nx = sp->anchor_x;
+                    rt->drag_ny = sp->anchor_y;
+                }
+            }
+        }
+    }
+}
+
+static void engine_update_cursor_locked(uint32_t dt_ms, uint32_t now_ms) {
+    if (!g_profile_loaded) return;
+    if (!g_cursor_visible) {
+        if (g_cursor_pressed) cursor_release_press_locked();
+        return;
+    }
+    int sid = (int)g_profile.cursor.stick;
+    if (sid < 0 || sid >= M5_MAX_STICKS) sid = M5_STICK_LEFT;
+    float sx = g_stick_rt[sid].x;
+    float sy = g_stick_rt[sid].y;
+    float w = (float)g_cfg.width;
+    float h = (float)g_cfg.height;
+    float speed = g_profile.cursor.speed_px_per_sec;
+    int moved = 0;
+    if (dt_ms > 0 && (sx != 0.0f || sy != 0.0f)) {
+        float dt_s = (float)dt_ms / 1000.0f;
+        float nx = g_cursor_nx + (sx * speed * dt_s) / w;
+        float ny = g_cursor_ny + (sy * speed * dt_s) / h;
+        if (nx < 0.0f) nx = 0.0f;
+        if (nx > 1.0f) nx = 1.0f;
+        if (ny < 0.0f) ny = 0.0f;
+        if (ny > 1.0f) ny = 1.0f;
+        if (nx != g_cursor_nx || ny != g_cursor_ny) {
+            g_cursor_nx = nx;
+            g_cursor_ny = ny;
+            moved = 1;
+        }
+    }
+    if (g_cursor_pressed && g_vslots[M5_CURSOR_SLOT_INDEX].active) {
+        vptr_move_locked(M5_CURSOR_SLOT_INDEX, g_cursor_nx * w, g_cursor_ny * h);
+    }
+    if (g_profile.cursor.log_coords) {
+        if (!g_cursor_log_started) {
+            cursor_emit_log_locked();
+            g_cursor_log_started = 1;
+            g_cursor_last_log_ms = now_ms;
+        } else if (moved &&
+                   (uint32_t)(now_ms - g_cursor_last_log_ms) >= M5_CURSOR_LOG_INTERVAL_MS) {
+            cursor_emit_log_locked();
+            g_cursor_last_log_ms = now_ms;
+        }
+    }
+}
+
+static void engine_update_sensors_locked(uint32_t now_ms) {
+    if (!g_profile_loaded) return;
+    const m5_sensor_config_t *sc = &g_profile.sensor;
+    float smooth = sc->smoothing;
+    if (!(smooth >= 0.0f)) smooth = 0.0f;
+    if (smooth > 1.0f) smooth = 1.0f;
+    float alpha = 1.0f - smooth;
+    int64_t tick_ts = (int64_t)now_ms * 1000000LL;
+
+    if (sc->accel_enabled && !g_sensor_has_accel_override) {
+        const m5_stick_profile_t *sp = NULL;
+        int sid = -1;
+        for (int i = 0; i < M5_MAX_STICKS; i++) {
+            if (g_profile.sticks[i].mode == M5_STICK_SENSOR_ACCEL) {
+                sp = &g_profile.sticks[i];
+                sid = i;
+                break;
+            }
+        }
+        float tx = 0.0f, ty = 0.0f, tz = 9.81f;
+        if (sp && sid >= 0) {
+            float raw_x = g_stick_rt[sid].x;
+            float raw_y = g_stick_rt[sid].y;
+            float x = sp->invert_x ? -raw_x : raw_x;
+            float y = sp->invert_y ? -raw_y : raw_y;
+            float max_g = sp->max_tilt_g > 0.0f ? sp->max_tilt_g : M5_DEFAULT_MAX_TILT_G;
+            tx = x * max_g * 9.81f;
+            ty = y * max_g * 9.81f;
+            float rad = 1.0f - (raw_x * raw_x + raw_y * raw_y) * 0.5f;
+            if (rad < 0.0f) rad = 0.0f;
+            tz = sqrtf(rad) * 9.81f;
+        }
+        g_sensor_accel_target[0] = tx;
+        g_sensor_accel_target[1] = ty;
+        g_sensor_accel_target[2] = tz;
+        for (int k = 0; k < 3; k++) {
+            g_sensor_accel_out[k] += alpha * (g_sensor_accel_target[k] - g_sensor_accel_out[k]);
+        }
+        g_sensor_accel_ts_ns = tick_ts;
+    }
+
+    if (sc->gyro_enabled && !g_sensor_has_gyro_override) {
+        const m5_stick_profile_t *sp = NULL;
+        int sid = -1;
+        for (int i = 0; i < M5_MAX_STICKS; i++) {
+            if (g_profile.sticks[i].mode == M5_STICK_SENSOR_GYRO) {
+                sp = &g_profile.sticks[i];
+                sid = i;
+                break;
+            }
+        }
+        float tx = 0.0f, ty = 0.0f, tz = 0.0f;
+        if (sp && sid >= 0) {
+            float x = g_stick_rt[sid].x;
+            float y = g_stick_rt[sid].y;
+            if (sp->invert_x) x = -x;
+            if (sp->invert_y) y = -y;
+            float max_rad = sp->max_rad_s > 0.0f ? sp->max_rad_s : M5_DEFAULT_MAX_RAD_S;
+            tx = x * max_rad;
+            ty = y * max_rad;
+            tz = 0.0f;
+        }
+        g_sensor_gyro_target[0] = tx;
+        g_sensor_gyro_target[1] = ty;
+        g_sensor_gyro_target[2] = tz;
+        for (int k = 0; k < 3; k++) {
+            g_sensor_gyro_out[k] += alpha * (g_sensor_gyro_target[k] - g_sensor_gyro_out[k]);
+        }
+        g_sensor_gyro_ts_ns = tick_ts;
+    }
+}
+
+static void engine_on_focus_lost_locked(void) {
+    for (int slot = 0; slot < M5_VIRT_POINTER_SLOTS; slot++) {
+        g_vslots[slot].active = 0;
+        g_vslots[slot].owner = M5_VOWNER_NONE;
+        g_vslots[slot].owner_id = 0;
+    }
+    memset(g_swipes, 0, sizeof(g_swipes));
+    for (int si = 0; si < M5_MAX_STICKS; si++) {
+        g_stick_rt[si].touch_down = 0;
+        g_stick_rt[si].slot = -1;
+    }
+    g_cursor_pressed = 0;
+    if (g_cursor_back_down) {
+        push_key_locked(1, M5_SOURCE_GAMEPAD | M5_SOURCE_KEYBOARD,
+                        M5_ACTION_UP, M5_KEYCODE_BACK, 0);
+        g_cursor_back_down = 0;
+    }
+    for (int b = 0; b < M5_BTN_COUNT; b++) {
+        m5_btn_state_t *st = &g_button_state[b];
+        if (st->pressed &&
+            (st->binding.action == M5_BIND_KEY ||
+             st->binding.action == M5_BIND_PASSTHROUGH) && st->keycode_emitted != 0) {
+            push_key_locked(1, st->key_source ? st->key_source : (M5_SOURCE_GAMEPAD | M5_SOURCE_KEYBOARD),
+                            M5_ACTION_UP, st->keycode_emitted, 0);
+        }
+        st->pressed = 0;
+        st->binding.action = M5_BIND_NONE;
+        st->binding.keycode = 0;
+        st->keycode_emitted = 0;
+        st->touch_slot = -1;
+    }
+    /* Drop transient layer state so focus loss cannot leave a held layer wedged. */
+    memset(g_layer_hold_count, 0, sizeof(g_layer_hold_count));
+    memset(g_layer_toggled, 0, sizeof(g_layer_toggled));
+    memset(g_layer_active, 0, sizeof(g_layer_active));
+    if (g_profile_loaded && g_profile.layer_count > 0) g_layer_active[0] = 1;
+}
+
+/* ---------------- Public name parsers ---------------- */
+
+static int parse_button_name_token(const char *name, m5_button_id_t *out) {
+    if (!name || !out) return -1;
+    const char *p = name;
+    while (*p && isspace((unsigned char)*p)) p++;
+    const char *end = p + strlen(p);
+    while (end > p && isspace((unsigned char)end[-1])) end--;
+    size_t len = (size_t)(end - p);
+    if (len == 0 || len >= 32) return -1;
+    char buf[32];
+    for (size_t i = 0; i < len; i++) {
+        buf[i] = (char)tolower((unsigned char)p[i]);
+    }
+    buf[len] = '\0';
+    static const struct {
+        const char *name;
+        m5_button_id_t id;
+    } kNames[] = {
+        {"a", M5_BTN_A},
+        {"b", M5_BTN_B},
+        {"x", M5_BTN_X},
+        {"y", M5_BTN_Y},
+        {"l1", M5_BTN_L1},
+        {"r1", M5_BTN_R1},
+        {"l2", M5_BTN_L2},
+        {"r2", M5_BTN_R2},
+        {"l3", M5_BTN_L3},
+        {"r3", M5_BTN_R3},
+        {"start", M5_BTN_START},
+        {"select", M5_BTN_SELECT},
+        {"guide", M5_BTN_GUIDE},
+        {"up", M5_BTN_UP},
+        {"down", M5_BTN_DOWN},
+        {"left", M5_BTN_LEFT},
+        {"right", M5_BTN_RIGHT},
+        {"back", M5_BTN_BACK},
+        {"dpad_up", M5_BTN_UP},
+        {"dpad_down", M5_BTN_DOWN},
+        {"dpad_left", M5_BTN_LEFT},
+        {"dpad_right", M5_BTN_RIGHT},
+    };
+    for (size_t i = 0; i < sizeof(kNames) / sizeof(kNames[0]); i++) {
+        if (strcmp(buf, kNames[i].name) == 0) {
+            *out = kNames[i].id;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+m5_button_id_t m5_button_from_name(const char *name) {
+    m5_button_id_t id = M5_BTN_NONE;
+    if (parse_button_name_token(name, &id) != 0) return M5_BTN_NONE;
+    return id;
+}
+
+int m5_hotkey_parse(const char *spec, m5_button_id_t *out_btn, m5_button_id_t *out_chord_btn) {
+    if (out_btn) *out_btn = M5_BTN_NONE;
+    if (out_chord_btn) *out_chord_btn = M5_BTN_NONE;
+    if (!spec) return -1;
+    size_t slen = strlen(spec);
+    if (slen == 0 || slen >= 96) return -1;
+    char buf[96];
+    memcpy(buf, spec, slen + 1);
+    /* Reject more than one '+'. */
+    char *first_plus = strchr(buf, '+');
+    if (first_plus && strchr(first_plus + 1, '+')) return -1;
+    if (first_plus) {
+        *first_plus = '\0';
+        m5_button_id_t a = m5_button_from_name(buf);
+        m5_button_id_t b = m5_button_from_name(first_plus + 1);
+        if (a == M5_BTN_NONE || b == M5_BTN_NONE) return -1;
+        if (a == b) return -1;
+        if (out_btn) *out_btn = a;
+        if (out_chord_btn) *out_chord_btn = b;
+        return 0;
+    }
+    m5_button_id_t a = m5_button_from_name(buf);
+    if (a == M5_BTN_NONE) return -1;
+    if (out_btn) *out_btn = a;
+    return 0;
+}
+
 static void handle_controller_button(const SDL_ControllerButtonEvent *e, int *out_quit) {
     int pressed = (e->state == SDL_PRESSED) ? 1 : 0;
     int action = pressed ? M5_ACTION_DOWN : M5_ACTION_UP;
     int dpad_idx = -1;
     int kc = map_sdl_controller_button(e->button, &dpad_idx);
+    m5_button_id_t logical = map_sdl_controller_button_id(e->button);
 
     pthread_mutex_lock(&g_in_mtx);
     if (e->button == SDL_CONTROLLER_BUTTON_START) g_btn_start_held = pressed;
@@ -389,12 +1437,11 @@ static void handle_controller_button(const SDL_ControllerButtonEvent *e, int *ou
         if (out_quit) *out_quit = 1;
     }
 
-    if (kc != 0) {
+    if (logical != M5_BTN_NONE) {
+        engine_handle_button_locked(logical, pressed, kc,
+                                    M5_SOURCE_GAMEPAD | M5_SOURCE_KEYBOARD, dpad_idx);
+    } else if (kc != 0) {
         push_key_locked(1, M5_SOURCE_GAMEPAD | M5_SOURCE_KEYBOARD, action, kc, 0);
-    }
-    if (dpad_idx >= 0) {
-        g_dpad_dir[dpad_idx] = pressed;
-        update_hat_axes_locked(1);
     }
     pthread_mutex_unlock(&g_in_mtx);
 }
@@ -411,6 +1458,8 @@ static void handle_controller_axis(const SDL_ControllerAxisEvent *e) {
     switch (e->axis) {
         case SDL_CONTROLLER_AXIS_LEFTX: {
             float v = apply_deadzone(raw, dz);
+            g_stick_rt[M5_STICK_LEFT].x = v;
+            if (stick_mode_locked(M5_STICK_LEFT) != M5_STICK_PASSTHROUGH) break;
             if ((v == 0.0f && g_axes[M5_AXIS_X] != 0.0f) || fabsf(v - g_axes[M5_AXIS_X]) > 1e-3f) {
                 g_axes[M5_AXIS_X] = v;
                 push_joy_motion_locked(1);
@@ -419,6 +1468,8 @@ static void handle_controller_axis(const SDL_ControllerAxisEvent *e) {
         }
         case SDL_CONTROLLER_AXIS_LEFTY: {
             float v = apply_deadzone(raw, dz);
+            g_stick_rt[M5_STICK_LEFT].y = v;
+            if (stick_mode_locked(M5_STICK_LEFT) != M5_STICK_PASSTHROUGH) break;
             if ((v == 0.0f && g_axes[M5_AXIS_Y] != 0.0f) || fabsf(v - g_axes[M5_AXIS_Y]) > 1e-3f) {
                 g_axes[M5_AXIS_Y] = v;
                 push_joy_motion_locked(1);
@@ -427,6 +1478,8 @@ static void handle_controller_axis(const SDL_ControllerAxisEvent *e) {
         }
         case SDL_CONTROLLER_AXIS_RIGHTX: {
             float v = apply_deadzone(raw, dz);
+            g_stick_rt[M5_STICK_RIGHT].x = v;
+            if (stick_mode_locked(M5_STICK_RIGHT) != M5_STICK_PASSTHROUGH) break;
             int axis = (g_cfg.right_stick_mode == M5_RSTICK_RX_RY) ? M5_AXIS_RX : M5_AXIS_Z;
             if ((v == 0.0f && g_axes[axis] != 0.0f) || fabsf(v - g_axes[axis]) > 1e-3f) {
                 g_axes[axis] = v;
@@ -436,6 +1489,8 @@ static void handle_controller_axis(const SDL_ControllerAxisEvent *e) {
         }
         case SDL_CONTROLLER_AXIS_RIGHTY: {
             float v = apply_deadzone(raw, dz);
+            g_stick_rt[M5_STICK_RIGHT].y = v;
+            if (stick_mode_locked(M5_STICK_RIGHT) != M5_STICK_PASSTHROUGH) break;
             int axis = (g_cfg.right_stick_mode == M5_RSTICK_RX_RY) ? M5_AXIS_RY : M5_AXIS_RZ;
             if ((v == 0.0f && g_axes[axis] != 0.0f) || fabsf(v - g_axes[axis]) > 1e-3f) {
                 g_axes[axis] = v;
@@ -454,10 +1509,12 @@ static void handle_controller_axis(const SDL_ControllerAxisEvent *e) {
             }
             if (!g_l2_digital && trig >= 0.5f) {
                 g_l2_digital = 1;
-                push_key_locked(1, M5_SOURCE_GAMEPAD, M5_ACTION_DOWN, M5_KEYCODE_BUTTON_L2, 0);
+                engine_handle_button_locked(M5_BTN_L2, 1, M5_KEYCODE_BUTTON_L2,
+                                            M5_SOURCE_GAMEPAD, -1);
             } else if (g_l2_digital && trig < 0.3f) {
                 g_l2_digital = 0;
-                push_key_locked(1, M5_SOURCE_GAMEPAD, M5_ACTION_UP, M5_KEYCODE_BUTTON_L2, 0);
+                engine_handle_button_locked(M5_BTN_L2, 0, M5_KEYCODE_BUTTON_L2,
+                                            M5_SOURCE_GAMEPAD, -1);
             }
             break;
         }
@@ -472,10 +1529,12 @@ static void handle_controller_axis(const SDL_ControllerAxisEvent *e) {
             }
             if (!g_r2_digital && trig >= 0.5f) {
                 g_r2_digital = 1;
-                push_key_locked(1, M5_SOURCE_GAMEPAD, M5_ACTION_DOWN, M5_KEYCODE_BUTTON_R2, 0);
+                engine_handle_button_locked(M5_BTN_R2, 1, M5_KEYCODE_BUTTON_R2,
+                                            M5_SOURCE_GAMEPAD, -1);
             } else if (g_r2_digital && trig < 0.3f) {
                 g_r2_digital = 0;
-                push_key_locked(1, M5_SOURCE_GAMEPAD, M5_ACTION_UP, M5_KEYCODE_BUTTON_R2, 0);
+                engine_handle_button_locked(M5_BTN_R2, 0, M5_KEYCODE_BUTTON_R2,
+                                            M5_SOURCE_GAMEPAD, -1);
             }
             break;
         }
@@ -527,9 +1586,15 @@ static void handle_keyboard_event(const SDL_KeyboardEvent *e, int *out_quit) {
     pthread_mutex_lock(&g_in_mtx);
     if (wasd_idx >= 0) {
         g_kb_wasd[wasd_idx] = pressed;
-        g_axes[M5_AXIS_X] = (float)(g_kb_wasd[3] - g_kb_wasd[2]);
-        g_axes[M5_AXIS_Y] = (float)(g_kb_wasd[1] - g_kb_wasd[0]);
-        push_joy_motion_locked(1);
+        float nx = (float)(g_kb_wasd[3] - g_kb_wasd[2]);
+        float ny = (float)(g_kb_wasd[1] - g_kb_wasd[0]);
+        g_stick_rt[M5_STICK_LEFT].x = nx;
+        g_stick_rt[M5_STICK_LEFT].y = ny;
+        if (stick_mode_locked(M5_STICK_LEFT) == M5_STICK_PASSTHROUGH) {
+            g_axes[M5_AXIS_X] = nx;
+            g_axes[M5_AXIS_Y] = ny;
+            push_joy_motion_locked(1);
+        }
     } else if (kc != 0) {
         push_key_locked(1, M5_SOURCE_GAMEPAD | M5_SOURCE_KEYBOARD, action, kc, 0);
     }
@@ -608,6 +1673,8 @@ int m5_input_init(const m5_input_config_t *cfg) {
     g_focus_pending = 0;
     g_focus_value = 1;
     memset(&g_stats, 0, sizeof(g_stats));
+    engine_reset_state_locked(cfg ? cfg->control_profile : NULL);
+    g_q_head = g_q_tail = g_q_count = 0;
     pthread_mutex_unlock(&g_in_mtx);
 
     if (enable_sdl) {
@@ -653,6 +1720,7 @@ void m5_input_shutdown(void) {
         g_ctrl_ids[i] = -1;
     }
     g_ctrl_count = 0;
+    engine_reset_state_locked(NULL);
     memset(g_touches, 0, sizeof(g_touches));
     g_touch_count = 0;
     g_q_head = g_q_tail = g_q_count = 0;
@@ -710,6 +1778,7 @@ void m5_input_poll_sdl_events(int *out_quit_requested) {
                             g_touch_count = 0;
                         }
                         g_mouse_down = 0;
+                        engine_on_focus_lost_locked();
                     }
                     pthread_mutex_unlock(&g_in_mtx);
                 }
@@ -792,6 +1861,9 @@ void m5_input_poll_sdl_events(int *out_quit_requested) {
                 break;
         }
     }
+
+    /* Advance profile timers (swipes, sticks, cursor) once per poll. */
+    m5_input_tick((uint32_t)SDL_GetTicks());
 }
 
 int m5_input_pop_event(m2_input_event_t *out_ev) {
@@ -848,8 +1920,40 @@ void m5_input_push_key(int device_id, int source, int action, int keycode, int m
 void m5_input_push_joy_axis(int device_id, int axis, float value) {
     if (axis < 0 || axis >= M2_INPUT_MAX_AXES) return;
     pthread_mutex_lock(&g_in_mtx);
-    g_axes[axis] = value;
-    push_joy_motion_locked(device_id);
+    int sid = -1;
+    int coord = 0;
+    if (axis == M5_AXIS_X) {
+        sid = M5_STICK_LEFT;
+        coord = 0;
+    } else if (axis == M5_AXIS_Y) {
+        sid = M5_STICK_LEFT;
+        coord = 1;
+    } else if (g_cfg.right_stick_mode == M5_RSTICK_RX_RY) {
+        if (axis == M5_AXIS_RX) {
+            sid = M5_STICK_RIGHT;
+            coord = 0;
+        } else if (axis == M5_AXIS_RY) {
+            sid = M5_STICK_RIGHT;
+            coord = 1;
+        }
+    } else {
+        if (axis == M5_AXIS_Z) {
+            sid = M5_STICK_RIGHT;
+            coord = 0;
+        } else if (axis == M5_AXIS_RZ) {
+            sid = M5_STICK_RIGHT;
+            coord = 1;
+        }
+    }
+    if (sid >= 0) {
+        if (coord == 0) g_stick_rt[sid].x = value;
+        else g_stick_rt[sid].y = value;
+    }
+    int passthrough = (sid < 0) || (stick_mode_locked(sid) == M5_STICK_PASSTHROUGH);
+    if (passthrough) {
+        g_axes[axis] = value;
+        push_joy_motion_locked(device_id);
+    }
     pthread_mutex_unlock(&g_in_mtx);
 }
 
@@ -857,6 +1961,139 @@ void m5_input_push_touch(int action, int pointer_id, float x, float y) {
     pthread_mutex_lock(&g_in_mtx);
     push_touch_locked(action, pointer_id, x, y);
     pthread_mutex_unlock(&g_in_mtx);
+}
+
+void m5_input_push_button(m5_button_id_t btn, int pressed) {
+    if (btn < 0 || btn >= M5_BTN_COUNT) return;
+    int dpad_idx = -1;
+    int kc = logical_button_keycode(btn, &dpad_idx);
+    pthread_mutex_lock(&g_in_mtx);
+    engine_handle_button_locked(btn, pressed ? 1 : 0, kc,
+                                M5_SOURCE_GAMEPAD | M5_SOURCE_KEYBOARD, dpad_idx);
+    pthread_mutex_unlock(&g_in_mtx);
+}
+
+void m5_input_push_sensor(int sensor_type, float x, float y, float z, int64_t timestamp_ns) {
+    pthread_mutex_lock(&g_in_mtx);
+    switch (sensor_type) {
+        case M2_SENSOR_ACCELEROMETER:
+            g_sensor_override_accel[0] = x;
+            g_sensor_override_accel[1] = y;
+            g_sensor_override_accel[2] = z;
+            g_sensor_accel_target[0] = x;
+            g_sensor_accel_target[1] = y;
+            g_sensor_accel_target[2] = z;
+            g_sensor_accel_out[0] = x;
+            g_sensor_accel_out[1] = y;
+            g_sensor_accel_out[2] = z;
+            g_sensor_has_accel_override = 1;
+            g_sensor_accel_ts_ns = timestamp_ns;
+            break;
+        case M2_SENSOR_GYROSCOPE:
+            g_sensor_override_gyro[0] = x;
+            g_sensor_override_gyro[1] = y;
+            g_sensor_override_gyro[2] = z;
+            g_sensor_gyro_target[0] = x;
+            g_sensor_gyro_target[1] = y;
+            g_sensor_gyro_target[2] = z;
+            g_sensor_gyro_out[0] = x;
+            g_sensor_gyro_out[1] = y;
+            g_sensor_gyro_out[2] = z;
+            g_sensor_has_gyro_override = 1;
+            g_sensor_gyro_ts_ns = timestamp_ns;
+            break;
+        case M2_SENSOR_GRAVITY:
+            g_sensor_override_gravity[0] = x;
+            g_sensor_override_gravity[1] = y;
+            g_sensor_override_gravity[2] = z;
+            g_sensor_has_gravity_override = 1;
+            g_sensor_gravity_ts_ns = timestamp_ns;
+            break;
+        default:
+            break;
+    }
+    pthread_mutex_unlock(&g_in_mtx);
+}
+
+void m5_input_set_control_profile(const m5_control_profile_t *profile) {
+    pthread_mutex_lock(&g_in_mtx);
+    engine_reset_state_locked(profile);
+    pthread_mutex_unlock(&g_in_mtx);
+}
+
+void m5_input_tick(uint32_t now_ms) {
+    pthread_mutex_lock(&g_in_mtx);
+    if (!g_initialized) {
+        pthread_mutex_unlock(&g_in_mtx);
+        return;
+    }
+    uint32_t dt_ms = 0;
+    if (now_ms >= g_last_tick_ms) {
+        dt_ms = now_ms - g_last_tick_ms;
+        if (dt_ms > 100u) dt_ms = 100u;
+    }
+    g_last_tick_ms = now_ms;
+    if (g_profile_loaded) {
+        engine_update_sensors_locked(now_ms);
+        engine_update_sticks_locked(dt_ms);
+        engine_update_swipes_locked(dt_ms);
+        engine_update_cursor_locked(dt_ms, now_ms);
+    }
+    pthread_mutex_unlock(&g_in_mtx);
+}
+
+void m5_input_get_cursor_state(int *out_visible, float *out_norm_x, float *out_norm_y,
+                               int *out_pressed) {
+    pthread_mutex_lock(&g_in_mtx);
+    if (out_visible) *out_visible = g_cursor_visible;
+    if (out_norm_x) *out_norm_x = g_cursor_nx;
+    if (out_norm_y) *out_norm_y = g_cursor_ny;
+    if (out_pressed) *out_pressed = g_cursor_pressed;
+    pthread_mutex_unlock(&g_in_mtx);
+}
+
+int m5_input_get_sensor_sample(int sensor_type, float out_xyz[3], int64_t *out_timestamp_ns) {
+    pthread_mutex_lock(&g_in_mtx);
+    int ok = 0;
+    float vals[3] = {0.0f, 0.0f, 0.0f};
+    int64_t ts = 0;
+    int accel_avail = g_profile_loaded && g_profile.sensor.accel_enabled;
+    int gyro_avail = g_profile_loaded && g_profile.sensor.gyro_enabled;
+    switch (sensor_type) {
+        case M2_SENSOR_ACCELEROMETER:
+            if (g_sensor_has_accel_override || accel_avail) {
+                memcpy(vals, g_sensor_accel_out, sizeof(vals));
+                ts = g_sensor_accel_ts_ns;
+                ok = 1;
+            }
+            break;
+        case M2_SENSOR_GYROSCOPE:
+            if (g_sensor_has_gyro_override || gyro_avail) {
+                memcpy(vals, g_sensor_gyro_out, sizeof(vals));
+                ts = g_sensor_gyro_ts_ns;
+                ok = 1;
+            }
+            break;
+        case M2_SENSOR_GRAVITY:
+            if (g_sensor_has_gravity_override) {
+                memcpy(vals, g_sensor_override_gravity, sizeof(vals));
+                ts = g_sensor_gravity_ts_ns;
+                ok = 1;
+            } else if (g_sensor_has_accel_override || accel_avail) {
+                memcpy(vals, g_sensor_accel_out, sizeof(vals));
+                ts = g_sensor_accel_ts_ns;
+                ok = 1;
+            }
+            break;
+        default:
+            break;
+    }
+    if (ok) {
+        if (out_xyz) memcpy(out_xyz, vals, sizeof(vals));
+        if (out_timestamp_ns) *out_timestamp_ns = ts;
+    }
+    pthread_mutex_unlock(&g_in_mtx);
+    return ok;
 }
 
 int m5_input_get_controller_count(void) {

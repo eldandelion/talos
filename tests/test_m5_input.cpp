@@ -8,11 +8,13 @@
 #include "test_util.h"
 
 #include <SDL.h>
+#include <unistd.h>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 
 static jfloat read_softfp_float_a(JNIEnv *jenv, jobject obj, jmethodID mid, jvalue *args) {
     typedef uint32_t (ABI_SOFTFP *call_float_a_t)(JNIEnv *, jobject, jmethodID, jvalue *);
@@ -34,6 +36,915 @@ static float float_from_bits(uint32_t bits) {
 static void drain_events(void) {
     m2_input_event_t ev{};
     while (m5_input_pop_event(&ev) == 1) {}
+}
+
+static std::vector<m2_input_event_t> drain_event_list(void) {
+    std::vector<m2_input_event_t> out;
+    m2_input_event_t ev{};
+    while (m5_input_pop_event(&ev) == 1) out.push_back(ev);
+    return out;
+}
+
+static m5_control_profile_t make_profile_defaults(void) {
+    m5_control_profile_t p;
+    std::memset(&p, 0, sizeof(p));
+    p.cursor.hotkey_btn = M5_BTN_NONE;
+    p.cursor.hotkey_chord_btn = M5_BTN_NONE;
+    p.cursor.stick = M5_STICK_LEFT;
+    p.cursor.speed_px_per_sec = M5_DEFAULT_CURSOR_SPEED_PX;
+    for (int i = 0; i < M5_MAX_STICKS; i++) {
+        p.sticks[i].mode = M5_STICK_PASSTHROUGH;
+        p.sticks[i].max_tilt_g = M5_DEFAULT_MAX_TILT_G;
+        p.sticks[i].max_rad_s = M5_DEFAULT_MAX_RAD_S;
+    }
+    return p;
+}
+
+static void init_headless_with_profile(const m5_control_profile_t *profile) {
+    m5_input_config_t cfg{};
+    cfg.width = 480;
+    cfg.height = 320;
+    cfg.enable_sdl = 0;
+    cfg.virtual_gamepad = 1;
+    cfg.control_profile = profile;
+    TEST_CHECK(m5_input_init(&cfg) == 0);
+}
+
+static m5_button_binding_t make_binding(m5_button_id_t btn, m5_bind_action_t act) {
+    m5_button_binding_t b{};
+    b.button = btn;
+    b.action = act;
+    b.target_layer = 0;
+    return b;
+}
+
+static void add_binding(m5_layer_profile_t *layer, const m5_button_binding_t &b) {
+    TEST_CHECK(layer->button_count < M5_MAX_BINDINGS_PER_LAYER);
+    layer->buttons[layer->button_count++] = b;
+}
+
+static int g_saved_stdout_fd = -1;
+static FILE *g_capture_file = nullptr;
+
+static void begin_stdout_capture(void) {
+    std::fflush(stdout);
+    g_capture_file = std::tmpfile();
+    TEST_CHECK(g_capture_file != nullptr);
+    g_saved_stdout_fd = dup(fileno(stdout));
+    TEST_CHECK(g_saved_stdout_fd >= 0);
+    TEST_CHECK(dup2(fileno(g_capture_file), fileno(stdout)) >= 0);
+}
+
+static std::string end_stdout_capture(void) {
+    std::fflush(stdout);
+    TEST_CHECK(dup2(g_saved_stdout_fd, fileno(stdout)) >= 0);
+    close(g_saved_stdout_fd);
+    g_saved_stdout_fd = -1;
+    std::fseek(g_capture_file, 0, SEEK_END);
+    long sz = std::ftell(g_capture_file);
+    std::fseek(g_capture_file, 0, SEEK_SET);
+    std::string s;
+    if (sz > 0) {
+        s.resize((size_t)sz);
+        size_t got = std::fread(&s[0], 1, (size_t)sz, g_capture_file);
+        s.resize(got);
+    }
+    std::fclose(g_capture_file);
+    g_capture_file = nullptr;
+    return s;
+}
+
+static void test_m5_button_and_hotkey_parse(void) {
+    struct NameCase { const char *name; m5_button_id_t id; };
+    const NameCase cases[] = {
+        {"a", M5_BTN_A}, {"b", M5_BTN_B}, {"x", M5_BTN_X}, {"y", M5_BTN_Y},
+        {"l1", M5_BTN_L1}, {"r1", M5_BTN_R1}, {"l2", M5_BTN_L2}, {"r2", M5_BTN_R2},
+        {"l3", M5_BTN_L3}, {"r3", M5_BTN_R3}, {"start", M5_BTN_START},
+        {"select", M5_BTN_SELECT}, {"guide", M5_BTN_GUIDE},
+        {"up", M5_BTN_UP}, {"down", M5_BTN_DOWN}, {"left", M5_BTN_LEFT},
+        {"right", M5_BTN_RIGHT}, {"back", M5_BTN_BACK},
+        {"dpad_up", M5_BTN_UP}, {"dpad_down", M5_BTN_DOWN},
+        {"dpad_left", M5_BTN_LEFT}, {"dpad_right", M5_BTN_RIGHT},
+        {"A", M5_BTN_A}, {"L1", M5_BTN_L1}, {"DPAD_UP", M5_BTN_UP},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        TEST_CHECK(m5_button_from_name(cases[i].name) == cases[i].id);
+    }
+    TEST_CHECK(m5_button_from_name("banana") == M5_BTN_NONE);
+    TEST_CHECK(m5_button_from_name("") == M5_BTN_NONE);
+    TEST_CHECK(m5_button_from_name(nullptr) == M5_BTN_NONE);
+
+    m5_button_id_t first = M5_BTN_A, chord = M5_BTN_A;
+    TEST_CHECK(m5_hotkey_parse("l3", &first, &chord) == 0);
+    TEST_CHECK(first == M5_BTN_L3 && chord == M5_BTN_NONE);
+    TEST_CHECK(m5_hotkey_parse("select+x", &first, &chord) == 0);
+    TEST_CHECK(first == M5_BTN_SELECT && chord == M5_BTN_X);
+    TEST_CHECK(m5_hotkey_parse("  dpad_left + y ", &first, &chord) == 0);
+    TEST_CHECK(first == M5_BTN_LEFT && chord == M5_BTN_Y);
+    TEST_CHECK(m5_hotkey_parse("a+", &first, &chord) != 0);
+    TEST_CHECK(m5_hotkey_parse("+a", &first, &chord) != 0);
+    TEST_CHECK(m5_hotkey_parse("a+b+c", &first, &chord) != 0);
+    TEST_CHECK(m5_hotkey_parse("a++b", &first, &chord) != 0);
+    TEST_CHECK(m5_hotkey_parse("banana", &first, &chord) != 0);
+    TEST_CHECK(m5_hotkey_parse("", &first, &chord) != 0);
+    TEST_CHECK(m5_hotkey_parse(nullptr, &first, &chord) != 0);
+    TEST_CHECK(m5_hotkey_parse("l3", nullptr, nullptr) == 0);
+    std::printf("[PASS] test_m5_button_and_hotkey_parse\n");
+}
+
+static void test_m5_control_layers_and_stuck_cleanup(void) {
+    m5_control_profile_t prof = make_profile_defaults();
+    prof.layer_count = 3;
+    std::strncpy(prof.layers[0].name, "base", M5_LAYER_NAME_MAX - 1);
+    std::strncpy(prof.layers[1].name, "aim", M5_LAYER_NAME_MAX - 1);
+    std::strncpy(prof.layers[2].name, "alt", M5_LAYER_NAME_MAX - 1);
+
+    m5_button_binding_t b = make_binding(M5_BTN_A, M5_BIND_TOUCH);
+    b.norm_x = 0.2f; b.norm_y = 0.8f;
+    add_binding(&prof.layers[0], b);
+    b = make_binding(M5_BTN_B, M5_BIND_KEY);
+    b.keycode = 66;
+    add_binding(&prof.layers[0], b);
+    b = make_binding(M5_BTN_Y, M5_BIND_LAYER_HOLD);
+    b.target_layer = 1;
+    add_binding(&prof.layers[0], b);
+    b = make_binding(M5_BTN_SELECT, M5_BIND_LAYER_TOGGLE);
+    b.target_layer = 2;
+    add_binding(&prof.layers[0], b);
+    b = make_binding(M5_BTN_R1, M5_BIND_TOUCH);
+    b.norm_x = 0.7f; b.norm_y = 0.7f;
+    add_binding(&prof.layers[0], b);
+
+    prof.layers[1].suppress_unmapped = 1;
+    b = make_binding(M5_BTN_A, M5_BIND_BLOCK);
+    add_binding(&prof.layers[1], b);
+    b = make_binding(M5_BTN_L1, M5_BIND_TOUCH);
+    b.norm_x = 0.4f; b.norm_y = 0.4f;
+    add_binding(&prof.layers[1], b);
+    b = make_binding(M5_BTN_X, M5_BIND_KEY);
+    b.keycode = 99;
+    add_binding(&prof.layers[1], b);
+
+    b = make_binding(M5_BTN_A, M5_BIND_TOUCH);
+    b.norm_x = 0.6f; b.norm_y = 0.4f;
+    add_binding(&prof.layers[2], b);
+    b = make_binding(M5_BTN_B, M5_BIND_KEY);
+    b.keycode = 62;
+    add_binding(&prof.layers[2], b);
+
+    init_headless_with_profile(&prof);
+    /* Profile must have been copied by value. */
+    std::memset(&prof, 0, sizeof(prof));
+    drain_events();
+
+    /* Base layer touch binding */
+    m5_input_push_button(M5_BTN_A, 1);
+    m2_input_event_t ev{};
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_MOTION && (ev.source & M5_SOURCE_TOUCHSCREEN));
+    TEST_CHECK(ev.action == M5_ACTION_DOWN && ev.pointer_count == 1);
+    TEST_CHECK(ev.pointer_ids[0] == M5_VIRT_POINTER_ID_BASE);
+    TEST_CHECK(std::fabs(ev.x[0] - 96.0f) < 1e-3f && std::fabs(ev.y[0] - 256.0f) < 1e-3f);
+    m5_input_push_button(M5_BTN_A, 0);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_MOTION && ev.action == M5_ACTION_UP &&
+               ev.pointer_count == 1 && ev.pointer_ids[0] == M5_VIRT_POINTER_ID_BASE);
+    TEST_CHECK(m5_input_pop_event(&ev) == 0);
+
+    /* Base layer key binding */
+    m5_input_push_button(M5_BTN_B, 1);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_KEY && ev.action == M5_ACTION_DOWN && ev.keycode == 66);
+    m5_input_push_button(M5_BTN_B, 0);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_KEY && ev.action == M5_ACTION_UP && ev.keycode == 66);
+    TEST_CHECK(m5_input_pop_event(&ev) == 0);
+
+    /* Layer hold cleanup: activating aim releases active virtual touch */
+    m5_input_push_button(M5_BTN_A, 1);
+    drain_events();
+    m5_input_push_button(M5_BTN_Y, 1);
+    {
+        std::vector<m2_input_event_t> evs = drain_event_list();
+        int ups = 0;
+        for (size_t i = 0; i < evs.size(); i++) {
+            if (evs[i].type == M2_INPUT_MOTION &&
+                (evs[i].action & M5_ACTION_MASK) == M5_ACTION_UP) {
+                ups++;
+                TEST_CHECK(evs[i].pointer_ids[0] == M5_VIRT_POINTER_ID_BASE);
+            }
+        }
+        TEST_CHECK(ups == 1);
+    }
+    /* Still-held A is swallowed by aim layer block and does not re-press on release */
+    m5_input_push_button(M5_BTN_A, 0);
+    TEST_CHECK(m5_input_pop_event(&ev) == 0);
+    m5_input_push_button(M5_BTN_A, 1);
+    TEST_CHECK(m5_input_pop_event(&ev) == 0);
+    m5_input_push_button(M5_BTN_A, 0);
+    /* Unmapped button swallowed due to suppress_unmapped */
+    m5_input_push_button(M5_BTN_R2, 1);
+    TEST_CHECK(m5_input_pop_event(&ev) == 0);
+    m5_input_push_button(M5_BTN_R2, 0);
+    /* Base binding still visible through aim layer (B=key 66) */
+    m5_input_push_button(M5_BTN_B, 1);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_KEY && ev.keycode == 66 && ev.action == M5_ACTION_DOWN);
+    m5_input_push_button(M5_BTN_B, 0);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_KEY && ev.keycode == 66 && ev.action == M5_ACTION_UP);
+
+    /* Layer-specific touch binding succeeds while aim held */
+    m5_input_push_button(M5_BTN_L1, 1);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_MOTION &&
+               (ev.action & M5_ACTION_MASK) == M5_ACTION_DOWN);
+    TEST_CHECK(std::fabs(ev.x[0] - 192.0f) < 1e-3f && std::fabs(ev.y[0] - 128.0f) < 1e-3f);
+    /* Releasing the hold layer releases layer touch even though L1 is still held */
+    m5_input_push_button(M5_BTN_Y, 0);
+    {
+        std::vector<m2_input_event_t> evs = drain_event_list();
+        int ups = 0;
+        for (size_t i = 0; i < evs.size(); i++) {
+            if (evs[i].type == M2_INPUT_MOTION &&
+                (evs[i].action & M5_ACTION_MASK) == M5_ACTION_UP) {
+                ups++;
+            }
+        }
+        TEST_CHECK(ups == 1);
+    }
+    m5_input_push_button(M5_BTN_L1, 0);
+    TEST_CHECK(m5_input_pop_event(&ev) == 0);
+
+    /* Layer toggle override + multi-pointer cleanup */
+    m5_input_push_button(M5_BTN_A, 1);
+    m5_input_push_button(M5_BTN_R1, 1);
+    {
+        std::vector<m2_input_event_t> evs = drain_event_list();
+        TEST_CHECK(evs.size() == 2);
+        TEST_CHECK(evs[0].type == M2_INPUT_MOTION &&
+                   (evs[0].action & M5_ACTION_MASK) == M5_ACTION_DOWN);
+        TEST_CHECK(evs[1].type == M2_INPUT_MOTION &&
+                   (evs[1].action & M5_ACTION_MASK) == M5_ACTION_POINTER_DOWN);
+    }
+    m5_input_push_button(M5_BTN_SELECT, 1);
+    {
+        std::vector<m2_input_event_t> evs = drain_event_list();
+        int pressed_ids = 0;
+        for (size_t i = 0; i < evs.size(); i++) {
+            if (evs[i].type == M2_INPUT_MOTION) {
+                int masked = evs[i].action & M5_ACTION_MASK;
+                if (masked == M5_ACTION_POINTER_UP || masked == M5_ACTION_UP) {
+                    pressed_ids += evs[i].pointer_count;
+                }
+            }
+        }
+        TEST_CHECK(!evs.empty());
+        TEST_CHECK(pressed_ids >= 2);
+    }
+    m5_input_push_button(M5_BTN_SELECT, 0);
+    m5_input_push_button(M5_BTN_A, 0);
+    m5_input_push_button(M5_BTN_R1, 0);
+    drain_events();
+    /* Virtual table is clean: a fresh physical touch is the only active pointer */
+    m5_input_push_touch(M5_ACTION_DOWN, 1, 10.0f, 10.0f);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.pointer_count == 1 && ev.pointer_ids[0] == 1);
+    m5_input_push_touch(M5_ACTION_UP, 1, 10.0f, 10.0f);
+    drain_events();
+
+    /* Alt layer override coordinates: toggle alt off then back on */
+    m5_input_push_button(M5_BTN_SELECT, 1);
+    m5_input_push_button(M5_BTN_SELECT, 0);
+    m5_input_push_button(M5_BTN_SELECT, 1);
+    m5_input_push_button(M5_BTN_SELECT, 0);
+    m5_input_push_button(M5_BTN_A, 1);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_MOTION &&
+               (ev.action & M5_ACTION_MASK) == M5_ACTION_DOWN);
+    TEST_CHECK(std::fabs(ev.x[0] - 288.0f) < 1e-3f && std::fabs(ev.y[0] - 128.0f) < 1e-3f);
+
+    /* Profile replace releases active virtual touch and clears layers */
+    m5_input_set_control_profile(nullptr);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_MOTION &&
+               (ev.action & M5_ACTION_MASK) == M5_ACTION_UP);
+    TEST_CHECK(m5_input_pop_event(&ev) == 0);
+    m5_input_push_button(M5_BTN_A, 0);
+    /* No profile -> passthrough A key */
+    m5_input_push_button(M5_BTN_A, 1);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_KEY && ev.keycode == M5_KEYCODE_BUTTON_A &&
+               ev.action == M5_ACTION_DOWN);
+    m5_input_push_button(M5_BTN_A, 0);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_KEY && ev.keycode == M5_KEYCODE_BUTTON_A &&
+               ev.action == M5_ACTION_UP);
+    m5_input_shutdown();
+
+    /* Focus loss clears virtual touches */
+    m5_control_profile_t focus_prof = make_profile_defaults();
+    focus_prof.layer_count = 1;
+    m5_button_binding_t fb = make_binding(M5_BTN_A, M5_BIND_TOUCH);
+    fb.norm_x = 0.2f; fb.norm_y = 0.8f;
+    add_binding(&focus_prof.layers[0], fb);
+    m5_input_config_t cfg{};
+    cfg.width = 480;
+    cfg.height = 320;
+    cfg.enable_sdl = 1;
+    cfg.virtual_gamepad = 1;
+    cfg.control_profile = &focus_prof;
+    TEST_CHECK(m5_input_init(&cfg) == 0);
+    m5_input_push_button(M5_BTN_A, 1);
+    drain_events();
+    SDL_Event fev{};
+    fev.type = SDL_WINDOWEVENT;
+    fev.window.event = SDL_WINDOWEVENT_FOCUS_LOST;
+    SDL_PushEvent(&fev);
+    int quit = 0;
+    m5_input_poll_sdl_events(&quit);
+    {
+        std::vector<m2_input_event_t> evs = drain_event_list();
+        int released = 0;
+        for (size_t i = 0; i < evs.size(); i++) {
+            if (evs[i].type == M2_INPUT_MOTION &&
+                (evs[i].action & M5_ACTION_MASK) == M5_ACTION_CANCEL) {
+                released = 1;
+            }
+        }
+        TEST_CHECK(released == 1);
+    }
+    m5_input_push_button(M5_BTN_A, 0);
+    m5_input_shutdown();
+    std::printf("[PASS] test_m5_control_layers_and_stuck_cleanup\n");
+}
+
+static void test_m5_control_button_bindings(void) {
+    m5_control_profile_t prof = make_profile_defaults();
+    prof.layer_count = 1;
+    std::strncpy(prof.layers[0].name, "base", M5_LAYER_NAME_MAX - 1);
+
+    m5_button_binding_t b = make_binding(M5_BTN_A, M5_BIND_KEY);
+    b.keycode = 66;
+    add_binding(&prof.layers[0], b);
+    add_binding(&prof.layers[0], make_binding(M5_BTN_B, M5_BIND_BLOCK));
+    b = make_binding(M5_BTN_X, M5_BIND_SWIPE);
+    b.norm_x = 0.1f; b.norm_y = 0.2f;
+    b.norm_x2 = 0.9f; b.norm_y2 = 0.8f;
+    b.duration_ms = 200;
+    add_binding(&prof.layers[0], b);
+    add_binding(&prof.layers[0], make_binding(M5_BTN_Y, M5_BIND_PASSTHROUGH));
+    b = make_binding(M5_BTN_L1, M5_BIND_TOUCH);
+    b.norm_x = 0.5f; b.norm_y = 0.5f;
+    add_binding(&prof.layers[0], b);
+    b = make_binding(M5_BTN_R1, M5_BIND_SWIPE);
+    b.norm_x = 0.5f; b.norm_y = 0.5f;
+    b.norm_x2 = 0.5f; b.norm_y2 = 0.5f;
+    b.duration_ms = 0; /* must be clamped to 1 ms */
+    add_binding(&prof.layers[0], b);
+
+    init_headless_with_profile(&prof);
+    drain_events();
+    m2_input_event_t ev{};
+
+    /* Key binding press/release */
+    m5_input_push_button(M5_BTN_A, 1);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_KEY && ev.action == M5_ACTION_DOWN && ev.keycode == 66);
+    TEST_CHECK((ev.source & M5_SOURCE_GAMEPAD) != 0);
+    m5_input_push_button(M5_BTN_A, 0);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_KEY && ev.action == M5_ACTION_UP && ev.keycode == 66);
+    TEST_CHECK(m5_input_pop_event(&ev) == 0);
+
+    /* Block binding swallows both edges */
+    m5_input_push_button(M5_BTN_B, 1);
+    m5_input_push_button(M5_BTN_B, 0);
+    TEST_CHECK(m5_input_pop_event(&ev) == 0);
+
+    /* Passthrough emits default Android keycode */
+    m5_input_push_button(M5_BTN_Y, 1);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_KEY && ev.action == M5_ACTION_DOWN &&
+               ev.keycode == M5_KEYCODE_BUTTON_Y);
+    m5_input_push_button(M5_BTN_Y, 0);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_KEY && ev.action == M5_ACTION_UP &&
+               ev.keycode == M5_KEYCODE_BUTTON_Y);
+    TEST_CHECK(m5_input_pop_event(&ev) == 0);
+
+    /* Touch binding press/release */
+    m5_input_push_button(M5_BTN_L1, 1);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_MOTION &&
+               (ev.action & M5_ACTION_MASK) == M5_ACTION_DOWN && ev.pointer_count == 1);
+    TEST_CHECK(std::fabs(ev.x[0] - 240.0f) < 1e-3f && std::fabs(ev.y[0] - 160.0f) < 1e-3f);
+    m5_input_push_button(M5_BTN_L1, 0);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_MOTION &&
+               (ev.action & M5_ACTION_MASK) == M5_ACTION_UP && ev.pointer_count == 1);
+    TEST_CHECK(m5_input_pop_event(&ev) == 0);
+
+    /* Swipe: linear movement over 200 ms then release */
+    m5_input_push_button(M5_BTN_X, 1);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_MOTION &&
+               (ev.action & M5_ACTION_MASK) == M5_ACTION_DOWN);
+    TEST_CHECK(std::fabs(ev.x[0] - 48.0f) < 1e-3f && std::fabs(ev.y[0] - 64.0f) < 1e-3f);
+    m5_input_tick(100);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_MOTION && ev.action == M5_ACTION_MOVE);
+    TEST_CHECK(std::fabs(ev.x[0] - 240.0f) < 1e-2f && std::fabs(ev.y[0] - 160.0f) < 1e-2f);
+    m5_input_tick(200);
+    {
+        std::vector<m2_input_event_t> evs = drain_event_list();
+        int saw_end = 0, saw_up = 0;
+        for (size_t i = 0; i < evs.size(); i++) {
+            if (evs[i].type != M2_INPUT_MOTION) continue;
+            int masked = evs[i].action & M5_ACTION_MASK;
+            if (masked == M5_ACTION_MOVE &&
+                std::fabs(evs[i].x[0] - 432.0f) < 1e-2f &&
+                std::fabs(evs[i].y[0] - 256.0f) < 1e-2f) {
+                saw_end = 1;
+            }
+            if (masked == M5_ACTION_UP) saw_up = 1;
+        }
+        TEST_CHECK(saw_end == 1 && saw_up == 1);
+    }
+    m5_input_push_button(M5_BTN_X, 0);
+    TEST_CHECK(m5_input_pop_event(&ev) == 0);
+    m5_input_tick(300);
+    TEST_CHECK(m5_input_pop_event(&ev) == 0);
+
+    /* Zero-duration swipe clamps to 1 ms and completes on the next tick */
+    m5_input_push_button(M5_BTN_R1, 1);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_MOTION &&
+               (ev.action & M5_ACTION_MASK) == M5_ACTION_DOWN);
+    m5_input_tick(400);
+    {
+        std::vector<m2_input_event_t> evs = drain_event_list();
+        int saw_up = 0;
+        for (size_t i = 0; i < evs.size(); i++) {
+            if (evs[i].type == M2_INPUT_MOTION &&
+                (evs[i].action & M5_ACTION_MASK) == M5_ACTION_UP) {
+                saw_up = 1;
+            }
+        }
+        TEST_CHECK(saw_up == 1);
+    }
+    m5_input_push_button(M5_BTN_R1, 0);
+    drain_events();
+
+    /* suppress_unmapped swallows unmapped buttons but keeps mapped ones */
+    m5_control_profile_t sup = make_profile_defaults();
+    sup.layer_count = 1;
+    sup.layers[0].suppress_unmapped = 1;
+    m5_button_binding_t kb = make_binding(M5_BTN_A, M5_BIND_KEY);
+    kb.keycode = 66;
+    add_binding(&sup.layers[0], kb);
+    m5_input_set_control_profile(&sup);
+    m5_input_push_button(M5_BTN_R2, 1);
+    m5_input_push_button(M5_BTN_R2, 0);
+    TEST_CHECK(m5_input_pop_event(&ev) == 0);
+    m5_input_push_button(M5_BTN_A, 1);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_KEY && ev.keycode == 66 && ev.action == M5_ACTION_DOWN);
+    m5_input_push_button(M5_BTN_A, 0);
+    drain_events();
+
+    /* Empty profile falls back to passthrough for unmapped buttons */
+    m5_control_profile_t empty = make_profile_defaults();
+    empty.layer_count = 1;
+    m5_input_set_control_profile(&empty);
+    m5_input_push_button(M5_BTN_Y, 1);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_KEY && ev.action == M5_ACTION_DOWN &&
+               ev.keycode == M5_KEYCODE_BUTTON_Y);
+    m5_input_push_button(M5_BTN_Y, 0);
+    drain_events();
+
+    m5_input_shutdown();
+    std::printf("[PASS] test_m5_control_button_bindings\n");
+}
+
+static void test_m5_control_sticks(void) {
+    m5_control_profile_t prof = make_profile_defaults();
+    prof.layer_count = 1;
+    m5_stick_profile_t &ls = prof.sticks[M5_STICK_LEFT];
+    ls.mode = M5_STICK_TOUCH_JOYSTICK;
+    ls.center_x = 0.2f; ls.center_y = 0.75f;
+    ls.radius_x = 0.12f; ls.radius_y = 0.12f;
+    ls.recenter = 1;
+    m5_stick_profile_t &rs = prof.sticks[M5_STICK_RIGHT];
+    rs.mode = M5_STICK_TOUCH_DRAG;
+    rs.anchor_x = 0.6f; rs.anchor_y = 0.5f;
+    rs.sensitivity = 1.5f;
+    rs.recenter = 1;
+
+    init_headless_with_profile(&prof);
+    drain_events();
+    m2_input_event_t ev{};
+
+    /* Touch joystick: down at center, move to center + stick*radius */
+    m5_input_push_joy_axis(1, M5_AXIS_X, 0.5f);
+    m5_input_push_joy_axis(1, M5_AXIS_Y, -0.5f);
+    TEST_CHECK(m5_input_pop_event(&ev) == 0); /* non-passthrough stick emits nothing on axis push */
+    m5_input_tick(100);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_MOTION && (ev.source & M5_SOURCE_TOUCHSCREEN));
+    TEST_CHECK((ev.action & M5_ACTION_MASK) == M5_ACTION_DOWN &&
+               ev.pointer_ids[0] >= M5_VIRT_POINTER_ID_BASE &&
+               ev.pointer_ids[0] <= M5_VIRT_POINTER_ID_MAX);
+    TEST_CHECK(std::fabs(ev.x[0] - 96.0f) < 1e-2f && std::fabs(ev.y[0] - 240.0f) < 1e-2f);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_MOTION && ev.action == M5_ACTION_MOVE);
+    TEST_CHECK(std::fabs(ev.x[0] - 124.8f) < 0.1f && std::fabs(ev.y[0] - 220.8f) < 0.1f);
+    TEST_CHECK(m5_input_pop_event(&ev) == 0);
+
+    m5_input_push_joy_axis(1, M5_AXIS_X, 0.8f);
+    m5_input_tick(200);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_MOTION && ev.action == M5_ACTION_MOVE);
+    TEST_CHECK(std::fabs(ev.x[0] - 142.08f) < 0.2f && std::fabs(ev.y[0] - 220.8f) < 0.2f);
+    m5_input_pop_event(&ev);
+
+    /* Recenter lifts virtual pointer */
+    m5_input_push_joy_axis(1, M5_AXIS_X, 0.0f);
+    m5_input_push_joy_axis(1, M5_AXIS_Y, 0.0f);
+    m5_input_tick(300);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_MOTION &&
+               (ev.action & M5_ACTION_MASK) == M5_ACTION_UP);
+    TEST_CHECK(m5_input_pop_event(&ev) == 0);
+    m5_input_tick(400);
+    TEST_CHECK(m5_input_pop_event(&ev) == 0);
+
+    /* Touch drag: relative accumulation from anchor */
+    m5_input_push_joy_axis(1, M5_AXIS_Z, 1.0f);
+    m5_input_push_joy_axis(1, M5_AXIS_RZ, 0.0f);
+    TEST_CHECK(m5_input_pop_event(&ev) == 0);
+    m5_input_tick(500);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_MOTION &&
+               (ev.action & M5_ACTION_MASK) == M5_ACTION_DOWN);
+    TEST_CHECK(std::fabs(ev.x[0] - 288.0f) < 1e-2f && std::fabs(ev.y[0] - 160.0f) < 1e-2f);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_MOTION && ev.action == M5_ACTION_MOVE);
+    TEST_CHECK(std::fabs(ev.x[0] - 360.0f) < 0.5f && std::fabs(ev.y[0] - 160.0f) < 0.5f);
+    m5_input_tick(600);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_MOTION && ev.action == M5_ACTION_MOVE);
+    TEST_CHECK(std::fabs(ev.x[0] - 432.0f) < 0.5f && std::fabs(ev.y[0] - 160.0f) < 0.5f);
+
+    /* Recenter releases and resets anchor for next deflection */
+    m5_input_push_joy_axis(1, M5_AXIS_Z, 0.0f);
+    m5_input_tick(700);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_MOTION &&
+               (ev.action & M5_ACTION_MASK) == M5_ACTION_UP);
+    m5_input_tick(800);
+    TEST_CHECK(m5_input_pop_event(&ev) == 0);
+
+    m5_input_push_joy_axis(1, M5_AXIS_Z, 0.5f);
+    m5_input_tick(900);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_MOTION &&
+               (ev.action & M5_ACTION_MASK) == M5_ACTION_DOWN);
+    TEST_CHECK(std::fabs(ev.x[0] - 288.0f) < 1e-2f);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_MOTION && ev.action == M5_ACTION_MOVE);
+    TEST_CHECK(std::fabs(ev.x[0] - 324.0f) < 0.5f);
+    m5_input_push_joy_axis(1, M5_AXIS_Z, 0.0f);
+    drain_events();
+
+    /* recenter=false keeps pointer down and continues from last position */
+    prof.sticks[M5_STICK_RIGHT].recenter = 0;
+    m5_input_set_control_profile(&prof);
+    drain_events();
+    m5_input_push_joy_axis(1, M5_AXIS_Z, 1.0f);
+    m5_input_tick(100);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK((ev.action & M5_ACTION_MASK) == M5_ACTION_DOWN);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(std::fabs(ev.x[0] - 360.0f) < 0.5f);
+    m5_input_tick(200);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(std::fabs(ev.x[0] - 432.0f) < 0.5f);
+    m5_input_push_joy_axis(1, M5_AXIS_Z, 0.0f);
+    m5_input_tick(300);
+    TEST_CHECK(m5_input_pop_event(&ev) == 0);
+    m5_input_push_joy_axis(1, M5_AXIS_Z, 1.0f);
+    m5_input_tick(400);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_MOTION && ev.action == M5_ACTION_MOVE);
+    TEST_CHECK(std::fabs(ev.x[0] - 504.0f) < 0.6f);
+
+    m5_input_shutdown();
+    std::printf("[PASS] test_m5_control_sticks\n");
+}
+
+static void test_m5_control_cursor(void) {
+    m5_control_profile_t prof = make_profile_defaults();
+    prof.layer_count = 1;
+    prof.cursor.enabled = 1;
+    prof.cursor.start_active = 0;
+    prof.cursor.hotkey_btn = M5_BTN_L3;
+    prof.cursor.hotkey_chord_btn = M5_BTN_NONE;
+    prof.cursor.stick = M5_STICK_LEFT;
+    prof.cursor.speed_px_per_sec = 240.0f;
+    prof.cursor.log_coords = 0;
+
+    init_headless_with_profile(&prof);
+    drain_events();
+    int vis = -1, pressed = -1;
+    float nx = -1.0f, ny = -1.0f;
+    m5_input_get_cursor_state(&vis, &nx, &ny, &pressed);
+    TEST_CHECK(vis == 0 && pressed == 0);
+    TEST_CHECK(std::fabs(nx - 0.5f) < 1e-5f && std::fabs(ny - 0.5f) < 1e-5f);
+
+    /* Hotkey toggles cursor visibility */
+    m5_input_push_button(M5_BTN_L3, 1);
+    m5_input_push_button(M5_BTN_L3, 0);
+    m5_input_get_cursor_state(&vis, &nx, &ny, &pressed);
+    TEST_CHECK(vis == 1);
+    TEST_CHECK(m5_input_pop_event(nullptr) == 0);
+
+    /* Cursor integration uses speed px/s and normalized coordinates */
+    m5_input_push_joy_axis(1, M5_AXIS_X, 1.0f);
+    drain_events();
+    m5_input_tick(100);
+    m5_input_get_cursor_state(&vis, &nx, &ny, &pressed);
+    TEST_CHECK(std::fabs(nx - 0.55f) < 1e-4f && std::fabs(ny - 0.5f) < 1e-4f);
+    m5_input_tick(200);
+    m5_input_get_cursor_state(&vis, &nx, &ny, &pressed);
+    TEST_CHECK(std::fabs(nx - 0.60f) < 1e-4f);
+
+    /* Clamp at [0,1] */
+    uint32_t t = 200;
+    for (int i = 0; i < 12; i++) {
+        t += 100;
+        m5_input_tick(t);
+    }
+    m5_input_get_cursor_state(&vis, &nx, &ny, &pressed);
+    TEST_CHECK(std::fabs(nx - 1.0f) < 1e-5f && vis == 1);
+
+    /* Cursor A presses/drags pointer 79; B emits BACK */
+    m5_input_push_joy_axis(1, M5_AXIS_X, 0.0f);
+    drain_events();
+    m5_input_push_button(M5_BTN_A, 1);
+    m2_input_event_t ev{};
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_MOTION && (ev.source & M5_SOURCE_TOUCHSCREEN));
+    TEST_CHECK((ev.action & M5_ACTION_MASK) == M5_ACTION_DOWN && ev.pointer_count == 1);
+    TEST_CHECK(ev.pointer_ids[0] == M5_VIRT_POINTER_ID_MAX);
+    TEST_CHECK(std::fabs(ev.x[0] - 480.0f) < 1e-3f && std::fabs(ev.y[0] - 160.0f) < 1e-3f);
+    m5_input_get_cursor_state(&vis, &nx, &ny, &pressed);
+    TEST_CHECK(pressed == 1);
+    m5_input_push_joy_axis(1, M5_AXIS_Y, 1.0f);
+    drain_events();
+    t += 100;
+    m5_input_tick(t);
+    m5_input_get_cursor_state(&vis, &nx, &ny, &pressed);
+    TEST_CHECK(std::fabs(ny - 0.575f) < 1e-4f);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_MOTION && ev.action == M5_ACTION_MOVE);
+    TEST_CHECK(ev.pointer_ids[0] == M5_VIRT_POINTER_ID_MAX);
+    TEST_CHECK(std::fabs(ev.y[0] - 0.575f * 320.0f) < 1e-2f);
+    m5_input_push_button(M5_BTN_A, 0);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_MOTION &&
+               (ev.action & M5_ACTION_MASK) == M5_ACTION_UP);
+    TEST_CHECK(ev.pointer_ids[0] == M5_VIRT_POINTER_ID_MAX);
+    m5_input_get_cursor_state(&vis, &nx, &ny, &pressed);
+    TEST_CHECK(pressed == 0);
+
+    m5_input_push_button(M5_BTN_B, 1);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_KEY && ev.action == M5_ACTION_DOWN &&
+               ev.keycode == M5_KEYCODE_BACK);
+    m5_input_push_button(M5_BTN_B, 0);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.type == M2_INPUT_KEY && ev.action == M5_ACTION_UP &&
+               ev.keycode == M5_KEYCODE_BACK);
+
+    /* Toggle off prevents movement */
+    m5_input_push_button(M5_BTN_L3, 1);
+    m5_input_push_button(M5_BTN_L3, 0);
+    m5_input_get_cursor_state(&vis, &nx, &ny, &pressed);
+    TEST_CHECK(vis == 0);
+    m5_input_push_joy_axis(1, M5_AXIS_X, 1.0f);
+    drain_events();
+    t += 100;
+    m5_input_tick(t);
+    float nx_off = 0.0f, ny_off = 0.0f;
+    m5_input_get_cursor_state(&vis, &nx_off, &ny_off, &pressed);
+    TEST_CHECK(std::fabs(ny_off - 0.575f) < 1e-4f);
+    m5_input_push_joy_axis(1, M5_AXIS_X, 0.0f);
+    m5_input_push_joy_axis(1, M5_AXIS_Y, 0.0f);
+    m5_input_push_button(M5_BTN_A, 0);
+    m5_input_shutdown();
+
+    /* Chord hotkey */
+    m5_control_profile_t chord_prof = make_profile_defaults();
+    chord_prof.layer_count = 1;
+    chord_prof.cursor.enabled = 1;
+    chord_prof.cursor.hotkey_btn = M5_BTN_SELECT;
+    chord_prof.cursor.hotkey_chord_btn = M5_BTN_X;
+    init_headless_with_profile(&chord_prof);
+    drain_events();
+    m5_input_push_button(M5_BTN_SELECT, 1);
+    m5_input_push_button(M5_BTN_X, 1);
+    m5_input_get_cursor_state(&vis, &nx, &ny, &pressed);
+    TEST_CHECK(vis == 1);
+    m5_input_push_button(M5_BTN_SELECT, 0);
+    m5_input_push_button(M5_BTN_X, 0);
+    m5_input_get_cursor_state(&vis, &nx, &ny, &pressed);
+    TEST_CHECK(vis == 1);
+    m5_input_push_button(M5_BTN_SELECT, 1);
+    m5_input_push_button(M5_BTN_X, 1);
+    m5_input_get_cursor_state(&vis, &nx, &ny, &pressed);
+    TEST_CHECK(vis == 0);
+    m5_input_push_button(M5_BTN_SELECT, 0);
+    m5_input_push_button(M5_BTN_X, 0);
+    m5_input_shutdown();
+
+    /* start_active + throttled log line */
+    m5_control_profile_t log_prof = make_profile_defaults();
+    log_prof.layer_count = 1;
+    log_prof.cursor.enabled = 1;
+    log_prof.cursor.start_active = 1;
+    log_prof.cursor.log_coords = 1;
+    log_prof.cursor.speed_px_per_sec = 240.0f;
+    log_prof.cursor.stick = M5_STICK_LEFT;
+    init_headless_with_profile(&log_prof);
+    drain_events();
+    begin_stdout_capture();
+    m5_input_tick(100);
+    std::string captured = end_stdout_capture();
+    TEST_CHECK(captured.find("[M5-CURSOR] x=") != std::string::npos);
+    TEST_CHECK(captured.find("x=0.500") != std::string::npos);
+    TEST_CHECK(captured.find("y=0.500") != std::string::npos);
+    m5_input_shutdown();
+
+    std::printf("[PASS] test_m5_control_cursor\n");
+}
+
+static void test_m5_control_sensors(void) {
+    m5_control_profile_t prof = make_profile_defaults();
+    prof.layer_count = 1;
+    prof.sensor.accel_enabled = 1;
+    prof.sensor.gyro_enabled = 1;
+    prof.sensor.smoothing = 0.0f;
+    prof.sticks[M5_STICK_LEFT].mode = M5_STICK_SENSOR_ACCEL;
+    prof.sticks[M5_STICK_LEFT].max_tilt_g = 1.0f;
+    prof.sticks[M5_STICK_RIGHT].mode = M5_STICK_SENSOR_GYRO;
+    prof.sticks[M5_STICK_RIGHT].max_rad_s = 2.0f;
+    prof.sticks[M5_STICK_RIGHT].invert_x = 1;
+    prof.sticks[M5_STICK_RIGHT].invert_y = 0;
+
+    init_headless_with_profile(&prof);
+    drain_events();
+
+    float xyz[3] = {99.0f, 99.0f, 99.0f};
+    int64_t ts = -1;
+    TEST_CHECK(m5_input_get_sensor_sample(M2_SENSOR_ACCELEROMETER, xyz, &ts) == 1);
+    TEST_CHECK(std::fabs(xyz[0]) < 1e-4f && std::fabs(xyz[1]) < 1e-4f &&
+               std::fabs(xyz[2] - 9.81f) < 1e-3f);
+
+    m5_input_push_joy_axis(1, M5_AXIS_X, 0.5f);
+    m5_input_push_joy_axis(1, M5_AXIS_Y, 0.25f);
+    m5_input_push_joy_axis(1, M5_AXIS_Z, 0.5f);
+    m5_input_push_joy_axis(1, M5_AXIS_RZ, 0.25f);
+    TEST_CHECK(m5_input_pop_event(nullptr) == 0); /* sensor-mode sticks do not emit joystick events */
+    m5_input_tick(100);
+
+    TEST_CHECK(m5_input_get_sensor_sample(M2_SENSOR_ACCELEROMETER, xyz, &ts) == 1);
+    float exp_ax = 0.5f * 9.81f;
+    float exp_ay = 0.25f * 9.81f;
+    float exp_az = std::sqrt(0.84375f) * 9.81f;
+    TEST_CHECK(std::fabs(xyz[0] - exp_ax) < 1e-3f);
+    TEST_CHECK(std::fabs(xyz[1] - exp_ay) < 1e-3f);
+    TEST_CHECK(std::fabs(xyz[2] - exp_az) < 1e-3f);
+
+    float gxyz[3] = {99.0f, 99.0f, 99.0f};
+    TEST_CHECK(m5_input_get_sensor_sample(M2_SENSOR_GRAVITY, gxyz, &ts) == 1);
+    TEST_CHECK(std::fabs(gxyz[0] - exp_ax) < 1e-3f &&
+               std::fabs(gxyz[1] - exp_ay) < 1e-3f &&
+               std::fabs(gxyz[2] - exp_az) < 1e-3f);
+
+    TEST_CHECK(m5_input_get_sensor_sample(M2_SENSOR_GYROSCOPE, xyz, &ts) == 1);
+    TEST_CHECK(std::fabs(xyz[0] - (-1.0f)) < 1e-4f); /* invert_x * 0.5 * 2.0 */
+    TEST_CHECK(std::fabs(xyz[1] - 0.5f) < 1e-4f);    /* 0.25 * 2.0 */
+    TEST_CHECK(std::fabs(xyz[2]) < 1e-4f);
+    TEST_CHECK(m5_input_get_sensor_sample(99, xyz, &ts) == 0);
+    m5_input_shutdown();
+    drain_events();
+
+    /* Invert + max_tilt scale */
+    m5_control_profile_t inv = make_profile_defaults();
+    inv.layer_count = 1;
+    inv.sensor.accel_enabled = 1;
+    inv.sticks[M5_STICK_LEFT].mode = M5_STICK_SENSOR_ACCEL;
+    inv.sticks[M5_STICK_LEFT].max_tilt_g = 2.0f;
+    inv.sticks[M5_STICK_LEFT].invert_x = 1;
+    inv.sticks[M5_STICK_LEFT].invert_y = 1;
+    init_headless_with_profile(&inv);
+    drain_events();
+    m5_input_push_joy_axis(1, M5_AXIS_X, 0.5f);
+    m5_input_push_joy_axis(1, M5_AXIS_Y, 0.25f);
+    m5_input_tick(100);
+    TEST_CHECK(m5_input_get_sensor_sample(M2_SENSOR_ACCELEROMETER, xyz, &ts) == 1);
+    TEST_CHECK(std::fabs(xyz[0] - (-0.5f * 2.0f * 9.81f)) < 1e-2f);
+    TEST_CHECK(std::fabs(xyz[1] - (-0.25f * 2.0f * 9.81f)) < 1e-2f);
+    TEST_CHECK(std::fabs(xyz[2] - exp_az) < 1e-2f);
+    m5_input_shutdown();
+
+    /* Smoothing converges gradually toward stick-derived target */
+    m5_control_profile_t smooth = make_profile_defaults();
+    smooth.layer_count = 1;
+    smooth.sensor.accel_enabled = 1;
+    smooth.sensor.smoothing = 0.5f;
+    smooth.sticks[M5_STICK_LEFT].mode = M5_STICK_SENSOR_ACCEL;
+    smooth.sticks[M5_STICK_LEFT].max_tilt_g = 1.0f;
+    init_headless_with_profile(&smooth);
+    drain_events();
+    m5_input_push_joy_axis(1, M5_AXIS_X, 1.0f);
+    m5_input_push_joy_axis(1, M5_AXIS_Y, 0.0f);
+    m5_input_tick(100);
+    float raw_z = std::sqrt(0.5f) * 9.81f;
+    TEST_CHECK(m5_input_get_sensor_sample(M2_SENSOR_ACCELEROMETER, xyz, &ts) == 1);
+    TEST_CHECK(std::fabs(xyz[0] - 9.81f * 0.5f) < 1e-3f);
+    TEST_CHECK(std::fabs(xyz[2] - (9.81f + raw_z) * 0.5f) < 1e-3f);
+    m5_input_tick(200);
+    TEST_CHECK(m5_input_get_sensor_sample(M2_SENSOR_ACCELEROMETER, xyz, &ts) == 1);
+    TEST_CHECK(std::fabs(xyz[0] - (4.905f + 0.5f * (9.81f - 4.905f))) < 1e-3f);
+    TEST_CHECK(std::fabs(xyz[0] - 7.3575f) < 1e-3f);
+
+    /* Explicit push_sensor overrides are returned verbatim and survive ticks */
+    m5_input_push_sensor(M2_SENSOR_ACCELEROMETER, 1.0f, 2.0f, 3.0f, 123456789LL);
+    TEST_CHECK(m5_input_get_sensor_sample(M2_SENSOR_ACCELEROMETER, xyz, &ts) == 1);
+    TEST_CHECK(std::fabs(xyz[0] - 1.0f) < 1e-5f && std::fabs(xyz[1] - 2.0f) < 1e-5f &&
+               std::fabs(xyz[2] - 3.0f) < 1e-5f && ts == 123456789LL);
+    TEST_CHECK(m5_input_get_sensor_sample(M2_SENSOR_GRAVITY, gxyz, &ts) == 1);
+    TEST_CHECK(std::fabs(gxyz[0] - 1.0f) < 1e-5f && std::fabs(gxyz[1] - 2.0f) < 1e-5f &&
+               std::fabs(gxyz[2] - 3.0f) < 1e-5f);
+    m5_input_tick(300);
+    TEST_CHECK(m5_input_get_sensor_sample(M2_SENSOR_ACCELEROMETER, xyz, &ts) == 1);
+    TEST_CHECK(std::fabs(xyz[0] - 1.0f) < 1e-5f && std::fabs(xyz[1] - 2.0f) < 1e-5f);
+    m5_input_push_sensor(M2_SENSOR_GYROSCOPE, 0.1f, 0.2f, 0.3f, 987654321LL);
+    TEST_CHECK(m5_input_get_sensor_sample(M2_SENSOR_GYROSCOPE, xyz, &ts) == 1);
+    TEST_CHECK(std::fabs(xyz[0] - 0.1f) < 1e-5f && std::fabs(xyz[1] - 0.2f) < 1e-5f &&
+               std::fabs(xyz[2] - 0.3f) < 1e-5f && ts == 987654321LL);
+    m5_input_shutdown();
+
+    /* Disabled sensors report no sample */
+    m5_input_config_t cfg{};
+    cfg.width = 480;
+    cfg.height = 320;
+    cfg.enable_sdl = 0;
+    TEST_CHECK(m5_input_init(&cfg) == 0);
+    TEST_CHECK(m5_input_get_sensor_sample(M2_SENSOR_ACCELEROMETER, xyz, &ts) == 0);
+    TEST_CHECK(m5_input_get_sensor_sample(M2_SENSOR_GYROSCOPE, xyz, &ts) == 0);
+    TEST_CHECK(m5_input_get_sensor_sample(M2_SENSOR_GRAVITY, xyz, &ts) == 0);
+    m5_input_shutdown();
+    std::printf("[PASS] test_m5_control_sensors\n");
+}
+
+static void test_m5_control_tick_clamp(void) {
+    m5_control_profile_t prof = make_profile_defaults();
+    prof.layer_count = 1;
+    prof.cursor.enabled = 1;
+    prof.cursor.start_active = 1;
+    prof.cursor.stick = M5_STICK_LEFT;
+    prof.cursor.speed_px_per_sec = 480.0f; /* 0.1 normalized per 100 ms at 480x320 */
+    prof.cursor.log_coords = 0;
+    init_headless_with_profile(&prof);
+    drain_events();
+    m5_input_push_joy_axis(1, M5_AXIS_X, 1.0f);
+    drain_events();
+
+    int vis = 0, pressed = 0;
+    float nx = 0.0f, ny = 0.0f;
+    m5_input_tick(100);
+    m5_input_get_cursor_state(&vis, &nx, &ny, &pressed);
+    TEST_CHECK(std::fabs(nx - 0.60f) < 1e-4f);
+    m5_input_tick(10000); /* dt = 9900 clamped to 100 ms */
+    m5_input_get_cursor_state(&vis, &nx, &ny, &pressed);
+    TEST_CHECK(std::fabs(nx - 0.70f) < 1e-4f);
+    m5_input_tick(10050); /* dt = 50 ms */
+    m5_input_get_cursor_state(&vis, &nx, &ny, &pressed);
+    TEST_CHECK(std::fabs(nx - 0.75f) < 1e-4f);
+    m5_input_tick(10000); /* backwards clock -> dt = 0 */
+    m5_input_get_cursor_state(&vis, &nx, &ny, &pressed);
+    TEST_CHECK(std::fabs(nx - 0.75f) < 1e-4f);
+    m5_input_tick(10100); /* dt = 100 ms */
+    m5_input_get_cursor_state(&vis, &nx, &ny, &pressed);
+    TEST_CHECK(std::fabs(nx - 0.85f) < 1e-4f);
+
+    m5_input_shutdown();
+    m5_input_tick(12345); /* safe no-op when uninitialized */
+    std::printf("[PASS] test_m5_control_tick_clamp\n");
 }
 
 static void test_m5_unit_mapping_and_queue(void) {
@@ -847,6 +1758,13 @@ int main(void) {
     test_m5_multitouch_queue();
     test_m5_multitouch_ndk_getters();
     test_m5_jni_input_device_and_events();
+    test_m5_button_and_hotkey_parse();
+    test_m5_control_layers_and_stuck_cleanup();
+    test_m5_control_button_bindings();
+    test_m5_control_sticks();
+    test_m5_control_cursor();
+    test_m5_control_sensors();
+    test_m5_control_tick_clamp();
     std::printf("ALL TALOS INPUT TESTS PASSED\n");
     return 0;
 }
