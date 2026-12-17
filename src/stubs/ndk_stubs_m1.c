@@ -497,14 +497,18 @@ static int64_t ndk_AMotionEvent_getEventTime(const void *e) {
     const m2_input_event_t *ev = (const m2_input_event_t *)e;
     return ev ? ev->event_time_ms * 1000000LL : 0;
 }
-static size_t ndk_AMotionEvent_getPointerCount(const void *e) {
-    const m2_input_event_t *ev = (const m2_input_event_t *)e;
+static size_t ndk_motion_pointer_count(const m2_input_event_t *ev) {
     if (!ev) return 0;
-    return ev->pointer_count > 0 ? (size_t)ev->pointer_count : 1u;
+    int pc = ev->pointer_count > 0 ? ev->pointer_count : 1;
+    if (pc > M2_INPUT_MAX_POINTERS) pc = M2_INPUT_MAX_POINTERS;
+    return (size_t)pc;
+}
+static size_t ndk_AMotionEvent_getPointerCount(const void *e) {
+    return ndk_motion_pointer_count((const m2_input_event_t *)e);
 }
 static int32_t ndk_AMotionEvent_getPointerId(const void *e, size_t idx) {
     const m2_input_event_t *ev = (const m2_input_event_t *)e;
-    if (!ev || idx >= 2u) return 0;
+    if (!ev || idx >= ndk_motion_pointer_count(ev)) return 0;
     return ev->pointer_ids[idx];
 }
 static size_t  ndk_AMotionEvent_getHistorySize(const void *e) { (void)e; return 0; }
@@ -512,11 +516,11 @@ static int64_t ndk_AMotionEvent_getHistoricalEventTime(const void *e, size_t h) 
 
 static ABI_SOFTFP float ndk_AMotionEvent_getX(const void *e, size_t p) {
     const m2_input_event_t *ev = (const m2_input_event_t *)e;
-    return (ev && p < 2u) ? ev->x[p] : 0.0f;
+    return (ev && p < ndk_motion_pointer_count(ev)) ? ev->x[p] : 0.0f;
 }
 static ABI_SOFTFP float ndk_AMotionEvent_getY(const void *e, size_t p) {
     const m2_input_event_t *ev = (const m2_input_event_t *)e;
-    return (ev && p < 2u) ? ev->y[p] : 0.0f;
+    return (ev && p < ndk_motion_pointer_count(ev)) ? ev->y[p] : 0.0f;
 }
 static ABI_SOFTFP float ndk_AMotionEvent_getAxisValue(const void *e, int32_t axis, size_t p) {
     (void)p;

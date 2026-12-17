@@ -779,33 +779,40 @@ struct JavaKeyEvent : jnivm::Extends<JavaInputEvent> {
 struct JavaMotionEvent : jnivm::Extends<JavaInputEvent> {
     jint  action = 0;
     jint  pointer_count = 1;
-    jint  pointer_ids[2] = {0, 1};
-    jfloat x[2] = {0.0f, 0.0f};
-    jfloat y[2] = {0.0f, 0.0f};
+    jint  pointer_ids[M2_INPUT_MAX_POINTERS] = {0, 1};
+    jfloat x[M2_INPUT_MAX_POINTERS] = {};
+    jfloat y[M2_INPUT_MAX_POINTERS] = {};
     jint  button_state = 0;
     jint  tool_type = 0;
     jlong event_time_ms = 0;
     jfloat axes[M2_INPUT_MAX_AXES] = {};
 
     jint   getAction() const { return action; }
+    jint   getActionMasked() const { return action & 0xFF; }
+    jint   getActionIndex() const { return (action & 0xFF00) >> 8; }
     jint   getPointerCount() const { return pointer_count; }
     jint   getPointerId(jint idx) const {
-        return (idx >= 0 && idx < pointer_count && idx < 2) ? pointer_ids[idx] : 0;
+        return (idx >= 0 && idx < pointer_count && idx < M2_INPUT_MAX_POINTERS)
+                   ? pointer_ids[idx] : 0;
     }
     jfloat getX(jint idx) const {
-        return (idx >= 0 && idx < pointer_count && idx < 2) ? x[idx] : x[0];
+        return (idx >= 0 && idx < pointer_count && idx < M2_INPUT_MAX_POINTERS)
+                   ? x[idx] : x[0];
     }
     jfloat getY(jint idx) const {
-        return (idx >= 0 && idx < pointer_count && idx < 2) ? y[idx] : y[0];
+        return (idx >= 0 && idx < pointer_count && idx < M2_INPUT_MAX_POINTERS)
+                   ? y[idx] : y[0];
     }
     jfloat getAxisValue(jint axis) const {
         return (axis >= 0 && axis < M2_INPUT_MAX_AXES) ? axes[axis] : 0.0f;
     }
     jfloat getAxisValue2(jint axis, jint pointer_idx) const {
-        if (axis == 0 && pointer_idx > 0 && pointer_idx < pointer_count && pointer_idx < 2) {
+        if (axis == 0 && pointer_idx > 0 && pointer_idx < pointer_count &&
+            pointer_idx < M2_INPUT_MAX_POINTERS) {
             return getX(pointer_idx);
         }
-        if (axis == 1 && pointer_idx > 0 && pointer_idx < pointer_count && pointer_idx < 2) {
+        if (axis == 1 && pointer_idx > 0 && pointer_idx < pointer_count &&
+            pointer_idx < M2_INPUT_MAX_POINTERS) {
             return getY(pointer_idx);
         }
         return getAxisValue(axis);
@@ -826,12 +833,9 @@ struct JavaMotionEvent : jnivm::Extends<JavaInputEvent> {
             dst->source = src->source;
             dst->action = src->action;
             dst->pointer_count = src->pointer_count;
-            dst->pointer_ids[0] = src->pointer_ids[0];
-            dst->pointer_ids[1] = src->pointer_ids[1];
-            dst->x[0] = src->x[0];
-            dst->x[1] = src->x[1];
-            dst->y[0] = src->y[0];
-            dst->y[1] = src->y[1];
+            std::memcpy(dst->pointer_ids, src->pointer_ids, sizeof(dst->pointer_ids));
+            std::memcpy(dst->x, src->x, sizeof(dst->x));
+            std::memcpy(dst->y, src->y, sizeof(dst->y));
             dst->button_state = src->button_state;
             dst->tool_type = src->tool_type;
             dst->event_time_ms = src->event_time_ms;

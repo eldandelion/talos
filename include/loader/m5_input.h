@@ -19,6 +19,20 @@ extern "C" {
 #define M5_ACTION_DOWN            0
 #define M5_ACTION_UP              1
 #define M5_ACTION_MOVE            2
+#define M5_ACTION_CANCEL          3
+#define M5_ACTION_POINTER_DOWN    5
+#define M5_ACTION_POINTER_UP      6
+
+/* Android packed MotionEvent action layout: (pointer_index << 8) | masked_action */
+#define M5_ACTION_MASK                0xFF
+#define M5_ACTION_POINTER_INDEX_SHIFT 8
+#define M5_ACTION_POINTER_INDEX_MASK  0xFF00
+
+/* Touch pointer id ranges (disjoint): physical fingers 0..31, virtual 64..79 */
+#define M5_PHYS_POINTER_ID_BASE   0
+#define M5_PHYS_POINTER_ID_MAX    31
+#define M5_VIRT_POINTER_ID_BASE   64
+#define M5_VIRT_POINTER_ID_MAX    79
 
 /* Canonical Android MotionEvent axes */
 #define M5_AXIS_X                 0
@@ -93,7 +107,11 @@ int         m5_input_is_gamepad_present(void);
 const char *m5_input_get_gamepad_name(int device_id);
 void        m5_input_notify_injected(void);
 
-/* Programmatic event injection for testing and virtual control binding */
+/* Programmatic event injection for testing and virtual control binding.
+ * Touch events feed the shared multi-pointer touch table (max
+ * M2_INPUT_MAX_POINTERS active pointers): pass an unpacked action
+ * (DOWN/UP/MOVE/CANCEL); ACTION_POINTER_DOWN/UP packing and pointer
+ * compaction are derived from the table, and 9th+ pointers are dropped. */
 void m5_input_push_key(int device_id, int source, int action, int keycode, int meta);
 void m5_input_push_joy_axis(int device_id, int axis, float value);
 void m5_input_push_touch(int action, int pointer_id, float x, float y);

@@ -715,6 +715,8 @@ void hook_android_framework(jnivm::ENV *env) {
     me_cl->Hook(env, "obtain", &JavaMotionEvent::obtainFrom);
     me_cl->Hook(env, "recycle", &JavaMotionEvent::recycle);
     me_cl->Hook(env, "getAction", &JavaMotionEvent::getAction);
+    me_cl->Hook(env, "getActionMasked", &JavaMotionEvent::getActionMasked);
+    me_cl->Hook(env, "getActionIndex", &JavaMotionEvent::getActionIndex);
     me_cl->Hook(env, "getPointerCount", &JavaMotionEvent::getPointerCount);
     me_cl->Hook(env, "getPointerId", &JavaMotionEvent::getPointerId);
     me_cl->Hook(env, "getX", &JavaMotionEvent::getX);
@@ -926,14 +928,13 @@ std::shared_ptr<jnivm::Object> m2_create_input_event_obj(jnivm::ENV *env, const 
         me->action = ev.action;
         int pc = ev.pointer_count;
         if (pc < 1) pc = 1;
-        if (pc > 2) pc = 2;
+        if (pc > M2_INPUT_MAX_POINTERS) pc = M2_INPUT_MAX_POINTERS;
         me->pointer_count = pc;
-        me->pointer_ids[0] = ev.pointer_ids[0];
-        me->pointer_ids[1] = ev.pointer_ids[1];
-        me->x[0] = ev.x[0];
-        me->x[1] = ev.x[1];
-        me->y[0] = ev.y[0];
-        me->y[1] = ev.y[1];
+        for (int i = 0; i < M2_INPUT_MAX_POINTERS; i++) {
+            me->pointer_ids[i] = ev.pointer_ids[i];
+            me->x[i] = ev.x[i];
+            me->y[i] = ev.y[i];
+        }
         me->button_state = ev.button_state;
         me->tool_type = ev.tool_type;
         me->event_time_ms = (jlong)ev.event_time_ms;

@@ -31,6 +31,16 @@ static int   g_l2_digital = 0;
 static int   g_r2_digital = 0;
 static int   g_mouse_down = 0;
 
+/* Multi-pointer touch table: active entries are kept packed at [0..g_touch_count) */
+typedef struct {
+    int32_t id;
+    float   x;
+    float   y;
+} m5_touch_slot_t;
+
+static m5_touch_slot_t g_touches[M2_INPUT_MAX_POINTERS];
+static int             g_touch_count = 0;
+
 /* Keyboard virtual stick state */
 static int   g_kb_wasd[4] = {0, 0, 0, 0}; /* w, s, a, d */
 
@@ -117,22 +127,101 @@ static void push_joy_motion_locked(int32_t device_id) {
     enqueue_locked(&ev);
 }
 
-static void push_touch_locked(int32_t action, int32_t pointer_id, float x, float y) {
+static int find_touch_locked(int32_t pointer_id) {
+    for (int i = 0; i < g_touch_count; i++) {
+        if (g_touches[i].id == pointer_id) return i;
+    }
+    return -1;
+}
+
+/* Emit a MotionEvent snapshot of every active pointer with the given action. */
+static void emit_touch_locked(int32_t action) {
+    if (g_touch_count <= 0) return;
     m2_input_event_t ev;
     memset(&ev, 0, sizeof(ev));
     ev.type = M2_INPUT_MOTION;
     ev.device_id = 0;
     ev.source = M5_SOURCE_TOUCHSCREEN;
     ev.action = action;
-    ev.pointer_count = 1;
-    ev.pointer_ids[0] = pointer_id;
-    ev.x[0] = x;
-    ev.y[0] = y;
-    ev.axes[M5_AXIS_X] = x;
-    ev.axes[M5_AXIS_Y] = y;
+    ev.pointer_count = g_touch_count;
+    for (int i = 0; i < g_touch_count; i++) {
+        ev.pointer_ids[i] = g_touches[i].id;
+        ev.x[i] = g_touches[i].x;
+        ev.y[i] = g_touches[i].y;
+    }
+    ev.axes[M5_AXIS_X] = g_touches[0].x;
+    ev.axes[M5_AXIS_Y] = g_touches[0].y;
     ev.tool_type = 1; /* TOOL_TYPE_FINGER */
     ev.event_time_ms = current_event_time_ms();
     enqueue_locked(&ev);
+}
+
+/* Feed one pointer transition into the multi-pointer touch table. Callers pass
+ * an unpacked action; Android ACTION_POINTER_DOWN/UP packing, pointer
+ * compaction, and the M2_INPUT_MAX_POINTERS cap are derived from table state. */
+static void push_touch_locked(int32_t action, int32_t pointer_id, float x, float y) {
+    int masked = action & M5_ACTION_MASK;
+    int idx = find_touch_locked(pointer_id);
+
+    if (masked == M5_ACTION_DOWN || masked == M5_ACTION_POINTER_DOWN) {
+        if (idx >= 0) {
+            /* Same pointer id pressed again: refresh position only. */
+            g_touches[idx].x = x;
+            g_touches[idx].y = y;
+            emit_touch_locked(g_touch_count == 1 ? M5_ACTION_DOWN : M5_ACTION_MOVE);
+            return;
+        }
+        if (g_touch_count >= M2_INPUT_MAX_POINTERS) return; /* drop 9th+ pointer */
+        int slot = g_touch_count++;
+        g_touches[slot].id = pointer_id;
+        g_touches[slot].x = x;
+        g_touches[slot].y = y;
+        int32_t packed = (slot == 0)
+                             ? M5_ACTION_DOWN
+                             : (M5_ACTION_POINTER_DOWN |
+                                ((int32_t)slot << M5_ACTION_POINTER_INDEX_SHIFT));
+        emit_touch_locked(packed);
+        return;
+    }
+
+    if (masked == M5_ACTION_MOVE) {
+        if (idx < 0) return;
+        g_touches[idx].x = x;
+        g_touches[idx].y = y;
+        emit_touch_locked(M5_ACTION_MOVE);
+        return;
+    }
+
+    if (masked == M5_ACTION_UP || masked == M5_ACTION_POINTER_UP) {
+        if (idx < 0) return;
+        g_touches[idx].x = x;
+        g_touches[idx].y = y;
+        if (g_touch_count == 1) {
+            emit_touch_locked(M5_ACTION_UP);
+            g_touch_count = 0;
+            return;
+        }
+        int32_t packed = M5_ACTION_POINTER_UP |
+                         ((int32_t)idx << M5_ACTION_POINTER_INDEX_SHIFT);
+        emit_touch_locked(packed); /* lifted pointer still reported at idx */
+        for (int i = idx; i < g_touch_count - 1; i++) {
+            g_touches[i] = g_touches[i + 1];
+        }
+        g_touch_count--;
+        return;
+    }
+
+    if (masked == M5_ACTION_CANCEL) {
+        if (g_touch_count <= 0) return;
+        emit_touch_locked(M5_ACTION_CANCEL);
+        g_touch_count = 0;
+        return;
+    }
+}
+
+/* SDL finger ids map into the physical pointer id range 0..31. */
+static int32_t map_sdl_finger_id(Sint64 finger_id) {
+    return M5_PHYS_POINTER_ID_BASE + (int32_t)((uint64_t)finger_id & 31u);
 }
 
 static void update_hat_axes_locked(int32_t device_id) {
@@ -513,6 +602,8 @@ int m5_input_init(const m5_input_config_t *cfg) {
     g_l2_digital = 0;
     g_r2_digital = 0;
     g_mouse_down = 0;
+    memset(g_touches, 0, sizeof(g_touches));
+    g_touch_count = 0;
     g_q_head = g_q_tail = g_q_count = 0;
     g_focus_pending = 0;
     g_focus_value = 1;
@@ -562,6 +653,8 @@ void m5_input_shutdown(void) {
         g_ctrl_ids[i] = -1;
     }
     g_ctrl_count = 0;
+    memset(g_touches, 0, sizeof(g_touches));
+    g_touch_count = 0;
     g_q_head = g_q_tail = g_q_count = 0;
     sdl_owned = g_sdl_owned;
     g_sdl_owned = 0;
@@ -610,6 +703,14 @@ void m5_input_poll_sdl_events(int *out_quit_requested) {
                     pthread_mutex_lock(&g_in_mtx);
                     g_focus_value = (ev.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) ? 1 : 0;
                     g_focus_pending = 1;
+                    if (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+                        /* Release active touches so focus loss cannot wedge pointer slots. */
+                        if (g_touch_count > 0) {
+                            emit_touch_locked(M5_ACTION_CANCEL);
+                            g_touch_count = 0;
+                        }
+                        g_mouse_down = 0;
+                    }
                     pthread_mutex_unlock(&g_in_mtx);
                 }
                 break;
@@ -648,7 +749,7 @@ void m5_input_poll_sdl_events(int *out_quit_requested) {
                     int act = (ev.type == SDL_MOUSEBUTTONDOWN) ? M5_ACTION_DOWN : M5_ACTION_UP;
                     pthread_mutex_lock(&g_in_mtx);
                     g_mouse_down = (ev.type == SDL_MOUSEBUTTONDOWN) ? 1 : 0;
-                    push_touch_locked(act, 0, sx, sy);
+                    push_touch_locked(act, M5_PHYS_POINTER_ID_BASE, sx, sy);
                     pthread_mutex_unlock(&g_in_mtx);
                 }
                 break;
@@ -665,7 +766,7 @@ void m5_input_poll_sdl_events(int *out_quit_requested) {
                         float sx = 0.0f, sy = 0.0f;
                         scale_window_xy(ev.motion.x, ev.motion.y, ev.motion.windowID, cfg_w, cfg_h, &sx, &sy);
                         pthread_mutex_lock(&g_in_mtx);
-                        push_touch_locked(M5_ACTION_MOVE, 0, sx, sy);
+                        push_touch_locked(M5_ACTION_MOVE, M5_PHYS_POINTER_ID_BASE, sx, sy);
                         pthread_mutex_unlock(&g_in_mtx);
                     }
                 }
@@ -681,7 +782,7 @@ void m5_input_poll_sdl_events(int *out_quit_requested) {
                 pthread_mutex_lock(&g_in_mtx);
                 float tw = (float)(g_cfg.width > 0 ? g_cfg.width : TALOS_DEFAULT_WIDTH);
                 float th = (float)(g_cfg.height > 0 ? g_cfg.height : TALOS_DEFAULT_HEIGHT);
-                push_touch_locked(act, (int32_t)ev.tfinger.fingerId,
+                push_touch_locked(act, map_sdl_finger_id(ev.tfinger.fingerId),
                                   ev.tfinger.x * tw, ev.tfinger.y * th);
                 pthread_mutex_unlock(&g_in_mtx);
                 break;

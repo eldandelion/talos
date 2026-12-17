@@ -25,6 +25,12 @@ static jfloat read_softfp_float_a(JNIEnv *jenv, jobject obj, jmethodID mid, jval
     return val;
 }
 
+static float float_from_bits(uint32_t bits) {
+    float val = 0.0f;
+    std::memcpy(&val, &bits, sizeof(val));
+    return val;
+}
+
 static void drain_events(void) {
     m2_input_event_t ev{};
     while (m5_input_pop_event(&ev) == 1) {}
@@ -376,7 +382,8 @@ static void test_m5_unit_mapping_and_queue(void) {
     TEST_CHECK(m5_input_pop_focus_event(&has_focus) == 1 && has_focus == 0);
     TEST_CHECK(m5_input_pop_focus_event(&has_focus) == 0);
 
-    int mouse_down_ok = 0, mouse_move_ok = 0, finger_down_ok = 0, unexpected_touch = 0;
+    int mouse_down_ok = 0, mouse_move_ok = 0, finger_down_ok = 0, cancel_ok = 0,
+        unexpected_touch = 0;
     while (m5_input_pop_event(&ev) == 1) {
         if (ev.type == M2_INPUT_MOTION && (ev.source & M5_SOURCE_TOUCHSCREEN)) {
             if (ev.action == M5_ACTION_DOWN && ev.pointer_ids[0] == 0 &&
@@ -385,15 +392,31 @@ static void test_m5_unit_mapping_and_queue(void) {
             } else if (ev.action == M5_ACTION_MOVE &&
                        std::fabs(ev.x[0] - 200.0f) < 1e-2f && std::fabs(ev.y[0] - 100.0f) < 1e-2f) {
                 mouse_move_ok = 1;
-            } else if (ev.action == M5_ACTION_DOWN && ev.pointer_ids[0] == 1 &&
-                       std::fabs(ev.x[0] - 240.0f) < 1e-2f && std::fabs(ev.y[0] - 80.0f) < 1e-2f) {
+            } else if (ev.action == (M5_ACTION_POINTER_DOWN | (1 << M5_ACTION_POINTER_INDEX_SHIFT)) &&
+                       ev.pointer_count == 2 &&
+                       ev.pointer_ids[0] == 0 && ev.pointer_ids[1] == 1 &&
+                       std::fabs(ev.x[1] - 240.0f) < 1e-2f && std::fabs(ev.y[1] - 80.0f) < 1e-2f) {
                 finger_down_ok = 1;
+            } else if (ev.action == M5_ACTION_CANCEL && ev.pointer_count == 2 &&
+                       ev.pointer_ids[0] == 0 && ev.pointer_ids[1] == 1) {
+                cancel_ok = 1;
             } else {
                 unexpected_touch++;
             }
         }
     }
-    TEST_CHECK(mouse_down_ok == 1 && mouse_move_ok == 1 && finger_down_ok == 1 && unexpected_touch == 0);
+    TEST_CHECK(mouse_down_ok == 1 && mouse_move_ok == 1 && finger_down_ok == 1 &&
+               cancel_ok == 1 && unexpected_touch == 0);
+
+    /* Focus loss cleared the mouse-down and touch table: a bare motion emits nothing. */
+    sdlev = SDL_Event{};
+    sdlev.type = SDL_MOUSEMOTION;
+    sdlev.motion.x = 300;
+    sdlev.motion.y = 150;
+    SDL_PushEvent(&sdlev);
+    m5_input_poll_sdl_events(&quit);
+    TEST_CHECK(quit == 0);
+    TEST_CHECK(m5_input_pop_event(&ev) == 0);
 
     sdlev = SDL_Event{};
     sdlev.type = SDL_QUIT;
@@ -409,6 +432,202 @@ static void test_m5_unit_mapping_and_queue(void) {
     TEST_CHECK(m5_input_is_initialized() == 0);
     rm_rf_dir(tmp.c_str());
     std::printf("[PASS] test_m5_unit_mapping_and_queue\n");
+}
+
+static void test_m5_multitouch_queue(void) {
+    TEST_CHECK(M5_ACTION_MASK == 0xFF);
+    TEST_CHECK(M5_ACTION_POINTER_INDEX_SHIFT == 8);
+    TEST_CHECK(M5_ACTION_POINTER_INDEX_MASK == 0xFF00);
+    TEST_CHECK(M5_PHYS_POINTER_ID_BASE == 0 && M5_PHYS_POINTER_ID_MAX == 31);
+    TEST_CHECK(M5_VIRT_POINTER_ID_BASE == 64 && M5_VIRT_POINTER_ID_MAX == 79);
+    TEST_CHECK(M5_PHYS_POINTER_ID_MAX < M5_VIRT_POINTER_ID_BASE);
+
+    m5_input_config_t cfg{};
+    cfg.width = 480;
+    cfg.height = 320;
+    cfg.stick_deadzone = 0.08f;
+    cfg.enable_sdl = 0;
+    cfg.virtual_gamepad = 1;
+    TEST_CHECK(m5_input_init(&cfg) == 0);
+
+    m2_input_event_t ev{};
+    /* 8 simultaneous pointers: DOWN then POINTER_DOWN with growing packed index */
+    for (int i = 0; i < M2_INPUT_MAX_POINTERS; i++) {
+        m5_input_push_touch(M5_ACTION_DOWN, i, 100.0f + 10.0f * (float)i, 50.0f + 5.0f * (float)i);
+        TEST_CHECK(m5_input_pop_event(&ev) == 1);
+        TEST_CHECK(ev.type == M2_INPUT_MOTION);
+        TEST_CHECK((ev.source & M5_SOURCE_TOUCHSCREEN) == M5_SOURCE_TOUCHSCREEN);
+        TEST_CHECK(ev.pointer_count == i + 1);
+        int32_t masked = ev.action & M5_ACTION_MASK;
+        int32_t index = (ev.action & M5_ACTION_POINTER_INDEX_MASK) >> M5_ACTION_POINTER_INDEX_SHIFT;
+        if (i == 0) {
+            TEST_CHECK(ev.action == M5_ACTION_DOWN && masked == M5_ACTION_DOWN && index == 0);
+        } else {
+            TEST_CHECK(ev.action == (M5_ACTION_POINTER_DOWN | (i << M5_ACTION_POINTER_INDEX_SHIFT)));
+            TEST_CHECK(masked == M5_ACTION_POINTER_DOWN && index == i);
+        }
+        for (int j = 0; j <= i; j++) {
+            TEST_CHECK(ev.pointer_ids[j] == j);
+            TEST_CHECK(std::fabs(ev.x[j] - (100.0f + 10.0f * (float)j)) < 1e-3f);
+            TEST_CHECK(std::fabs(ev.y[j] - (50.0f + 5.0f * (float)j)) < 1e-3f);
+        }
+        TEST_CHECK(std::fabs(ev.axes[M5_AXIS_X] - 100.0f) < 1e-3f);
+        TEST_CHECK(std::fabs(ev.axes[M5_AXIS_Y] - 50.0f) < 1e-3f);
+        TEST_CHECK(ev.tool_type == 1);
+    }
+
+    /* MOVE updates one pointer in place and emits a full 8-pointer snapshot */
+    m5_input_push_touch(M5_ACTION_MOVE, 3, 200.0f, 120.0f);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.action == M5_ACTION_MOVE);
+    TEST_CHECK(ev.pointer_count == M2_INPUT_MAX_POINTERS);
+    for (int j = 0; j < M2_INPUT_MAX_POINTERS; j++) TEST_CHECK(ev.pointer_ids[j] == j);
+    TEST_CHECK(std::fabs(ev.x[3] - 200.0f) < 1e-3f && std::fabs(ev.y[3] - 120.0f) < 1e-3f);
+    TEST_CHECK(std::fabs(ev.x[0] - 100.0f) < 1e-3f && std::fabs(ev.y[0] - 50.0f) < 1e-3f);
+    TEST_CHECK(std::fabs(ev.x[7] - 170.0f) < 1e-3f && std::fabs(ev.y[7] - 85.0f) < 1e-3f);
+    TEST_CHECK(std::fabs(ev.axes[M5_AXIS_X] - 100.0f) < 1e-3f);
+    TEST_CHECK(std::fabs(ev.axes[M5_AXIS_Y] - 50.0f) < 1e-3f);
+
+    /* Mid-array lift: POINTER_UP with packed index 3, all 8 pointers still reported */
+    m5_input_push_touch(M5_ACTION_UP, 3, 200.0f, 120.0f);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.action == (M5_ACTION_POINTER_UP | (3 << M5_ACTION_POINTER_INDEX_SHIFT)));
+    TEST_CHECK((ev.action & M5_ACTION_MASK) == M5_ACTION_POINTER_UP);
+    TEST_CHECK(((ev.action & M5_ACTION_POINTER_INDEX_MASK) >> M5_ACTION_POINTER_INDEX_SHIFT) == 3);
+    TEST_CHECK(ev.pointer_count == M2_INPUT_MAX_POINTERS);
+    TEST_CHECK(ev.pointer_ids[3] == 3);
+    TEST_CHECK(std::fabs(ev.x[3] - 200.0f) < 1e-3f);
+
+    /* Remaining 7 pointers keep order, ids and positions after compaction */
+    m5_input_push_touch(M5_ACTION_MOVE, 5, 151.0f, 76.0f);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.action == M5_ACTION_MOVE);
+    TEST_CHECK(ev.pointer_count == M2_INPUT_MAX_POINTERS - 1);
+    const int32_t expect_ids[7] = {0, 1, 2, 4, 5, 6, 7};
+    for (int j = 0; j < 7; j++) {
+        TEST_CHECK(ev.pointer_ids[j] == expect_ids[j]);
+        float ex = (expect_ids[j] == 5) ? 151.0f : (100.0f + 10.0f * (float)expect_ids[j]);
+        float ey = (expect_ids[j] == 5) ? 76.0f : (50.0f + 5.0f * (float)expect_ids[j]);
+        TEST_CHECK(std::fabs(ev.x[j] - ex) < 1e-3f);
+        TEST_CHECK(std::fabs(ev.y[j] - ey) < 1e-3f);
+    }
+
+    /* 9th pointer is dropped without corrupting the active pointers */
+    m5_input_push_touch(M5_ACTION_DOWN, 8, 180.0f, 90.0f);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.action == (M5_ACTION_POINTER_DOWN | (7 << M5_ACTION_POINTER_INDEX_SHIFT)));
+    TEST_CHECK(ev.pointer_count == M2_INPUT_MAX_POINTERS);
+    TEST_CHECK(ev.pointer_ids[7] == 8);
+    m5_input_push_touch(M5_ACTION_DOWN, 9, 190.0f, 95.0f);
+    TEST_CHECK(m5_input_pop_event(&ev) == 0);
+    m5_input_push_touch(M5_ACTION_MOVE, 0, 101.0f, 51.0f);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.pointer_count == M2_INPUT_MAX_POINTERS);
+    TEST_CHECK(ev.pointer_ids[0] == 0 && ev.pointer_ids[7] == 8);
+    TEST_CHECK(std::fabs(ev.x[0] - 101.0f) < 1e-3f);
+
+    /* Pointer 0 lifted mid-array -> packed index 0, then CANCEL releases all */
+    m5_input_push_touch(M5_ACTION_UP, 0, 101.0f, 51.0f);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.action == M5_ACTION_POINTER_UP); /* index 0 packs to 0 */
+    TEST_CHECK(ev.pointer_count == M2_INPUT_MAX_POINTERS);
+    TEST_CHECK(ev.pointer_ids[0] == 0);
+
+    m5_input_push_touch(M5_ACTION_CANCEL, 0, 0.0f, 0.0f);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.action == M5_ACTION_CANCEL);
+    TEST_CHECK(ev.pointer_count == M2_INPUT_MAX_POINTERS - 1);
+    TEST_CHECK(m5_input_pop_event(&ev) == 0);
+
+    /* Last pointer: plain UP then unknown-id pushes are ignored */
+    m5_input_push_touch(M5_ACTION_DOWN, 0, 10.0f, 20.0f);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.action == M5_ACTION_DOWN && ev.pointer_count == 1);
+    m5_input_push_touch(M5_ACTION_UP, 0, 10.0f, 20.0f);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.action == M5_ACTION_UP && ev.pointer_count == 1 && ev.pointer_ids[0] == 0);
+    m5_input_push_touch(M5_ACTION_UP, 0, 10.0f, 20.0f);
+    m5_input_push_touch(M5_ACTION_MOVE, 5, 10.0f, 20.0f);
+    TEST_CHECK(m5_input_pop_event(&ev) == 0);
+
+    /* Virtual pointer ids 64..79 are disjoint from physical 0..31 and share the table */
+    const int32_t phys[4] = {
+        M5_PHYS_POINTER_ID_BASE + 0, M5_PHYS_POINTER_ID_BASE + 1,
+        M5_PHYS_POINTER_ID_BASE + 2, M5_PHYS_POINTER_ID_BASE + 3
+    };
+    const int32_t virt[4] = {
+        M5_VIRT_POINTER_ID_BASE + 0, M5_VIRT_POINTER_ID_BASE + 1,
+        M5_VIRT_POINTER_ID_BASE + 14, M5_VIRT_POINTER_ID_MAX
+    };
+    for (int i = 0; i < 4; i++) {
+        m5_input_push_touch(M5_ACTION_DOWN, phys[i], 10.0f * (float)(i + 1), 20.0f);
+        TEST_CHECK(m5_input_pop_event(&ev) == 1);
+        TEST_CHECK(ev.pointer_count == i + 1);
+    }
+    m5_input_push_touch(M5_ACTION_DOWN, virt[0], 50.0f, 60.0f);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.action == (M5_ACTION_POINTER_DOWN | (4 << M5_ACTION_POINTER_INDEX_SHIFT)));
+    TEST_CHECK(ev.pointer_count == 5 && ev.pointer_ids[4] == virt[0]);
+    for (int i = 1; i < 4; i++) {
+        m5_input_push_touch(M5_ACTION_DOWN, virt[i], 50.0f, 60.0f);
+        TEST_CHECK(m5_input_pop_event(&ev) == 1);
+        TEST_CHECK(ev.pointer_count == 5 + i);
+        TEST_CHECK(ev.pointer_ids[4 + i] == virt[i]);
+    }
+    for (int i = 0; i < 8; i++) {
+        int is_phys = ev.pointer_ids[i] >= M5_PHYS_POINTER_ID_BASE &&
+                      ev.pointer_ids[i] <= M5_PHYS_POINTER_ID_MAX;
+        int is_virt = ev.pointer_ids[i] >= M5_VIRT_POINTER_ID_BASE &&
+                      ev.pointer_ids[i] <= M5_VIRT_POINTER_ID_MAX;
+        TEST_CHECK(is_phys != is_virt);
+    }
+    /* Lifting a virtual pointer mid-array packs its table index */
+    m5_input_push_touch(M5_ACTION_UP, virt[0], 50.0f, 60.0f);
+    TEST_CHECK(m5_input_pop_event(&ev) == 1);
+    TEST_CHECK(ev.action == (M5_ACTION_POINTER_UP | (4 << M5_ACTION_POINTER_INDEX_SHIFT)));
+    m5_input_push_touch(M5_ACTION_CANCEL, 0, 0.0f, 0.0f);
+    drain_events();
+
+    m5_input_shutdown();
+    TEST_CHECK(m5_input_is_initialized() == 0);
+    std::printf("[PASS] test_m5_multitouch_queue\n");
+}
+
+static void test_m5_multitouch_ndk_getters(void) {
+    typedef size_t   (*ptr_count_fn)(const void *);
+    typedef int32_t  (*ptr_id_fn)(const void *, size_t);
+    typedef uint32_t (*ptr_float_fn)(const void *, size_t); /* softfp float bits in r0 */
+
+    auto f_count = (ptr_count_fn)talos_lookup_dynlib("AMotionEvent_getPointerCount");
+    auto f_id    = (ptr_id_fn)talos_lookup_dynlib("AMotionEvent_getPointerId");
+    auto f_x     = (ptr_float_fn)talos_lookup_dynlib("AMotionEvent_getX");
+    auto f_y     = (ptr_float_fn)talos_lookup_dynlib("AMotionEvent_getY");
+    TEST_CHECK(f_count && f_id && f_x && f_y);
+
+    m2_input_event_t ev{};
+    ev.type = M2_INPUT_MOTION;
+    ev.source = M5_SOURCE_TOUCHSCREEN;
+    ev.pointer_count = M2_INPUT_MAX_POINTERS;
+    for (int i = 0; i < M2_INPUT_MAX_POINTERS; i++) {
+        ev.pointer_ids[i] = 100 + i;
+        ev.x[i] = 10.0f * (float)(i + 1);
+        ev.y[i] = 20.0f * (float)(i + 1);
+    }
+    TEST_CHECK(f_count(&ev) == 8u);
+    TEST_CHECK(f_id(&ev, 6) == 106);
+    TEST_CHECK(f_id(&ev, 7) == 107);
+    TEST_CHECK(std::fabs(float_from_bits(f_x(&ev, 7)) - 80.0f) < 1e-5f);
+    TEST_CHECK(std::fabs(float_from_bits(f_y(&ev, 7)) - 160.0f) < 1e-5f);
+    TEST_CHECK(f_id(&ev, M2_INPUT_MAX_POINTERS) == 0);
+    TEST_CHECK(float_from_bits(f_x(&ev, M2_INPUT_MAX_POINTERS)) == 0.0f);
+    TEST_CHECK(float_from_bits(f_y(&ev, M2_INPUT_MAX_POINTERS)) == 0.0f);
+
+    /* Oversized pointer_count clamps to M2_INPUT_MAX_POINTERS; 0 behaves as 1 */
+    ev.pointer_count = 12;
+    TEST_CHECK(f_count(&ev) == (size_t)M2_INPUT_MAX_POINTERS);
+    ev.pointer_count = 0;
+    TEST_CHECK(f_count(&ev) == 1u);
+    std::printf("[PASS] test_m5_multitouch_ndk_getters\n");
 }
 
 static void test_m5_jni_input_device_and_events(void) {
@@ -561,6 +780,62 @@ static void test_m5_jni_input_device_and_events(void) {
     TEST_CHECK(std::fabs(read_softfp_float_a(jenv, jclone, m_ax2, a2) - 0.75f) < 1e-5f);
     jenv->CallVoidMethod(jclone, m_recycle);
 
+    /* 8-pointer MotionEvent: full arrays, packed-action hooks, obtain() copies all slots */
+    m2_input_event_t mev8{};
+    mev8.type = M2_INPUT_MOTION;
+    mev8.device_id = 0;
+    mev8.source = M5_SOURCE_TOUCHSCREEN;
+    mev8.action = M5_ACTION_POINTER_UP | (3 << M5_ACTION_POINTER_INDEX_SHIFT);
+    mev8.pointer_count = M2_INPUT_MAX_POINTERS;
+    for (int i = 0; i < M2_INPUT_MAX_POINTERS; i++) {
+        mev8.pointer_ids[i] = 40 + i;
+        mev8.x[i] = 100.0f + 10.0f * (float)i;
+        mev8.y[i] = 200.0f + 5.0f * (float)i;
+    }
+    mev8.tool_type = 1;
+    auto jmev8_sp = m2_create_input_event_obj(cpp_env, mev8);
+    jobject jmev8 = (jobject)jmev8_sp.get();
+    TEST_CHECK(jmev8 != nullptr);
+    jmethodID m_pcount = jenv->GetMethodID(me_cls, "getPointerCount", "()I");
+    jmethodID m_pid = jenv->GetMethodID(me_cls, "getPointerId", "(I)I");
+    jmethodID m_px = jenv->GetMethodID(me_cls, "getX", "(I)F");
+    jmethodID m_py = jenv->GetMethodID(me_cls, "getY", "(I)F");
+    jmethodID m_am = jenv->GetMethodID(me_cls, "getActionMasked", "()I");
+    jmethodID m_ai = jenv->GetMethodID(me_cls, "getActionIndex", "()I");
+    jmethodID m_act = jenv->GetMethodID(me_cls, "getAction", "()I");
+    TEST_CHECK(m_pcount && m_pid && m_px && m_py && m_am && m_ai && m_act);
+
+    TEST_CHECK(jenv->CallIntMethod(jmev8, m_pcount) == M2_INPUT_MAX_POINTERS);
+    TEST_CHECK(jenv->CallIntMethod(jmev8, m_pid, 7) == 47);
+    jvalue p7[1]{};
+    p7[0].i = 7;
+    TEST_CHECK(std::fabs(read_softfp_float_a(jenv, jmev8, m_px, p7) - 170.0f) < 1e-3f);
+    TEST_CHECK(std::fabs(read_softfp_float_a(jenv, jmev8, m_py, p7) - 235.0f) < 1e-3f);
+    TEST_CHECK(jenv->CallIntMethod(jmev8, m_act) ==
+               (M5_ACTION_POINTER_UP | (3 << M5_ACTION_POINTER_INDEX_SHIFT)));
+    TEST_CHECK(jenv->CallIntMethod(jmev8, m_am) == M5_ACTION_POINTER_UP);
+    TEST_CHECK(jenv->CallIntMethod(jmev8, m_ai) == 3);
+
+    /* Plain action: masked equals action and index is 0 */
+    m2_input_event_t mev_plain = mev8;
+    mev_plain.action = M5_ACTION_MOVE;
+    auto jmev_plain_sp = m2_create_input_event_obj(cpp_env, mev_plain);
+    jobject jmev_plain = (jobject)jmev_plain_sp.get();
+    TEST_CHECK(jmev_plain != nullptr);
+    TEST_CHECK(jenv->CallIntMethod(jmev_plain, m_am) == M5_ACTION_MOVE);
+    TEST_CHECK(jenv->CallIntMethod(jmev_plain, m_ai) == 0);
+
+    /* obtain() copies all 8 pointer slots and the packed action */
+    jobject jclone8 = jenv->CallStaticObjectMethod(me_cls, m_obtain, jmev8);
+    TEST_CHECK(jclone8 != nullptr && jclone8 != jmev8);
+    TEST_CHECK(jenv->CallIntMethod(jclone8, m_pcount) == M2_INPUT_MAX_POINTERS);
+    TEST_CHECK(jenv->CallIntMethod(jclone8, m_pid, 7) == 47);
+    TEST_CHECK(std::fabs(read_softfp_float_a(jenv, jclone8, m_px, p7) - 170.0f) < 1e-3f);
+    TEST_CHECK(std::fabs(read_softfp_float_a(jenv, jclone8, m_py, p7) - 235.0f) < 1e-3f);
+    TEST_CHECK(jenv->CallIntMethod(jclone8, m_am) == M5_ACTION_POINTER_UP);
+    TEST_CHECK(jenv->CallIntMethod(jclone8, m_ai) == 3);
+    jenv->CallVoidMethod(jclone8, m_recycle);
+
     jni_m2_shutdown();
     m5_input_shutdown();
     rm_rf_dir(data_dir.c_str());
@@ -569,6 +844,8 @@ static void test_m5_jni_input_device_and_events(void) {
 
 int main(void) {
     test_m5_unit_mapping_and_queue();
+    test_m5_multitouch_queue();
+    test_m5_multitouch_ndk_getters();
     test_m5_jni_input_device_and_events();
     std::printf("ALL TALOS INPUT TESTS PASSED\n");
     return 0;

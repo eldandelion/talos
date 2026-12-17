@@ -593,30 +593,42 @@ int talos_boot_cocos2dx(so_module *mods, size_t mod_count, const m2_config_t *cf
                                (ev.source & M5_SOURCE_TOUCHSCREEN) == M5_SOURCE_TOUCHSCREEN) {
                         int pc = ev.pointer_count;
                         if (pc < 1) pc = 1;
-                        if (pc > 2) pc = 2;
-                        if (ev.action == M5_ACTION_DOWN && touches_begin) {
-                            touches_begin(jenv, renderer_jclazz, (jint)ev.pointer_ids[0],
-                                          (jfloat)ev.x[0], (jfloat)ev.y[0]);
+                        if (pc > M2_INPUT_MAX_POINTERS) pc = M2_INPUT_MAX_POINTERS;
+                        int masked = ev.action & M5_ACTION_MASK;
+                        int pidx = (ev.action & M5_ACTION_POINTER_INDEX_MASK) >>
+                                   M5_ACTION_POINTER_INDEX_SHIFT;
+                        if (pidx >= pc) pidx = pc - 1;
+                        if (pidx < 0) pidx = 0;
+                        if ((masked == M5_ACTION_DOWN || masked == M5_ACTION_POINTER_DOWN) &&
+                            touches_begin) {
+                            touches_begin(jenv, renderer_jclazz, (jint)ev.pointer_ids[pidx],
+                                          (jfloat)ev.x[pidx], (jfloat)ev.y[pidx]);
                             cocos_clear_jni_exception(jenv, "nativeTouchesBegin");
                             injected = true;
-                        } else if (ev.action == M5_ACTION_UP && touches_end) {
-                            touches_end(jenv, renderer_jclazz, (jint)ev.pointer_ids[0],
-                                        (jfloat)ev.x[0], (jfloat)ev.y[0]);
+                        } else if ((masked == M5_ACTION_UP || masked == M5_ACTION_POINTER_UP) &&
+                                   touches_end) {
+                            touches_end(jenv, renderer_jclazz, (jint)ev.pointer_ids[pidx],
+                                        (jfloat)ev.x[pidx], (jfloat)ev.y[pidx]);
                             cocos_clear_jni_exception(jenv, "nativeTouchesEnd");
                             injected = true;
-                        } else if ((ev.action == M5_ACTION_MOVE && touches_move) ||
-                                   (ev.action == 3 /* ACTION_CANCEL */ && touches_cancel)) {
+                        } else if ((masked == M5_ACTION_MOVE && touches_move) ||
+                                   (masked == M5_ACTION_CANCEL && touches_cancel)) {
                             jintArray ids = jenv->NewIntArray(pc);
                             jfloatArray xs = jenv->NewFloatArray(pc);
                             jfloatArray ys = jenv->NewFloatArray(pc);
                             if (ids && xs && ys) {
-                                jint idbuf[2] = {(jint)ev.pointer_ids[0], (jint)ev.pointer_ids[1]};
-                                jfloat xbuf[2] = {(jfloat)ev.x[0], (jfloat)ev.x[1]};
-                                jfloat ybuf[2] = {(jfloat)ev.y[0], (jfloat)ev.y[1]};
+                                jint idbuf[M2_INPUT_MAX_POINTERS] = {};
+                                jfloat xbuf[M2_INPUT_MAX_POINTERS] = {};
+                                jfloat ybuf[M2_INPUT_MAX_POINTERS] = {};
+                                for (int i = 0; i < pc; i++) {
+                                    idbuf[i] = (jint)ev.pointer_ids[i];
+                                    xbuf[i] = (jfloat)ev.x[i];
+                                    ybuf[i] = (jfloat)ev.y[i];
+                                }
                                 jenv->SetIntArrayRegion(ids, 0, pc, idbuf);
                                 jenv->SetFloatArrayRegion(xs, 0, pc, xbuf);
                                 jenv->SetFloatArrayRegion(ys, 0, pc, ybuf);
-                                if (ev.action == M5_ACTION_MOVE) {
+                                if (masked == M5_ACTION_MOVE) {
                                     touches_move(jenv, renderer_jclazz, ids, xs, ys);
                                     cocos_clear_jni_exception(jenv, "nativeTouchesMove");
                                 } else {
