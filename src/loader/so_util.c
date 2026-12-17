@@ -326,15 +326,16 @@ int so_load(so_module *mod, const char *path, uintptr_t prefer_base) {
     free(phdrs);
 
     size_t dyn_max = dyn_phdr->p_memsz / sizeof(Elf32_Dyn);
-    if (dyn_phdr->p_vaddr < min_va || dyn_phdr->p_vaddr + dyn_phdr->p_memsz > max_va) {
-        munmap(mapped, map_size);
-        free(mod->page_prot);
-        memset(mod, 0, sizeof(*mod));
-        return -1;
+    if (dyn_phdr->p_vaddr < min_va || dyn_phdr->p_vaddr > max_va ||
+        dyn_phdr->p_memsz > max_va - dyn_phdr->p_vaddr) {
+        fprintf(stderr, "[so_load] PT_DYNAMIC out of bounds in %s\n", path);
+        goto load_fail;
     }
     const Elf32_Dyn *dyn = (const Elf32_Dyn *)(mod->load_base + dyn_phdr->p_vaddr);
     size_t rel_sz = 0, jmprel_sz = 0, init_arr_sz = 0, fini_arr_sz = 0;
     const uint32_t *dt_hash = NULL;
+    uintptr_t dynstr_va = 0, dynsym_va = 0, dt_hash_va = 0;
+    uintptr_t rel_va = 0, jmprel_va = 0, init_arr_va = 0, fini_arr_va = 0;
     uint32_t needed_offs[SO_MAX_DT_NEEDED];
     size_t needed_cnt = 0;
 
@@ -342,23 +343,65 @@ int so_load(so_module *mod, const char *path, uintptr_t prefer_base) {
         uintptr_t dptr = dyn[i].d_un.d_ptr;
         int valid_va = (dptr >= min_va && dptr < max_va);
         switch (dyn[i].d_tag) {
-            case DT_STRTAB:       if (valid_va) mod->dynstr = (const char *)(mod->load_base + dptr); break;
+            case DT_STRTAB:
+                if (valid_va) { mod->dynstr = (const char *)(mod->load_base + dptr); dynstr_va = dptr; }
+                break;
             case DT_STRSZ:        mod->dynstr_size = dyn[i].d_un.d_val; break;
-            case DT_SYMTAB:       if (valid_va) mod->dynsym = (const Elf32_Sym *)(mod->load_base + dptr); break;
-            case DT_HASH:         if (valid_va) dt_hash = (const uint32_t *)(mod->load_base + dptr); break;
-            case DT_REL:          if (valid_va) mod->rel_dyn = (const Elf32_Rel *)(mod->load_base + dptr); break;
+            case DT_SYMTAB:
+                if (valid_va) { mod->dynsym = (const Elf32_Sym *)(mod->load_base + dptr); dynsym_va = dptr; }
+                break;
+            case DT_HASH:
+                if (valid_va) { dt_hash = (const uint32_t *)(mod->load_base + dptr); dt_hash_va = dptr; }
+                break;
+            case DT_REL:
+                if (valid_va) { mod->rel_dyn = (const Elf32_Rel *)(mod->load_base + dptr); rel_va = dptr; }
+                break;
             case DT_RELSZ:        rel_sz = dyn[i].d_un.d_val; break;
-            case DT_JMPREL:       if (valid_va) mod->rel_plt = (const Elf32_Rel *)(mod->load_base + dptr); break;
+            case DT_JMPREL:
+                if (valid_va) { mod->rel_plt = (const Elf32_Rel *)(mod->load_base + dptr); jmprel_va = dptr; }
+                break;
             case DT_PLTRELSZ:     jmprel_sz = dyn[i].d_un.d_val; break;
-            case DT_INIT:         if (dptr != 0 && valid_va) mod->init_func = (void (*)(void))(mod->load_base + dptr); break;
-            case DT_INIT_ARRAY:   if (valid_va) mod->init_array = (uintptr_t *)(mod->load_base + dptr); break;
+            case DT_INIT:
+                if (dptr != 0 && valid_va) mod->init_func = (void (*)(void))(mod->load_base + dptr);
+                break;
+            case DT_INIT_ARRAY:
+                if (valid_va) { mod->init_array = (uintptr_t *)(mod->load_base + dptr); init_arr_va = dptr; }
+                break;
             case DT_INIT_ARRAYSZ: init_arr_sz = dyn[i].d_un.d_val; break;
-            case DT_FINI:         if (dptr != 0 && valid_va) mod->fini_func = (void (*)(void))(mod->load_base + dptr); break;
-            case DT_FINI_ARRAY:   if (valid_va) mod->fini_array = (uintptr_t *)(mod->load_base + dptr); break;
+            case DT_FINI:
+                if (dptr != 0 && valid_va) mod->fini_func = (void (*)(void))(mod->load_base + dptr);
+                break;
+            case DT_FINI_ARRAY:
+                if (valid_va) { mod->fini_array = (uintptr_t *)(mod->load_base + dptr); fini_arr_va = dptr; }
+                break;
             case DT_FINI_ARRAYSZ: fini_arr_sz = dyn[i].d_un.d_val; break;
-            case DT_NEEDED:       if (needed_cnt < SO_MAX_DT_NEEDED) needed_offs[needed_cnt++] = (uint32_t)dyn[i].d_un.d_val; break;
+            case DT_NEEDED:
+                if (needed_cnt < SO_MAX_DT_NEEDED) needed_offs[needed_cnt++] = (uint32_t)dyn[i].d_un.d_val;
+                break;
             default: break;
         }
+    }
+
+    /* Bound each dynamic table against the mapped image before deriving entry
+     * counts; unchecked DT_*SZ values would drive out-of-bounds reads in
+     * relocation, init/fini, and symbol-table walks. */
+    if ((rel_sz > 0 && (!mod->rel_dyn || rel_sz > (size_t)(max_va - rel_va))) ||
+        (jmprel_sz > 0 && (!mod->rel_plt || jmprel_sz > (size_t)(max_va - jmprel_va))) ||
+        (init_arr_sz > 0 && (!mod->init_array || init_arr_sz > (size_t)(max_va - init_arr_va))) ||
+        (fini_arr_sz > 0 && (!mod->fini_array || fini_arr_sz > (size_t)(max_va - fini_arr_va)))) {
+        fprintf(stderr, "[so_load] Dynamic table size out of bounds in %s\n", path);
+        goto load_fail;
+    }
+
+    if (mod->dynstr) {
+        if (mod->dynstr_size == 0 ||
+            mod->dynstr_size > (size_t)(max_va - dynstr_va)) {
+            fprintf(stderr, "[so_load] Invalid DT_STRTAB/DT_STRSZ in %s\n", path);
+            goto load_fail;
+        }
+    } else if (mod->dynstr_size > 0) {
+        fprintf(stderr, "[so_load] DT_STRSZ without valid DT_STRTAB in %s\n", path);
+        goto load_fail;
     }
 
     mod->rel_dyn_count = rel_sz / sizeof(Elf32_Rel);
@@ -366,9 +409,28 @@ int so_load(so_module *mod, const char *path, uintptr_t prefer_base) {
     mod->init_array_count = init_arr_sz / sizeof(uintptr_t);
     mod->fini_array_count = fini_arr_sz / sizeof(uintptr_t);
     if (dt_hash) {
-        mod->num_dynsym = dt_hash[1]; /* nchain equals number of symbols in .dynsym */
-    } else {
+        if ((size_t)(max_va - dt_hash_va) < 2u * sizeof(uint32_t)) {
+            fprintf(stderr, "[so_load] DT_HASH header out of bounds in %s\n", path);
+            goto load_fail;
+        }
+        if (!mod->dynsym) {
+            fprintf(stderr, "[so_load] DT_HASH without valid DT_SYMTAB in %s\n", path);
+            goto load_fail;
+        }
+        uint32_t nchain = dt_hash[1]; /* nchain equals number of symbols in .dynsym */
+        if (nchain > (size_t)(max_va - dynsym_va) / sizeof(Elf32_Sym)) {
+            fprintf(stderr, "[so_load] DT_HASH nchain %u out of bounds in %s\n", nchain, path);
+            goto load_fail;
+        }
+        mod->num_dynsym = nchain;
+    } else if (mod->dynsym) {
+        if (sh_dynsym_count > (size_t)(max_va - dynsym_va) / sizeof(Elf32_Sym)) {
+            fprintf(stderr, "[so_load] DT_SYMTAB size out of bounds in %s\n", path);
+            goto load_fail;
+        }
         mod->num_dynsym = sh_dynsym_count;
+    } else {
+        mod->num_dynsym = 0;
     }
 
     if (mod->dynstr && mod->dynstr_size > 0) {
@@ -388,6 +450,12 @@ int so_load(so_module *mod, const char *path, uintptr_t prefer_base) {
 
     register_module(mod);
     return 0;
+
+load_fail:
+    munmap(mapped, map_size);
+    free(mod->page_prot);
+    memset(mod, 0, sizeof(*mod));
+    return -1;
 }
 
 static int apply_rel_table(so_module *mod, const Elf32_Rel *rels, size_t count,
@@ -396,12 +464,13 @@ static int apply_rel_table(so_module *mod, const Elf32_Rel *rels, size_t count,
     for (size_t i = 0; i < count; i++) {
         uint32_t type = ELF32_R_TYPE(rels[i].r_info);
         uint32_t sym_idx = ELF32_R_SYM(rels[i].r_info);
-        if (rels[i].r_offset < mod->min_vaddr ||
-            rels[i].r_offset + sizeof(uintptr_t) > mod->min_vaddr + mod->map_size) {
-            fprintf(stderr, "[so_reloc] r_offset 0x%x out of bounds in %s\n", rels[i].r_offset, mod->name);
+        uint32_t r_offset = rels[i].r_offset;
+        if (r_offset < mod->min_vaddr || mod->map_size < sizeof(uintptr_t) ||
+            (size_t)(r_offset - mod->min_vaddr) > mod->map_size - sizeof(uintptr_t)) {
+            fprintf(stderr, "[so_reloc] r_offset 0x%x out of bounds in %s\n", r_offset, mod->name);
             return -1;
         }
-        uintptr_t *target = (uintptr_t *)(mod->load_base + rels[i].r_offset);
+        uintptr_t *target = (uintptr_t *)(mod->load_base + r_offset);
 
         if (pass_relative_only) {
             if (type == R_ARM_NONE) {
@@ -425,13 +494,13 @@ static int apply_rel_table(so_module *mod, const Elf32_Rel *rels, size_t count,
         }
 
         if (!mod->dynsym || !mod->dynstr || sym_idx == 0 ||
-            (mod->num_dynsym > 0 && sym_idx >= mod->num_dynsym)) {
+            mod->num_dynsym == 0 || sym_idx >= mod->num_dynsym) {
             fprintf(stderr, "[so_resolve] Invalid symbol index %u in %s\n", sym_idx, mod->name);
             return -1;
         }
 
         const Elf32_Sym *sym = &mod->dynsym[sym_idx];
-        if (mod->dynstr_size > 0 && sym->st_name >= mod->dynstr_size) {
+        if (sym->st_name >= mod->dynstr_size) {
             fprintf(stderr, "[so_resolve] Invalid st_name %u in %s\n", sym->st_name, mod->name);
             return -1;
         }
@@ -569,7 +638,7 @@ uintptr_t so_symbol(const so_module *mod, const char *symbol) {
         const Elf32_Sym *s = &mod->dynsym[i];
         if (s->st_shndx == SHN_UNDEF || s->st_name == 0 ||
             ELF32_ST_BIND(s->st_info) == STB_LOCAL ||
-            (mod->dynstr_size > 0 && s->st_name >= mod->dynstr_size)) {
+            s->st_name >= mod->dynstr_size) {
             continue;
         }
         if (strcmp(mod->dynstr + s->st_name, symbol) == 0) {

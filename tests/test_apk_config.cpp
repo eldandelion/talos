@@ -25,6 +25,13 @@
 #include <vector>
 #include <zlib.h>
 
+#ifndef R_ARM_ABS32
+#define R_ARM_ABS32 2
+#endif
+#ifndef R_ARM_RELATIVE
+#define R_ARM_RELATIVE 23
+#endif
+
 /* ------------------------------------------------------------------ */
 /* Generic helpers                                                     */
 /* ------------------------------------------------------------------ */
@@ -690,6 +697,175 @@ static std::string build_elf32(const std::vector<std::string> &needed) {
 
     std::memcpy(&out[strtab_off], strtab.data(), strtab.size());
     return out;
+}
+
+/* ------------------------------------------------------------------ */
+/* Synthetic ELF32 ARM module builder with dynamic tables              */
+/* ------------------------------------------------------------------ */
+
+static const uint32_t kSyntheticDynOff = 52 + 2 * 32;
+
+class SyntheticElf32 {
+public:
+    SyntheticElf32() : buf_(0x200, '\0') {}
+
+    uint32_t alloc_bytes(const std::string &data) {
+        while (buf_.size() % 4 != 0) buf_.push_back('\0');
+        uint32_t off = (uint32_t)buf_.size();
+        buf_ += data;
+        return off;
+    }
+
+    uint32_t alloc(size_t n) { return alloc_bytes(std::string(n, '\0')); }
+
+    uint32_t alloc_u32(uint32_t v) {
+        std::string s;
+        put_u32(s, v);
+        return alloc_bytes(s);
+    }
+
+    void patch_u32(uint32_t off, uint32_t v) { set_u32(buf_, off, v); }
+
+    void dyn(uint32_t tag, uint32_t val) {
+        if (tag != DT_NULL && !dyns_.empty() && dyns_.back().first == DT_NULL) {
+            dyns_.insert(dyns_.end() - 1, {tag, val});
+        } else {
+            dyns_.emplace_back(tag, val);
+        }
+    }
+
+    void set_dyn(uint32_t tag, uint32_t val) {
+        for (auto &d : dyns_) {
+            if (d.first == tag) {
+                d.second = val;
+                return;
+            }
+        }
+        dyn(tag, val);
+    }
+
+    void remove_dyn(uint32_t tag) {
+        for (auto it = dyns_.begin(); it != dyns_.end(); ++it) {
+            if (it->first == tag) {
+                dyns_.erase(it);
+                return;
+            }
+        }
+    }
+
+    std::string finalize() const {
+        TEST_CHECK(dyns_.size() * 8 <= 0x200 - kSyntheticDynOff);
+        std::string out = buf_;
+        uint32_t total = (uint32_t)out.size();
+        uint32_t dyn_size = (uint32_t)dyns_.size() * 8;
+
+        out[0] = '\x7f';
+        out[1] = 'E';
+        out[2] = 'L';
+        out[3] = 'F';
+        out[4] = 1; /* ELFCLASS32 */
+        out[5] = 1; /* ELFDATA2LSB */
+        out[6] = 1; /* EV_CURRENT */
+        set_u16(out, 16, 3);  /* ET_DYN */
+        set_u16(out, 18, 40); /* EM_ARM */
+        set_u32(out, 20, 1);  /* e_version */
+        set_u32(out, 28, 52); /* e_phoff */
+        set_u16(out, 40, 52); /* e_ehsize */
+        set_u16(out, 42, 32); /* e_phentsize */
+        set_u16(out, 44, 2);  /* e_phnum */
+
+        set_u32(out, 52, 1);      /* PT_LOAD */
+        set_u32(out, 60, 0);      /* p_vaddr */
+        set_u32(out, 68, total);  /* p_filesz */
+        set_u32(out, 72, total);  /* p_memsz */
+        set_u32(out, 76, 7);      /* p_flags: RWX */
+        set_u32(out, 80, 0x1000); /* p_align */
+
+        set_u32(out, 84, 2); /* PT_DYNAMIC */
+        set_u32(out, 88, kSyntheticDynOff);
+        set_u32(out, 92, kSyntheticDynOff);
+        set_u32(out, 96, kSyntheticDynOff);
+        set_u32(out, 100, dyn_size);
+        set_u32(out, 104, dyn_size);
+        set_u32(out, 108, 6);
+        set_u32(out, 112, 4);
+
+        size_t pos = kSyntheticDynOff;
+        for (const auto &d : dyns_) {
+            set_u32(out, pos, d.first);
+            set_u32(out, pos + 4, d.second);
+            pos += 8;
+        }
+        return out;
+    }
+
+private:
+    std::string buf_;
+    std::vector<std::pair<uint32_t, uint32_t>> dyns_;
+};
+
+struct ValidSo {
+    SyntheticElf32 elf;
+    uint32_t strtab = 0, strtab_size = 0;
+    uint32_t dynsym = 0, hash = 0;
+    uint32_t rel = 0;
+    uint32_t rel_a_target = 0, rel_b_target = 0;
+    uint32_t init_arr = 0, fini_arr = 0;
+};
+
+static ValidSo make_valid_so(uint32_t init_fn, uint32_t fini_fn) {
+    ValidSo s;
+
+    std::string strtab;
+    strtab.push_back('\0');
+    uint32_t export_name = (uint32_t)strtab.size();
+    strtab += "my_export";
+    strtab.push_back('\0');
+    uint32_t needed_name = (uint32_t)strtab.size();
+    strtab += "libdep.so";
+    strtab.push_back('\0');
+    s.strtab_size = (uint32_t)strtab.size();
+    s.strtab = s.elf.alloc_bytes(strtab);
+
+    std::string syms(16, '\0');  /* symbol 0: null entry */
+    put_u32(syms, export_name);  /* st_name */
+    put_u32(syms, 0x100);        /* st_value */
+    put_u32(syms, 0);            /* st_size */
+    syms.push_back((char)0x12);  /* STB_GLOBAL | STT_FUNC */
+    syms.push_back(0);           /* st_other */
+    put_u16(syms, 1);            /* st_shndx = 1 (defined) */
+    s.dynsym = s.elf.alloc_bytes(syms);
+
+    std::string hash;
+    put_u32(hash, 1); /* nbucket */
+    put_u32(hash, 2); /* nchain == number of .dynsym entries */
+    s.hash = s.elf.alloc_bytes(hash);
+
+    s.rel_a_target = s.elf.alloc_u32(0x40); /* relative relocation addend */
+    s.rel_b_target = s.elf.alloc_u32(0);    /* ABS32 relocation target */
+    std::string rels;
+    put_u32(rels, s.rel_a_target);
+    put_u32(rels, (0u << 8) | R_ARM_RELATIVE);
+    put_u32(rels, s.rel_b_target);
+    put_u32(rels, (1u << 8) | R_ARM_ABS32);
+    s.rel = s.elf.alloc_bytes(rels);
+
+    s.init_arr = s.elf.alloc_u32(init_fn);
+    s.fini_arr = s.elf.alloc_u32(fini_fn);
+
+    s.elf.dyn(DT_NEEDED, needed_name);
+    s.elf.dyn(DT_STRTAB, s.strtab);
+    s.elf.dyn(DT_STRSZ, s.strtab_size);
+    s.elf.dyn(DT_SYMTAB, s.dynsym);
+    s.elf.dyn(DT_HASH, s.hash);
+    s.elf.dyn(DT_REL, s.rel);
+    s.elf.dyn(DT_RELSZ, (uint32_t)rels.size());
+    s.elf.dyn(DT_INIT_ARRAY, s.init_arr);
+    s.elf.dyn(DT_INIT_ARRAYSZ, 4);
+    s.elf.dyn(DT_FINI_ARRAY, s.fini_arr);
+    s.elf.dyn(DT_FINI_ARRAYSZ, 4);
+    s.elf.dyn(DT_NULL, 0);
+    return s;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1868,6 +2044,150 @@ static void test_dt_needed_topological_sort(void) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Test 5b: ELF loader rejects malformed dynamic tables                */
+/* ------------------------------------------------------------------ */
+
+static int g_so_init_calls = 0;
+static int g_so_fini_calls = 0;
+static void so_init_probe(void) { g_so_init_calls++; }
+static void so_fini_probe(void) { g_so_fini_calls++; }
+
+static void test_so_load_table_bounds(void) {
+    std::string tmp = make_temp_dir("talos_so_bounds_test");
+    uint32_t init_fn = (uint32_t)(uintptr_t)&so_init_probe;
+    uint32_t fini_fn = (uint32_t)(uintptr_t)&so_fini_probe;
+
+    /* (a) Valid fixture still loads, relocates, resolves, and initializes. */
+    {
+        ValidSo s = make_valid_so(init_fn, fini_fn);
+        std::string path = tmp + "/valid.so";
+        write_file(path, s.elf.finalize());
+
+        so_module mod;
+        std::string err = capture_stderr([&]() {
+            TEST_CHECK(so_load(&mod, path.c_str(), 0) == 0);
+        });
+        TEST_CHECK(err.empty());
+        TEST_CHECK(mod.rel_dyn_count == 2);
+        TEST_CHECK(mod.init_array_count == 1);
+        TEST_CHECK(mod.fini_array_count == 1);
+        TEST_CHECK(mod.num_dynsym == 2);
+        TEST_CHECK(mod.dynstr_size == s.strtab_size);
+        TEST_CHECK(mod.dt_needed_count == 1);
+        TEST_CHECK(std::strcmp(mod.dt_needed[0], "libdep.so") == 0);
+
+        TEST_CHECK(so_relocate(&mod) == 0);
+        uint32_t *slot_a = (uint32_t *)(mod.load_base + s.rel_a_target);
+        uint32_t *slot_b = (uint32_t *)(mod.load_base + s.rel_b_target);
+        TEST_CHECK(*slot_a == (uint32_t)mod.load_base + 0x40u);
+        TEST_CHECK(*slot_b == 0);
+
+        TEST_CHECK(so_resolve(&mod, nullptr, 0, 1) == 0);
+        TEST_CHECK(*slot_b == (uint32_t)mod.load_base + 0x100u);
+        TEST_CHECK(so_symbol(&mod, "my_export") == mod.load_base + 0x100u);
+
+        TEST_CHECK(so_finalize_protections(&mod) == 0);
+        g_so_init_calls = 0;
+        g_so_fini_calls = 0;
+        so_initialize(&mod);
+        TEST_CHECK(g_so_init_calls == 1);
+        TEST_CHECK(mod.initialized == 1);
+        so_unload(&mod);
+        TEST_CHECK(g_so_fini_calls == 1);
+    }
+
+    auto expect_rejected = [&](const char *name, const SyntheticElf32 &elf) {
+        std::string path = tmp + "/" + name + ".so";
+        write_file(path, elf.finalize());
+        so_module mod;
+        std::string err = capture_stderr([&]() {
+            TEST_CHECK(so_load(&mod, path.c_str(), 0) == -1);
+        });
+        TEST_CHECK(err.find("[so_load]") != std::string::npos);
+        TEST_CHECK(mod.map_size == 0);
+    };
+
+    /* (b) Oversized relocation/init/fini table sizes. */
+    {
+        ValidSo s = make_valid_so(init_fn, fini_fn);
+        s.elf.set_dyn(DT_RELSZ, 0x10000000u);
+        expect_rejected("huge_relsz", s.elf);
+    }
+    {
+        ValidSo s = make_valid_so(init_fn, fini_fn);
+        s.elf.dyn(DT_JMPREL, s.rel);
+        s.elf.set_dyn(DT_PLTRELSZ, 0x10000000u);
+        expect_rejected("huge_pltrelsz", s.elf);
+    }
+    {
+        ValidSo s = make_valid_so(init_fn, fini_fn);
+        s.elf.remove_dyn(DT_REL);
+        expect_rejected("relsz_without_rel", s.elf);
+    }
+    {
+        ValidSo s = make_valid_so(init_fn, fini_fn);
+        s.elf.set_dyn(DT_INIT_ARRAYSZ, 0x10000000u);
+        expect_rejected("huge_init_arraysz", s.elf);
+    }
+    {
+        ValidSo s = make_valid_so(init_fn, fini_fn);
+        s.elf.set_dyn(DT_FINI_ARRAYSZ, 0x10000000u);
+        expect_rejected("huge_fini_arraysz", s.elf);
+    }
+
+    /* (c) DT_HASH nchain past the mapped image, and a truncated hash header
+     * at the end of the mapping (only 4 of the 8 header bytes are in-map). */
+    {
+        ValidSo s = make_valid_so(init_fn, fini_fn);
+        s.elf.patch_u32(s.hash + 4, 0xFFFFFFFFu); /* nchain */
+        expect_rejected("hash_nchain", s.elf);
+    }
+    {
+        ValidSo s = make_valid_so(init_fn, fini_fn);
+        s.elf.set_dyn(DT_HASH, 0xFFCu); /* page end is 0x1000 */
+        expect_rejected("hash_header_trunc", s.elf);
+    }
+
+    /* (d) DT_STRTAB without DT_STRSZ, oversized DT_STRSZ, and DT_STRSZ
+     * without a valid DT_STRTAB pointer. */
+    {
+        ValidSo s = make_valid_so(init_fn, fini_fn);
+        s.elf.remove_dyn(DT_STRSZ);
+        expect_rejected("strtab_no_strsz", s.elf);
+    }
+    {
+        ValidSo s = make_valid_so(init_fn, fini_fn);
+        s.elf.set_dyn(DT_STRSZ, 0xFFFFFFFFu);
+        expect_rejected("huge_strsz", s.elf);
+    }
+    {
+        ValidSo s = make_valid_so(init_fn, fini_fn);
+        s.elf.remove_dyn(DT_STRTAB);
+        expect_rejected("strsz_no_strtab", s.elf);
+    }
+
+    /* (e) r_offset + sizeof(uintptr_t) wraps 32-bit: 0xFFFFFFFC. The load
+     * succeeds, but relocation must reject it without touching the address. */
+    {
+        ValidSo s = make_valid_so(init_fn, fini_fn);
+        s.elf.patch_u32(s.rel, 0xFFFFFFFCu); /* rel[0].r_offset */
+        std::string path = tmp + "/r_offset_wrap.so";
+        write_file(path, s.elf.finalize());
+        so_module mod;
+        TEST_CHECK(so_load(&mod, path.c_str(), 0) == 0);
+        std::string err = capture_stderr([&]() {
+            TEST_CHECK(so_relocate(&mod) == -1);
+        });
+        TEST_CHECK(err.find("[so_reloc]") != std::string::npos);
+        TEST_CHECK(err.find("out of bounds") != std::string::npos);
+        so_unload(&mod);
+    }
+
+    rm_rf_dir(tmp.c_str());
+    std::printf("[PASS] test_so_load_table_bounds\n");
+}
+
+/* ------------------------------------------------------------------ */
 /* Test 6: talos.ini parser                                            */
 /* ------------------------------------------------------------------ */
 
@@ -2652,10 +2972,11 @@ int main(void) {
     test_native_lib_cache_integrity();
     test_obb_autodiscovery();
     test_dt_needed_topological_sort();
+    test_so_load_table_bounds();
     test_talos_config_ini();
     test_dynamic_jni_hooks_and_trace_gen();
     test_arg_passthrough_return_specs();
     test_prepare_apk_engine_routing();
-    std::printf("[PASS] test_apk_config: all 12 tests passed\n");
+    std::printf("[PASS] test_apk_config: all 13 tests passed\n");
     return 0;
 }
