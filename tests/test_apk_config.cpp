@@ -2035,9 +2035,39 @@ static void test_dt_needed_topological_sort(void) {
         TEST_CHECK(talos_sort_libs_by_deps(cyc_dir.c_str(), cyc, 3) == 0);
     });
     TEST_CHECK(err.find("DT_NEEDED cycle detected") != std::string::npos);
+    TEST_CHECK(err.find("input order") != std::string::npos);
+    TEST_CHECK(err.find("canonical order") == std::string::npos);
     TEST_CHECK(std::strcmp(cyc[0], "libC.so") == 0);
     TEST_CHECK(std::strcmp(cyc[1], "libA.so") == 0);
     TEST_CHECK(std::strcmp(cyc[2], "libB.so") == 0);
+
+    /* More than SORT_MAX_LIBS (32) libs must be diagnosed, not silently
+       sorted as a truncated prefix. */
+    std::string big_dir = tmp + "/biglibs";
+    TEST_CHECK(mkdir(big_dir.c_str(), 0755) == 0);
+    char big[33][128];
+    for (size_t i = 0; i < 33; i++)
+        std::snprintf(big[i], sizeof(big[i]), "lib%02zu.so", i);
+    int big_rc = 0;
+    std::string big_err = capture_stderr([&]() {
+        big_rc = talos_sort_libs_by_deps(big_dir.c_str(), big, 33);
+    });
+    TEST_CHECK(big_rc == -1);
+    TEST_CHECK(big_err.find("[SO]") != std::string::npos);
+    TEST_CHECK(big_err.find("33") != std::string::npos);
+    for (size_t i = 0; i < 33; i++) {
+        char expected[128];
+        std::snprintf(expected, sizeof(expected), "lib%02zu.so", i);
+        TEST_CHECK(std::strcmp(big[i], expected) == 0);
+    }
+
+    /* Exactly 32 libs is still within capacity and sorted normally. */
+    char maxlibs[32][128];
+    for (size_t i = 0; i < 32; i++)
+        std::snprintf(maxlibs[i], sizeof(maxlibs[i]), "lib%02zu.so", 31 - i);
+    TEST_CHECK(talos_sort_libs_by_deps(big_dir.c_str(), maxlibs, 32) == 0);
+    TEST_CHECK(std::strcmp(maxlibs[0], "lib00.so") == 0);
+    TEST_CHECK(std::strcmp(maxlibs[31], "lib31.so") == 0);
 
     rm_rf_dir(tmp.c_str());
     std::printf("[PASS] test_dt_needed_topological_sort\n");

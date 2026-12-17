@@ -792,10 +792,21 @@ int talos_sort_libs_by_deps(const char *lib_dir, char libs[][128], size_t count)
     if (!libs || count <= 1) return 0;
 
     #define SORT_MAX_LIBS 32
-    if (count > SORT_MAX_LIBS) count = SORT_MAX_LIBS;
+    if (count > SORT_MAX_LIBS) {
+        fprintf(stderr, "[SO] Error: %zu libraries exceed DT_NEEDED sort limit (%d); leaving order unchanged\n",
+                count, SORT_MAX_LIBS);
+        return -1;
+    }
 
-    /* Read DT_NEEDED for each lib */
-    char needed[SORT_MAX_LIBS][SO_MAX_DT_NEEDED][128];
+    /* Read DT_NEEDED for each lib; heap scratch keeps the stack frame small. */
+    char (*needed)[SO_MAX_DT_NEEDED][128] = calloc(count, sizeof(*needed));
+    char (*sorted)[128] = calloc(count, sizeof(*sorted));
+    if (!needed || !sorted) {
+        fprintf(stderr, "[SO] Error: out of memory sorting %zu libraries by DT_NEEDED\n", count);
+        free(sorted);
+        free(needed);
+        return -1;
+    }
     size_t needed_counts[SORT_MAX_LIBS];
     memset(needed_counts, 0, sizeof(needed_counts));
 
@@ -837,7 +848,6 @@ int talos_sort_libs_by_deps(const char *lib_dir, char libs[][128], size_t count)
     }
 
     /* Kahn's algorithm with canonical priority tie-breaking */
-    char sorted[SORT_MAX_LIBS][128];
     size_t sorted_count = 0;
     int visited[SORT_MAX_LIBS];
     memset(visited, 0, sizeof(visited));
@@ -864,8 +874,8 @@ int talos_sort_libs_by_deps(const char *lib_dir, char libs[][128], size_t count)
         }
 
         if (best < 0) {
-            /* Cycle detected: append remaining in canonical order */
-            fprintf(stderr, "[SO] Warning: DT_NEEDED cycle detected; appending remaining %zu lib(s) in canonical order\n",
+            /* Cycle detected: append remaining in input order */
+            fprintf(stderr, "[SO] Warning: DT_NEEDED cycle detected; appending remaining %zu lib(s) in input order\n",
                     count - sorted_count);
             for (size_t i = 0; i < count; i++) {
                 if (!visited[i]) {
@@ -898,5 +908,7 @@ int talos_sort_libs_by_deps(const char *lib_dir, char libs[][128], size_t count)
     }
 
     memcpy(libs, sorted, count * 128);
+    free(sorted);
+    free(needed);
     return 0;
 }
