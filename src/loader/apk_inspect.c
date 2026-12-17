@@ -46,15 +46,6 @@ typedef struct {
     size_t  alloc;
 } axml_pool_t;
 
-static void bounded_copy(char *dst, size_t dst_sz, const char *src) {
-    if (!dst || dst_sz == 0) return;
-    if (!src) src = "";
-    size_t n = strlen(src);
-    if (n >= dst_sz) n = dst_sz - 1;
-    memcpy(dst, src, n);
-    dst[n] = '\0';
-}
-
 static const char *pool_str(const axml_pool_t *pool, uint32_t idx) {
     if (!pool || idx == 0xFFFFFFFFu || idx >= pool->alloc) return "";
     return pool->strings[idx] ? pool->strings[idx] : "";
@@ -218,7 +209,7 @@ static void resolve_activity_name(const char *pkg, const char *raw,
         talos_append_str(out, out_sz, ".");
         talos_append_str(out, out_sz, raw);
     } else {
-        bounded_copy(out, out_sz, raw);
+        talos_copy_str(out, out_sz, raw);
     }
 }
 
@@ -319,14 +310,14 @@ static int axml_parse_manifest(const uint8_t *data, size_t len,
                     if (ns == 0xFFFFFFFFu &&
                         strcmp(pool_str(&pool, aid_idx), "package") == 0) {
                         attr_value_str(a, &pool, attr_value_buf, sizeof(attr_value_buf));
-                        bounded_copy(info->package_name, sizeof(info->package_name),
-                                     attr_value_buf);
+                        talos_copy_str(info->package_name, sizeof(info->package_name),
+                                       attr_value_buf);
                     } else if (aid == AXML_ATTR_VERSION_CODE) {
                         info->version_code = attr_value_int(a, &pool);
                     } else if (aid == AXML_ATTR_VERSION_NAME) {
                         attr_value_str(a, &pool, attr_value_buf, sizeof(attr_value_buf));
-                        bounded_copy(info->version_name, sizeof(info->version_name),
-                                     attr_value_buf);
+                        talos_copy_str(info->version_name, sizeof(info->version_name),
+                                       attr_value_buf);
                     }
                 }
             } else if (strcmp(el, "application") == 0) {
@@ -348,11 +339,11 @@ static int axml_parse_manifest(const uint8_t *data, size_t len,
                     uint32_t aid = (aid_idx < resmap_count) ? resmap[aid_idx] : 0;
                     if (aid == AXML_ATTR_NAME) {
                         attr_value_str(a, &pool, attr_value_buf, sizeof(attr_value_buf));
-                        bounded_copy(pending_activity, sizeof(pending_activity),
-                                     attr_value_buf);
+                        talos_copy_str(pending_activity, sizeof(pending_activity),
+                                       attr_value_buf);
                         if (fallback_activity[0] == '\0')
-                            bounded_copy(fallback_activity, sizeof(fallback_activity),
-                                         attr_value_buf);
+                            talos_copy_str(fallback_activity, sizeof(fallback_activity),
+                                           attr_value_buf);
                     }
                 }
             } else if (strcmp(el, "intent-filter") == 0) {
@@ -392,8 +383,8 @@ static int axml_parse_manifest(const uint8_t *data, size_t len,
                         attr_value_str(a, &pool, attr_value_buf, sizeof(attr_value_buf));
                 }
                 if (strcmp(attr_name_buf, "android.app.lib_name") == 0) {
-                    bounded_copy(info->native_lib_name, sizeof(info->native_lib_name),
-                                 attr_value_buf);
+                    talos_copy_str(info->native_lib_name, sizeof(info->native_lib_name),
+                                   attr_value_buf);
                 }
             }
         }
@@ -483,9 +474,9 @@ static void apk_detect_engine(talos_zip_t *zip, apk_manifest_info_t *info) {
     }
 
     if (abi_v7a)
-        bounded_copy(info->selected_abi, sizeof(info->selected_abi), "armeabi-v7a");
+        talos_copy_str(info->selected_abi, sizeof(info->selected_abi), "armeabi-v7a");
     else if (abi_arm) {
-        bounded_copy(info->selected_abi, sizeof(info->selected_abi), "armeabi");
+        talos_copy_str(info->selected_abi, sizeof(info->selected_abi), "armeabi");
         fprintf(stderr, "[APK] Warning: no armeabi-v7a .so; falling back to armeabi\n");
     } else {
         info->selected_abi[0] = '\0';
@@ -717,7 +708,7 @@ int apk_extract_libs_cached(const char *apk_path, const char *data_dir,
         }
     }
 
-    bounded_copy(out_lib_dir, out_lib_dir_sz, cache_dir);
+    talos_copy_str(out_lib_dir, out_lib_dir_sz, cache_dir);
 
     DIR *d = opendir(cache_dir);
     if (!d) {
@@ -729,7 +720,7 @@ int apk_extract_libs_cached(const char *apk_path, const char *data_dir,
     while ((de = readdir(d)) != NULL) {
         if (!ends_with(de->d_name, ".so")) continue;
         if (out_libs && count < max_libs)
-            bounded_copy(out_libs[count], 128, de->d_name);
+            talos_copy_str(out_libs[count], 128, de->d_name);
         count++;
     }
     closedir(d);
@@ -762,7 +753,7 @@ static int dir_find_obb(const char *dir, const char *pkg, int version_code,
     talos_append_str(entry_name, sizeof(entry_name), ".obb");
     talos_join_path_bounded(cand, sizeof(cand), dir, entry_name);
     if (access(cand, R_OK) == 0) {
-        bounded_copy(out, out_sz, cand);
+        talos_copy_str(out, out_sz, cand);
         return 0;
     }
 
@@ -787,18 +778,18 @@ static int dir_find_obb(const char *dir, const char *pkg, int version_code,
             if (access(full, R_OK) != 0) continue;
             int is_main = (strncmp(n, "main.", 5) == 0);
             if (is_main && pkg[0] != '\0' && ends_with(n, suffix) && !best_pkg[0])
-                bounded_copy(best_pkg, sizeof(best_pkg), full);
+                talos_copy_str(best_pkg, sizeof(best_pkg), full);
             if (is_main && !best_main[0])
-                bounded_copy(best_main, sizeof(best_main), full);
+                talos_copy_str(best_main, sizeof(best_main), full);
             if (!best_any[0])
-                bounded_copy(best_any, sizeof(best_any), full);
+                talos_copy_str(best_any, sizeof(best_any), full);
         }
         closedir(d);
     }
 
     const char *pick = best_pkg[0] ? best_pkg : (best_main[0] ? best_main : best_any);
     if (pick[0] != '\0') {
-        bounded_copy(out, out_sz, pick);
+        talos_copy_str(out, out_sz, pick);
         return 0;
     }
     return -1;

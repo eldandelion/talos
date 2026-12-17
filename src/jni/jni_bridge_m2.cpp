@@ -1,5 +1,6 @@
 #include "jni/android_classes_m2.hpp"
 #include "jni/android_classes_m2_internal.hpp"
+#include "jni/jni_bridge_m2_internal.hpp"
 #include "jni/jni_softfp_hooks.h"
 #include "jni/jni_vm_common.hpp"
 #include "loader/abi_bionic.h"
@@ -343,8 +344,8 @@ void jni_m2_dump_classes(const char *out_path) {
 #endif
 }
 
-static so_module *find_module_by_name_or_symbol(so_module *mods, size_t mod_count,
-                                                const char *preferred_name, const char *sym_name) {
+so_module *find_module_by_name_or_symbol(so_module *mods, size_t mod_count,
+                                         const char *preferred_name, const char *sym_name) {
     if (!mods || mod_count == 0) return nullptr;
     if (preferred_name && *preferred_name) {
         size_t plen = std::strlen(preferred_name);

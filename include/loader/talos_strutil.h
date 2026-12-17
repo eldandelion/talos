@@ -17,6 +17,9 @@ char *talos_trim_inplace(char *s);
 /* Append src to a bounded dst string, truncating without overflow. */
 void talos_append_str(char *dst, size_t dst_sz, const char *src);
 
+/* Copy src into dst, truncating to dst_sz - 1 bytes and always NUL-terminating; NULL src copies "". */
+void talos_copy_str(char *dst, size_t dst_sz, const char *src);
+
 /* Little-endian binary readers. */
 uint16_t talos_read_le16(const uint8_t *p);
 uint32_t talos_read_le32(const uint8_t *p);

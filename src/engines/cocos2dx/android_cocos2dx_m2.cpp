@@ -703,6 +703,16 @@ int talos_boot_cocos2dx(so_module *mods, size_t mod_count, const m2_config_t *cf
     }
 }
 
+static void m2_instantiate_cocos2dx(jnivm::ENV *env) {
+    M2RuntimeState &s = m2_runtime_state();
+    auto act_obj = m2_instantiate_activity<JavaCocos2dxActivity>(
+        env, g_cocos2dx_engine_desc.default_activity);
+    s.native_activity = act_obj;
+    s.activity.reset();
+    s.unity_player.reset();
+    g_unity_current_activity = act_obj;
+}
+
 static void cocos2dx_register_classes(void *env_raw) {
     jnivm::ENV *env = static_cast<jnivm::ENV *>(env_raw);
     if (!env) return;

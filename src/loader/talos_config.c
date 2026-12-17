@@ -49,11 +49,6 @@ static void unquote_value(char *v) {
     }
 }
 
-static void cfg_copy_str(char *dst, size_t dst_sz, const char *src) {
-    if (dst_sz == 0) return;
-    snprintf(dst, dst_sz, "%s", src);
-}
-
 /*
  * Resolve [paths] entries: absolute paths and "./savedata" are kept as-is;
  * "~/..." expands $HOME; other relative paths resolve against the .ini dir.
@@ -66,7 +61,7 @@ static void cfg_resolve_path(const talos_config_t *cfg, const char *value,
         return;
     }
     if (value[0] == '/' || strcmp(value, "./savedata") == 0) {
-        cfg_copy_str(out, out_sz, value);
+        talos_copy_str(out, out_sz, value);
         return;
     }
     if (value[0] == '~' && (value[1] == '/' || value[1] == '\0')) {
@@ -125,8 +120,8 @@ static void cfg_split_order(talos_config_t *cfg, char *value) {
         }
         tok = talos_trim_inplace(tok);
         if (*tok) {
-            cfg_copy_str(cfg->order[cfg->order_count],
-                         sizeof(cfg->order[cfg->order_count]), tok);
+            talos_copy_str(cfg->order[cfg->order_count],
+                           sizeof(cfg->order[cfg->order_count]), tok);
             cfg->order_count++;
         }
         if (!comma) break;
@@ -176,7 +171,7 @@ static int cfg_parse_hook(talos_config_t *cfg, const char *key,
     memset(h, 0, sizeof(*h));
 
     char kbuf[1024];
-    cfg_copy_str(kbuf, sizeof(kbuf), key);
+    talos_copy_str(kbuf, sizeof(kbuf), key);
     char *p = talos_trim_inplace(kbuf);
 
     if (strncmp(p, "static_field", 12) == 0 && isspace((unsigned char)p[12])) {
@@ -261,14 +256,14 @@ static void cfg_apply_entry(talos_config_t *cfg, const char *section,
                             const char *key, char *value, int line_no) {
     if (strcmp(section, "app") == 0) {
         if (strcmp(key, "name") == 0) {
-            cfg_copy_str(cfg->name, sizeof(cfg->name), value);
+            talos_copy_str(cfg->name, sizeof(cfg->name), value);
             cfg_warn_unapplied_key(key, line_no);
         }
-        else if (strcmp(key, "package") == 0)         cfg_copy_str(cfg->package, sizeof(cfg->package), value);
-        else if (strcmp(key, "activity") == 0)        cfg_copy_str(cfg->activity, sizeof(cfg->activity), value);
+        else if (strcmp(key, "package") == 0)         talos_copy_str(cfg->package, sizeof(cfg->package), value);
+        else if (strcmp(key, "activity") == 0)        talos_copy_str(cfg->activity, sizeof(cfg->activity), value);
         else if (strcmp(key, "version_code") == 0)    cfg->version_code = atoi(value);
-        else if (strcmp(key, "version_name") == 0)    cfg_copy_str(cfg->version_name, sizeof(cfg->version_name), value);
-        else if (strcmp(key, "runtime_mode") == 0)    cfg_copy_str(cfg->runtime_mode, sizeof(cfg->runtime_mode), value);
+        else if (strcmp(key, "version_name") == 0)    talos_copy_str(cfg->version_name, sizeof(cfg->version_name), value);
+        else if (strcmp(key, "runtime_mode") == 0)    talos_copy_str(cfg->runtime_mode, sizeof(cfg->runtime_mode), value);
         else if (strcmp(key, "width") == 0)           cfg->width = atoi(value);
         else if (strcmp(key, "height") == 0)          cfg->height = atoi(value);
         else if (strcmp(key, "dpi") == 0)             cfg->dpi = atoi(value);
@@ -282,14 +277,14 @@ static void cfg_apply_entry(talos_config_t *cfg, const char *section,
             cfg->fullscreen = atoi(value);
             cfg_warn_unapplied_key(key, line_no);
         }
-        else if (strcmp(key, "device_model") == 0)         cfg_copy_str(cfg->device_model, sizeof(cfg->device_model), value);
-        else if (strcmp(key, "device_manufacturer") == 0)  cfg_copy_str(cfg->device_manufacturer, sizeof(cfg->device_manufacturer), value);
-        else if (strcmp(key, "device_hardware") == 0)      cfg_copy_str(cfg->device_hardware, sizeof(cfg->device_hardware), value);
-        else if (strcmp(key, "device_abi") == 0)           cfg_copy_str(cfg->device_abi, sizeof(cfg->device_abi), value);
+        else if (strcmp(key, "device_model") == 0)         talos_copy_str(cfg->device_model, sizeof(cfg->device_model), value);
+        else if (strcmp(key, "device_manufacturer") == 0)  talos_copy_str(cfg->device_manufacturer, sizeof(cfg->device_manufacturer), value);
+        else if (strcmp(key, "device_hardware") == 0)      talos_copy_str(cfg->device_hardware, sizeof(cfg->device_hardware), value);
+        else if (strcmp(key, "device_abi") == 0)           talos_copy_str(cfg->device_abi, sizeof(cfg->device_abi), value);
         else if (strcmp(key, "sdk_int") == 0)              cfg->sdk_int = atoi(value);
     } else if (strcmp(section, "libraries") == 0) {
         if (strcmp(key, "order") == 0)               cfg_split_order(cfg, value);
-        else if (strcmp(key, "il2cpp_lib") == 0)     cfg_copy_str(cfg->il2cpp_lib, sizeof(cfg->il2cpp_lib), value);
+        else if (strcmp(key, "il2cpp_lib") == 0)     talos_copy_str(cfg->il2cpp_lib, sizeof(cfg->il2cpp_lib), value);
     } else if (strcmp(section, "paths") == 0) {
         if (strcmp(key, "data_dir") == 0)            cfg_resolve_path(cfg, value, cfg->data_dir, sizeof(cfg->data_dir));
         else if (strcmp(key, "obb") == 0)            cfg_resolve_path(cfg, value, cfg->obb, sizeof(cfg->obb));
@@ -382,7 +377,7 @@ int talos_config_load(const char *path, talos_config_t *cfg) {
                 fprintf(stderr, "[CFG] Error at line %d: empty section name\n", line_no);
                 continue;
             }
-            cfg_copy_str(section, sizeof(section), name);
+            talos_copy_str(section, sizeof(section), name);
             have_section = 1;
             continue;
         }

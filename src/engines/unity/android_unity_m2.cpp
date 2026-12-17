@@ -1,4 +1,5 @@
 #include "jni/android_classes_m2_internal.hpp"
+#include "jni/jni_bridge_m2_internal.hpp"
 #include "loader/m2_runtime.h"
 #include "loader/talos_engine.h"
 #include "loader/talos_jni_ext.hpp"
@@ -49,31 +50,6 @@ static void clear_pending_jni_exception(JNIEnv *jenv, const char *step) {
         jenv->ExceptionDescribe();
         jenv->ExceptionClear();
     }
-}
-
-static so_module *find_module_by_name_or_symbol(so_module *mods, size_t mod_count,
-                                                const char *preferred_name, const char *sym_name) {
-    if (!mods || mod_count == 0) return nullptr;
-    if (preferred_name && *preferred_name) {
-        size_t plen = std::strlen(preferred_name);
-        for (size_t i = 0; i < mod_count; i++) {
-            size_t nlen = std::strlen(mods[i].name);
-            const char *base = std::strrchr(mods[i].name, '/');
-            base = base ? base + 1 : mods[i].name;
-            if (std::strcmp(base, preferred_name) == 0 ||
-                (nlen >= plen && std::strcmp(mods[i].name + nlen - plen, preferred_name) == 0)) {
-                return &mods[i];
-            }
-        }
-    }
-    if (sym_name && *sym_name) {
-        for (size_t i = 0; i < mod_count; i++) {
-            if (so_symbol(&mods[i], sym_name) != 0) {
-                return &mods[i];
-            }
-        }
-    }
-    return nullptr;
 }
 
 void m2_send_unity_message(jnivm::ENV *env, const char *go, const char *method, const char *arg) {
@@ -412,6 +388,67 @@ static int unity_engine_boot(so_module *mods, size_t mod_count, const m2_config_
     }
     jni_m2_dump_classes(cfg->dump_jni_path);
     return 0;
+}
+
+static void hook_unity_player(jnivm::ENV *env) {
+    auto up_cl = env->GetClass("com/unity3d/player/UnityPlayer");
+    up_cl->Hook(env, "currentActivity", &g_unity_current_activity);
+    up_cl->Hook(env, "getSettings", &JavaUnityPlayer::getSettings);
+    up_cl->Hook(env, "getSplashMode", &JavaUnityPlayer::getSplashMode);
+    up_cl->Hook(env, "getView", &JavaUnityPlayer::getView);
+    up_cl->Hook(env, "executeGLThreadJobs", &JavaUnityPlayer::executeGLThreadJobs);
+    up_cl->Hook(env, "displayChanged", &JavaUnityPlayer::displayChanged);
+    up_cl->Hook(env, "installPresentationDisplay", &JavaUnityPlayer::installPresentationDisplay);
+    up_cl->Hook(env, "disableLogger", &JavaUnityPlayer::disableLogger);
+    up_cl->Hook(env, "loadLibrary", &JavaUnityPlayer::loadLibrary);
+    up_cl->Hook(env, "kill", &JavaUnityPlayer::kill);
+    up_cl->Hook(env, "isFinishing", &JavaUnityPlayer::isFinishing);
+    up_cl->Hook(env, "setFullscreen", &JavaUnityPlayer::setFullscreen);
+    up_cl->Hook(env, "startActivityIndicator", &JavaUnityPlayer::startActivityIndicator);
+    up_cl->Hook(env, "stopActivityIndicator", &JavaUnityPlayer::stopActivityIndicator);
+    up_cl->Hook(env, "showSoftInput", &JavaUnityPlayer::showSoftInput);
+    up_cl->Hook(env, "setSoftInputStr", &JavaUnityPlayer::setSoftInputStr);
+    up_cl->Hook(env, "hideSoftInput", &JavaUnityPlayer::hideSoftInput);
+    up_cl->Hook(env, "showVideoPlayer", &JavaUnityPlayer::showVideoPlayer);
+    up_cl->Hook(env, "hideVideoPlayer", &JavaUnityPlayer::hideVideoPlayer);
+    up_cl->Hook(env, "initCamera", &JavaUnityPlayer::initCamera);
+    up_cl->Hook(env, "getNumCameras", &JavaUnityPlayer::getNumCameras);
+    up_cl->Hook(env, "closeCamera", &JavaUnityPlayer::closeCamera);
+    up_cl->Hook(env, "isCameraFrontFacing", &JavaUnityPlayer::isCameraFrontFacing);
+    up_cl->Hook(env, "getCameraOrientation", &JavaUnityPlayer::getCameraOrientation);
+    up_cl->Hook(env, "addPhoneCallListener", &JavaUnityPlayer::addPhoneCallListener);
+    up_cl->Hook(env, "Location_IsServiceEnabledByUser", &JavaUnityPlayer::Location_IsServiceEnabledByUser);
+    up_cl->Hook(env, "Location_SetDesiredAccuracy", &JavaUnityPlayer::Location_SetDesiredAccuracy);
+    up_cl->Hook(env, "Location_SetDistanceFilter", &JavaUnityPlayer::Location_SetDistanceFilter);
+    up_cl->Hook(env, "Location_StartUpdatingLocation", &JavaUnityPlayer::Location_StartUpdatingLocation);
+    up_cl->Hook(env, "Location_StopUpdatingLocation", &JavaUnityPlayer::Location_StopUpdatingLocation);
+
+    auto upa_cl = env->GetClass("com/unity3d/player/UnityPlayerActivity");
+    upa_cl->Hook(env, "mUnityPlayer", &JavaUnityPlayerActivity::mUnityPlayer);
+}
+
+static void m2_instantiate_unity(jnivm::ENV *env) {
+    M2RuntimeState &s = m2_runtime_state();
+    auto act_obj = m2_instantiate_activity<JavaUnityPlayerActivity>(
+        env, g_unity_engine_desc.default_activity);
+    s.activity = act_obj;
+    s.native_activity.reset();
+    s.unity_player = make_jobj<JavaUnityPlayer>(
+        env, "com/unity3d/player/UnityPlayer");
+    s.activity->mUnityPlayer = s.unity_player;
+    g_unity_current_activity = s.activity;
+
+    ensure_shared_prefs_loaded(s, "playerprefs");
+    {
+        std::lock_guard<std::mutex> lock(s.prefs_mtx);
+        auto &b = s.prefs_buckets["playerprefs"];
+        b.ints["Screenmanager%20Resolution%20Width"] = s.display_width;
+        b.ints["Screenmanager%20Resolution%20Height"] = s.display_height;
+        b.ints["Screenmanager%20Is%20Fullscreen%20mode"] = 0;
+        b.ints["Screenmanager Resolution Width"] = s.display_width;
+        b.ints["Screenmanager Resolution Height"] = s.display_height;
+        b.ints["Screenmanager Is Fullscreen mode"] = 1;
+    }
 }
 
 static void unity_register_classes(void *env_raw) {

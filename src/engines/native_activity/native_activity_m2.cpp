@@ -295,6 +295,16 @@ int talos_boot_native_activity(so_module *mods, size_t mod_count, const m2_confi
     return 0;
 }
 
+static void m2_instantiate_native_activity(jnivm::ENV *env) {
+    M2RuntimeState &s = m2_runtime_state();
+    auto act_obj = m2_instantiate_activity<JavaNativeActivity>(
+        env, g_native_activity_engine_desc.default_activity);
+    s.native_activity = act_obj;
+    s.activity.reset();
+    s.unity_player.reset();
+    g_unity_current_activity = act_obj;
+}
+
 static void native_activity_instantiate(void *env_raw) {
     jnivm::ENV *env = static_cast<jnivm::ENV *>(env_raw);
     if (env) m2_instantiate_native_activity(env);

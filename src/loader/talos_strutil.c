@@ -40,7 +40,7 @@ uint32_t talos_read_le32(const uint8_t *p) {
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-static void strutil_copy_bounded(char *dst, size_t dst_sz, const char *src) {
+void talos_copy_str(char *dst, size_t dst_sz, const char *src) {
     if (!dst || dst_sz == 0) return;
     if (!src) src = "";
     size_t n = strlen(src);
@@ -52,7 +52,7 @@ static void strutil_copy_bounded(char *dst, size_t dst_sz, const char *src) {
 void talos_join_path_bounded(char *out, size_t out_sz, const char *dir, const char *name) {
     if (!out || out_sz == 0) return;
     out[0] = '\0';
-    strutil_copy_bounded(out, out_sz, dir);
+    talos_copy_str(out, out_sz, dir);
     talos_append_str(out, out_sz, "/");
     talos_append_str(out, out_sz, name);
 }
