@@ -1,6 +1,8 @@
 #include "loader/talos_runtime_internal.h"
+#include "loader/talos_input_config.h"
 #include "helpers.hpp"
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -482,6 +484,287 @@ static void test_prepare_ini_runtime_mode_registry(void) {
     std::printf("[PASS] test_prepare_ini_runtime_mode_registry\n");
 }
 
+static void test_prepare_control_profile_wiring(void) {
+    std::string dir = make_temp_dir("talos_rt_prep_control");
+    std::string ini_path = dir + "/game.ini";
+    write_file(ini_path,
+               "[app]\n"
+               "width = 800\n"
+               "height = 480\n"
+               "\n"
+               "[input]\n"
+               "a = touch 0.85 0.80\n"
+               "\n"
+               "[input.cursor]\n"
+               "hotkey = l3\n"
+               "stick = right\n"
+               "speed = 240\n"
+               "\n"
+               "[input.sensors]\n"
+               "accel = true\n"
+               "smoothing = 0.2\n");
+
+    /* (a) Sidecar INI [input.*] -> prepare populates a heap profile and wires
+     * opts->m5.control_profile; shutdown frees and clears both pointers and
+     * is idempotent. */
+    {
+        talos_cli_options_t opts;
+        talos_cli_options_init(&opts, nullptr);
+        opts.m2.lib_dir = dir.c_str();
+        opts.config_path = ini_path.c_str();
+
+        talos_runtime_ctx_t ctx;
+        TEST_CHECK(talos_runtime_prepare(&ctx, &opts, nullptr) == 0);
+        TEST_CHECK(ctx.control_profile != nullptr);
+        TEST_CHECK(opts.m5.control_profile == ctx.control_profile);
+
+        const m5_control_profile_t *cp = ctx.control_profile;
+        TEST_CHECK(cp->layer_count == 1);
+        TEST_CHECK(cp->layers[0].button_count == 1);
+        TEST_CHECK(cp->layers[0].buttons[0].button == M5_BTN_A);
+        TEST_CHECK(cp->layers[0].buttons[0].action == M5_BIND_TOUCH);
+        TEST_CHECK(std::fabs(cp->layers[0].buttons[0].norm_x - 0.85f) < 1e-5f);
+        TEST_CHECK(std::fabs(cp->layers[0].buttons[0].norm_y - 0.80f) < 1e-5f);
+        TEST_CHECK(cp->cursor.enabled == 1);
+        TEST_CHECK(cp->cursor.hotkey_btn == M5_BTN_L3);
+        TEST_CHECK(cp->cursor.hotkey_chord_btn == M5_BTN_NONE);
+        TEST_CHECK(cp->cursor.stick == M5_STICK_RIGHT);
+        TEST_CHECK(cp->sensor.accel_enabled == 1);
+        TEST_CHECK(std::fabs(cp->sensor.smoothing - 0.2f) < 1e-5f);
+
+        talos_runtime_shutdown(&ctx);
+        TEST_CHECK(ctx.control_profile == nullptr);
+        TEST_CHECK(opts.m5.control_profile == nullptr);
+        talos_runtime_shutdown(&ctx);
+        TEST_CHECK(ctx.control_profile == nullptr);
+        TEST_CHECK(opts.m5.control_profile == nullptr);
+    }
+
+    /* (b) No input config anywhere -> NULL profile pointer (zero behavior change). */
+    {
+        talos_cli_options_t opts;
+        talos_cli_options_init(&opts, nullptr);
+        opts.m2.lib_dir = dir.c_str();
+
+        talos_runtime_ctx_t ctx;
+        TEST_CHECK(talos_runtime_prepare(&ctx, &opts, nullptr) == 0);
+        TEST_CHECK(ctx.control_profile == nullptr);
+        TEST_CHECK(opts.m5.control_profile == nullptr);
+        talos_runtime_shutdown(&ctx);
+        TEST_CHECK(ctx.control_profile == nullptr);
+    }
+
+    /* (c) Malformed [input.*] values warn without failing the run and, with no
+     * valid entries, leave the profile unconfigured (pointer NULL). */
+    std::string bad_ini = dir + "/bad.ini";
+    write_file(bad_ini,
+               "[input]\n"
+               "a = touch 0.85\n"
+               "\n"
+               "[input.cursor]\n"
+               "speed = banana\n");
+    {
+        talos_cli_options_t opts;
+        talos_cli_options_init(&opts, nullptr);
+        opts.m2.lib_dir = dir.c_str();
+        opts.config_path = bad_ini.c_str();
+
+        talos_runtime_ctx_t ctx;
+        int rc = -1;
+        std::string err = capture_stderr([&] {
+            rc = talos_runtime_prepare(&ctx, &opts, nullptr);
+        });
+        TEST_CHECK(rc == 0);
+        TEST_CHECK(err.find("[CFG] WARN: [input]") != std::string::npos);
+        TEST_CHECK(ctx.control_profile == nullptr);
+        TEST_CHECK(opts.m5.control_profile == nullptr);
+        talos_runtime_shutdown(&ctx);
+    }
+
+    /* (d) Precedence: profile defaults < CLI < INI (INI wins). */
+    m5_control_profile_t base;
+    talos_input_config_profile_init(&base);
+    base.layers[0].button_count = 1;
+    base.layers[0].buttons[0].button = M5_BTN_B;
+    base.layers[0].buttons[0].action = M5_BIND_BLOCK;
+    base.cursor.enabled = 1;
+    base.cursor.hotkey_btn = M5_BTN_START;
+    base.cursor.hotkey_chord_btn = M5_BTN_NONE;
+    base.cursor.speed_px_per_sec = 300.0f;
+    base.sticks[M5_STICK_LEFT].mode = M5_STICK_SENSOR_ACCEL;
+    base.sensor.accel_enabled = 1;
+
+    talos_game_profile_t profile;
+    std::memset(&profile, 0, sizeof(profile));
+    profile.control_profile = &base;
+
+    /* profile only: heap copy of wrapper defaults, no aliasing. */
+    {
+        talos_cli_options_t opts;
+        talos_cli_options_init(&opts, &profile);
+        opts.m2.lib_dir = dir.c_str();
+
+        talos_runtime_ctx_t ctx;
+        TEST_CHECK(talos_runtime_prepare(&ctx, &opts, &profile) == 0);
+        TEST_CHECK(ctx.control_profile != nullptr);
+        TEST_CHECK(ctx.control_profile != &base);
+        TEST_CHECK(opts.m5.control_profile == ctx.control_profile);
+        TEST_CHECK(ctx.control_profile->cursor.hotkey_btn == M5_BTN_START);
+        TEST_CHECK(ctx.control_profile->cursor.speed_px_per_sec == 300.0f);
+        TEST_CHECK(ctx.control_profile->layers[0].button_count == 1);
+        TEST_CHECK(ctx.control_profile->layers[0].buttons[0].action == M5_BIND_BLOCK);
+        TEST_CHECK(ctx.control_profile->sticks[M5_STICK_LEFT].mode == M5_STICK_SENSOR_ACCEL);
+        TEST_CHECK(ctx.control_profile->sensor.accel_enabled == 1);
+        /* Wrapper base profile stays untouched. */
+        TEST_CHECK(base.cursor.hotkey_btn == M5_BTN_START);
+        talos_runtime_shutdown(&ctx);
+        TEST_CHECK(ctx.control_profile == nullptr);
+        TEST_CHECK(opts.m5.control_profile == nullptr);
+    }
+
+    /* profile + CLI (no INI): CLI overrides profile defaults, others survive. */
+    {
+        talos_cli_options_t opts;
+        talos_cli_options_init(&opts, &profile);
+        char a0[] = "talos-loader";
+        char a1[] = "--cursor-hotkey";
+        char a2[] = "l3";
+        char a3[] = "--accel-stick";
+        char a4[] = "right";
+        char *argv[] = {a0, a1, a2, a3, a4};
+        TEST_CHECK(talos_cli_parse(&opts, 5, argv, &profile) == TALOS_CLI_OK);
+        opts.m2.lib_dir = dir.c_str();
+
+        talos_runtime_ctx_t ctx;
+        TEST_CHECK(talos_runtime_prepare(&ctx, &opts, &profile) == 0);
+        const m5_control_profile_t *cp = ctx.control_profile;
+        TEST_CHECK(cp != nullptr);
+        TEST_CHECK(cp->cursor.hotkey_btn == M5_BTN_L3);
+        TEST_CHECK(cp->cursor.hotkey_chord_btn == M5_BTN_NONE);
+        TEST_CHECK(cp->cursor.enabled == 1);
+        TEST_CHECK(cp->cursor.speed_px_per_sec == 300.0f);
+        TEST_CHECK(cp->cursor.stick == M5_STICK_LEFT);
+        /* --accel-stick right moves the accel stick off left onto right. */
+        TEST_CHECK(cp->sticks[M5_STICK_RIGHT].mode == M5_STICK_SENSOR_ACCEL);
+        TEST_CHECK(cp->sticks[M5_STICK_LEFT].mode == M5_STICK_PASSTHROUGH);
+        TEST_CHECK(cp->sensor.accel_enabled == 1);
+        /* Profile base-layer binding survives the CLI overrides. */
+        TEST_CHECK(cp->layers[0].button_count == 1);
+        TEST_CHECK(cp->layers[0].buttons[0].action == M5_BIND_BLOCK);
+        talos_runtime_shutdown(&ctx);
+    }
+
+    /* profile + CLI + INI: INI wins over both CLI and profile defaults. */
+    std::string override_ini = dir + "/override.ini";
+    write_file(override_ini,
+               "[input.cursor]\n"
+               "hotkey = select+x\n"
+               "\n"
+               "[input.stick.right]\n"
+               "mode = touch_drag\n"
+               "anchor = 0.60 0.50\n"
+               "sensitivity = 1.5\n");
+    {
+        talos_cli_options_t opts;
+        talos_cli_options_init(&opts, &profile);
+        char a0[] = "talos-loader";
+        char a1[] = "--cursor-hotkey";
+        char a2[] = "l3";
+        char a3[] = "--accel-stick";
+        char a4[] = "right";
+        char *argv[] = {a0, a1, a2, a3, a4};
+        TEST_CHECK(talos_cli_parse(&opts, 5, argv, &profile) == TALOS_CLI_OK);
+        opts.m2.lib_dir = dir.c_str();
+        opts.config_path = override_ini.c_str();
+
+        talos_runtime_ctx_t ctx;
+        TEST_CHECK(talos_runtime_prepare(&ctx, &opts, &profile) == 0);
+        const m5_control_profile_t *cp = ctx.control_profile;
+        TEST_CHECK(cp != nullptr);
+        /* INI hotkey overrides CLI --cursor-hotkey l3; profile speed kept. */
+        TEST_CHECK(cp->cursor.hotkey_btn == M5_BTN_SELECT);
+        TEST_CHECK(cp->cursor.hotkey_chord_btn == M5_BTN_X);
+        TEST_CHECK(cp->cursor.speed_px_per_sec == 300.0f);
+        /* INI stick mode overrides CLI --accel-stick right. */
+        TEST_CHECK(cp->sticks[M5_STICK_RIGHT].mode == M5_STICK_TOUCH_DRAG);
+        TEST_CHECK(std::fabs(cp->sticks[M5_STICK_RIGHT].anchor_x - 0.60f) < 1e-5f);
+        TEST_CHECK(std::fabs(cp->sticks[M5_STICK_RIGHT].anchor_y - 0.50f) < 1e-5f);
+        TEST_CHECK(std::fabs(cp->sticks[M5_STICK_RIGHT].sensitivity - 1.5f) < 1e-5f);
+        TEST_CHECK(cp->sticks[M5_STICK_LEFT].mode == M5_STICK_PASSTHROUGH);
+        talos_runtime_shutdown(&ctx);
+    }
+
+    /* --accel-stick none clears the profile accel stick and disables accel. */
+    {
+        talos_cli_options_t opts;
+        talos_cli_options_init(&opts, &profile);
+        char a0[] = "talos-loader";
+        char a1[] = "--accel-stick";
+        char a2[] = "none";
+        char *argv[] = {a0, a1, a2};
+        TEST_CHECK(talos_cli_parse(&opts, 3, argv, &profile) == TALOS_CLI_OK);
+        opts.m2.lib_dir = dir.c_str();
+
+        talos_runtime_ctx_t ctx;
+        TEST_CHECK(talos_runtime_prepare(&ctx, &opts, &profile) == 0);
+        const m5_control_profile_t *cp = ctx.control_profile;
+        TEST_CHECK(cp != nullptr);
+        TEST_CHECK(cp->sticks[M5_STICK_LEFT].mode == M5_STICK_PASSTHROUGH);
+        TEST_CHECK(cp->sensor.accel_enabled == 0);
+        /* Profile cursor hotkey still intact. */
+        TEST_CHECK(cp->cursor.hotkey_btn == M5_BTN_START);
+        talos_runtime_shutdown(&ctx);
+    }
+
+    /* CLI-only (no profile control_profile, no INI): parser defaults + CLI flags. */
+    {
+        talos_cli_options_t opts;
+        talos_cli_options_init(&opts, nullptr);
+        char a0[] = "talos-loader";
+        char a1[] = "--cursor-hotkey";
+        char a2[] = "select+x";
+        char a3[] = "--accel-stick";
+        char a4[] = "left";
+        char *argv[] = {a0, a1, a2, a3, a4};
+        TEST_CHECK(talos_cli_parse(&opts, 5, argv, nullptr) == TALOS_CLI_OK);
+        opts.m2.lib_dir = dir.c_str();
+
+        talos_runtime_ctx_t ctx;
+        TEST_CHECK(talos_runtime_prepare(&ctx, &opts, nullptr) == 0);
+        const m5_control_profile_t *cp = ctx.control_profile;
+        TEST_CHECK(cp != nullptr);
+        TEST_CHECK(cp->layer_count == 1);
+        TEST_CHECK(cp->layers[0].button_count == 0);
+        TEST_CHECK(cp->cursor.enabled == 1);
+        TEST_CHECK(cp->cursor.hotkey_btn == M5_BTN_SELECT);
+        TEST_CHECK(cp->cursor.hotkey_chord_btn == M5_BTN_X);
+        TEST_CHECK(cp->cursor.stick == M5_STICK_LEFT);
+        TEST_CHECK(std::fabs(cp->cursor.speed_px_per_sec - 240.0f) < 1e-5f);
+        TEST_CHECK(cp->cursor.log_coords == 1);
+        TEST_CHECK(cp->sticks[M5_STICK_LEFT].mode == M5_STICK_SENSOR_ACCEL);
+        TEST_CHECK(cp->sensor.accel_enabled == 1);
+        talos_runtime_shutdown(&ctx);
+    }
+
+    /* Failed prepare never leaves a profile behind; shutdown stays safe. */
+    {
+        talos_cli_options_t opts;
+        talos_cli_options_init(&opts, &profile);
+        opts.config_path = ini_path.c_str();
+        /* No lib_dir, no APK: prepare fails with want_usage. */
+        talos_runtime_ctx_t ctx;
+        TEST_CHECK(talos_runtime_prepare(&ctx, &opts, &profile) == 1);
+        TEST_CHECK(ctx.want_usage == 1);
+        TEST_CHECK(ctx.control_profile == nullptr);
+        TEST_CHECK(opts.m5.control_profile == nullptr);
+        talos_runtime_shutdown(&ctx);
+        TEST_CHECK(ctx.control_profile == nullptr);
+    }
+
+    rm_rf_dir(dir.c_str());
+    std::printf("[PASS] test_prepare_control_profile_wiring\n");
+}
+
 int main(void) {
     test_prepare_default_libs_from_libdir();
     test_prepare_ini_merge_and_order();
@@ -491,6 +774,7 @@ int main(void) {
     test_prepare_missing_libdir_requests_usage();
     test_runtime_lifecycle_stages();
     test_prepare_ini_runtime_mode_registry();
+    test_prepare_control_profile_wiring();
     std::printf("ALL TALOS RUNTIME PREPARE TESTS PASSED\n");
     return 0;
 }

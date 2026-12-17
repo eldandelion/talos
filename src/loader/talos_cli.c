@@ -78,6 +78,14 @@ void talos_cli_options_init(talos_cli_options_t *opts,
     m5_cfg->virtual_gamepad = 1;
     m5_cfg->gamepad_name = (profile && profile->gamepad_name) ? profile->gamepad_name : "Generic Gamepad";
     m5_cfg->right_stick_mode = profile ? profile->right_stick_mode : M5_RSTICK_Z_RZ;
+
+    /* Control-profile CLI overrides: explicit sentinels because zero-valued
+     * enums (M5_BTN_A, M5_STICK_LEFT) do not mean "unset". */
+    opts->cursor_hotkey_set = 0;
+    opts->cursor_hotkey_btn = M5_BTN_NONE;
+    opts->cursor_hotkey_chord_btn = M5_BTN_NONE;
+    opts->accel_stick_set = 0;
+    opts->accel_stick = TALOS_ACCEL_STICK_NONE;
 }
 
 talos_cli_status_t talos_cli_parse(talos_cli_options_t *opts,
@@ -183,6 +191,43 @@ talos_cli_status_t talos_cli_parse(talos_cli_options_t *opts,
                 fprintf(stderr, "Unknown --rstick mode '%s' (expected z_rz or rx_ry)\n", rm);
                 return TALOS_CLI_ERROR;
             }
+        } else if (strcmp(argv[i], "--cursor-hotkey") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "Missing value for --cursor-hotkey\n");
+                opts->want_usage = 1;
+                return TALOS_CLI_ERROR;
+            }
+            const char *spec = argv[++i];
+            m5_button_id_t btn = M5_BTN_NONE, chord = M5_BTN_NONE;
+            if (m5_hotkey_parse(spec, &btn, &chord) != 0) {
+                fprintf(stderr,
+                        "Invalid --cursor-hotkey value '%s' (expected a button or button+button, e.g. l3 or select+x)\n",
+                        spec);
+                opts->want_usage = 1;
+                return TALOS_CLI_ERROR;
+            }
+            opts->cursor_hotkey_set = 1;
+            opts->cursor_hotkey_btn = btn;
+            opts->cursor_hotkey_chord_btn = chord;
+        } else if (strcmp(argv[i], "--accel-stick") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "Missing value for --accel-stick\n");
+                opts->want_usage = 1;
+                return TALOS_CLI_ERROR;
+            }
+            const char *stick = argv[++i];
+            if (strcmp(stick, "left") == 0) {
+                opts->accel_stick = TALOS_ACCEL_STICK_LEFT;
+            } else if (strcmp(stick, "right") == 0) {
+                opts->accel_stick = TALOS_ACCEL_STICK_RIGHT;
+            } else if (strcmp(stick, "none") == 0) {
+                opts->accel_stick = TALOS_ACCEL_STICK_NONE;
+            } else {
+                fprintf(stderr, "Invalid --accel-stick value '%s' (expected left, right, or none)\n", stick);
+                opts->want_usage = 1;
+                return TALOS_CLI_ERROR;
+            }
+            opts->accel_stick_set = 1;
         } else if (strcmp(argv[i], "--no-input") == 0) {
             opts->disable_input = 1;
             opts->use_m5 = 0;

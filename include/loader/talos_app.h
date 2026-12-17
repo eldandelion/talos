@@ -34,6 +34,7 @@ typedef struct {
     const char                *il2cpp_lib_name;           /* Optional IL2CPP lib name for GC bridge */
     const char                *gamepad_name;              /* Reported Android InputDevice name */
     m5_right_stick_mode_t      right_stick_mode;          /* Right-stick axis mapping */
+    const m5_control_profile_t *control_profile;          /* Optional wrapper-default control bindings */
     const m2_device_profile_t *device_profile;            /* Optional ro.product / Build.* identity */
     const m2_unity_setting_t  *extra_settings;            /* Optional UnityPlayer.getSettings entries */
     size_t                     extra_setting_count;

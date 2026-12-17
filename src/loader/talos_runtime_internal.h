@@ -34,6 +34,9 @@ typedef struct {
     const talos_game_profile_t *profile;
     talos_config_t              tcfg;
     int                         tcfg_loaded;
+    /* Heap-owned control profile built in prepare (profile -> CLI -> INI);
+     * ~10 KB struct, kept off the stack and freed in shutdown. */
+    m5_control_profile_t       *control_profile;
     const char                 *merged_deny[128];
     size_t                      merged_deny_count;
     m2_unity_setting_t          merged_settings[128];

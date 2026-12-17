@@ -618,6 +618,123 @@ static void test_help_lists_engine_ids(void) {
     std::printf("[PASS] test_help_lists_engine_ids\n");
 }
 
+static void test_control_flags(void) {
+    talos_cli_options_t opts;
+
+    /* Defaults: no control overrides recorded, sentinels not zero-valued enums. */
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(opts.cursor_hotkey_set == 0);
+    TEST_CHECK(opts.cursor_hotkey_btn == M5_BTN_NONE);
+    TEST_CHECK(opts.cursor_hotkey_chord_btn == M5_BTN_NONE);
+    TEST_CHECK(opts.accel_stick_set == 0);
+    TEST_CHECK(opts.accel_stick == TALOS_ACCEL_STICK_NONE);
+
+    /* Single-button and chord hotkeys are accepted and stored parsed. */
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"--cursor-hotkey", "l3"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.cursor_hotkey_set == 1);
+    TEST_CHECK(opts.cursor_hotkey_btn == M5_BTN_L3);
+    TEST_CHECK(opts.cursor_hotkey_chord_btn == M5_BTN_NONE);
+
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"--cursor-hotkey", "select+x"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.cursor_hotkey_set == 1);
+    TEST_CHECK(opts.cursor_hotkey_btn == M5_BTN_SELECT);
+    TEST_CHECK(opts.cursor_hotkey_chord_btn == M5_BTN_X);
+
+    /* Repeated flag: last one wins and clears the previous chord. */
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr,
+                          {"--cursor-hotkey", "select+x", "--cursor-hotkey", "start"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.cursor_hotkey_btn == M5_BTN_START);
+    TEST_CHECK(opts.cursor_hotkey_chord_btn == M5_BTN_NONE);
+
+    /* Invalid hotkey specs are rejected with a diagnostic and a usage request,
+     * leaving the parsed state untouched. */
+    for (const char *bad : {"banana", "a+", "+a", "a+b+c", "a+a", ""}) {
+        talos_cli_options_init(&opts, nullptr);
+        talos_cli_status_t st = TALOS_CLI_OK;
+        std::string aerr = capture_stderr([&] {
+            st = parse_args(&opts, nullptr, {"--cursor-hotkey", bad});
+        });
+        TEST_CHECK(st == TALOS_CLI_ERROR);
+        TEST_CHECK(aerr.find("Invalid --cursor-hotkey") != std::string::npos);
+        TEST_CHECK(opts.want_usage == 1);
+        TEST_CHECK(opts.cursor_hotkey_set == 0);
+        TEST_CHECK(opts.cursor_hotkey_btn == M5_BTN_NONE);
+        TEST_CHECK(opts.cursor_hotkey_chord_btn == M5_BTN_NONE);
+    }
+
+    /* Missing value is rejected like --engine. */
+    talos_cli_options_init(&opts, nullptr);
+    std::string err = capture_stderr([&] {
+        TEST_CHECK(parse_args(&opts, nullptr, {"--cursor-hotkey"}) == TALOS_CLI_ERROR);
+    });
+    TEST_CHECK(err.find("Missing value for --cursor-hotkey") != std::string::npos);
+    TEST_CHECK(opts.want_usage == 1);
+    TEST_CHECK(opts.cursor_hotkey_set == 0);
+
+    /* --accel-stick left|right|none. */
+    struct { const char *arg; talos_accel_stick_t expected; } modes[] = {
+        {"left", TALOS_ACCEL_STICK_LEFT},
+        {"right", TALOS_ACCEL_STICK_RIGHT},
+        {"none", TALOS_ACCEL_STICK_NONE},
+    };
+    for (const auto &m : modes) {
+        talos_cli_options_init(&opts, nullptr);
+        TEST_CHECK(parse_args(&opts, nullptr, {"--accel-stick", m.arg}) == TALOS_CLI_OK);
+        TEST_CHECK(opts.accel_stick_set == 1);
+        TEST_CHECK(opts.accel_stick == m.expected);
+    }
+
+    /* Invalid accel-stick values are rejected with usage; state stays untouched. */
+    for (const char *bad : {"up", "dpad", "bogus", ""}) {
+        talos_cli_options_init(&opts, nullptr);
+        talos_cli_status_t st = TALOS_CLI_OK;
+        std::string aerr = capture_stderr([&] {
+            st = parse_args(&opts, nullptr, {"--accel-stick", bad});
+        });
+        TEST_CHECK(st == TALOS_CLI_ERROR);
+        TEST_CHECK(aerr.find("Invalid --accel-stick") != std::string::npos);
+        TEST_CHECK(opts.want_usage == 1);
+        TEST_CHECK(opts.accel_stick_set == 0);
+        TEST_CHECK(opts.accel_stick == TALOS_ACCEL_STICK_NONE);
+    }
+
+    talos_cli_options_init(&opts, nullptr);
+    err = capture_stderr([&] {
+        TEST_CHECK(parse_args(&opts, nullptr, {"--accel-stick"}) == TALOS_CLI_ERROR);
+    });
+    TEST_CHECK(err.find("Missing value for --accel-stick") != std::string::npos);
+    TEST_CHECK(opts.want_usage == 1);
+    TEST_CHECK(opts.accel_stick_set == 0);
+
+    /* Both flags combine with regular options in one invocation. */
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr,
+                          {"--cursor-hotkey", "l3", "--accel-stick", "right", "--frames", "7"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.cursor_hotkey_set == 1 && opts.cursor_hotkey_btn == M5_BTN_L3);
+    TEST_CHECK(opts.accel_stick_set == 1 && opts.accel_stick == TALOS_ACCEL_STICK_RIGHT);
+    TEST_CHECK(opts.m2.frames == 7);
+    TEST_CHECK(opts.want_usage == 0);
+
+    std::printf("[PASS] test_control_flags\n");
+}
+
+static void test_usage_lists_control_flags(void) {
+    int rc = -1;
+    std::string err = capture_stderr([&] {
+        char a0[] = "talos-loader";
+        char a1[] = "--help";
+        char *argv[] = {a0, a1, nullptr};
+        rc = talos_run_cli(2, argv, nullptr);
+    });
+    TEST_CHECK(rc == 0);
+    TEST_CHECK(err.find("--cursor-hotkey") != std::string::npos);
+    TEST_CHECK(err.find("--accel-stick") != std::string::npos);
+    std::printf("[PASS] test_usage_lists_control_flags\n");
+}
+
 int main(void) {
     test_defaults();
     test_profile_defaults_and_hooks();
@@ -629,6 +746,8 @@ int main(void) {
     test_invalid_values();
     test_help();
     test_help_lists_engine_ids();
-    std::printf("[PASS] test_cli: all 10 tests passed\n");
+    test_control_flags();
+    test_usage_lists_control_flags();
+    std::printf("[PASS] test_cli: all 12 tests passed\n");
     return 0;
 }

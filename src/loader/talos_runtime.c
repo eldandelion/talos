@@ -6,6 +6,7 @@
 #include "loader/ndk_runtime.h"
 #include "loader/talos_jni_runtime.hpp"
 #include "loader/talos_engine.h"
+#include "loader/talos_input_config.h"
 
 #include <fcntl.h>
 #include <signal.h>
@@ -156,6 +157,72 @@ static void disarm_watchdog(talos_runtime_ctx_t *ctx) {
         alarm(0);
         ctx->wd_armed = 0;
     }
+}
+
+/* Force synthetic accelerometer tilt onto one stick (none clears it). The M5
+ * engine only emits accel samples for sticks in sensor_accel mode. */
+static void apply_accel_stick_override(m5_control_profile_t *cp, talos_accel_stick_t sel) {
+    for (int i = 0; i < M5_MAX_STICKS; i++) {
+        if (cp->sticks[i].mode == M5_STICK_SENSOR_ACCEL)
+            cp->sticks[i].mode = M5_STICK_PASSTHROUGH;
+    }
+    if (sel == TALOS_ACCEL_STICK_LEFT || sel == TALOS_ACCEL_STICK_RIGHT) {
+        m5_stick_id_t sid = (sel == TALOS_ACCEL_STICK_LEFT) ? M5_STICK_LEFT : M5_STICK_RIGHT;
+        cp->sticks[sid].mode = M5_STICK_SENSOR_ACCEL;
+        cp->sensor.accel_enabled = 1;
+    } else {
+        cp->sensor.accel_enabled = 0;
+    }
+}
+
+/*
+ * Build the heap control profile for this run by layering profile defaults
+ * -> CLI overrides -> INI [input.*] entries (INI wins). Sets *out_profile to
+ * NULL when nothing configured the profile (zero behavior change for runs
+ * without [input.*] entries, control flags or a profile control_profile).
+ * Returns 0 on success or -1 on allocation failure.
+ */
+static int build_control_profile(const talos_runtime_ctx_t *ctx,
+                                 const talos_cli_options_t *opts,
+                                 m5_control_profile_t **out_profile) {
+    *out_profile = NULL;
+    const m5_control_profile_t *base =
+        (ctx->profile && ctx->profile->control_profile) ? ctx->profile->control_profile : NULL;
+    int cli_set = opts->cursor_hotkey_set || opts->accel_stick_set;
+    if (!base && !cli_set && !ctx->tcfg_loaded) return 0;
+
+    m5_control_profile_t *cp = (m5_control_profile_t *)calloc(1, sizeof(*cp));
+    if (!cp) return -1;
+    if (base) {
+        *cp = *base;
+    } else {
+        talos_input_config_profile_init(cp);
+    }
+    if (opts->cursor_hotkey_set) {
+        /* Any cursor hotkey override implies an enabled virtual cursor. */
+        cp->cursor.enabled = 1;
+        cp->cursor.hotkey_btn = opts->cursor_hotkey_btn;
+        cp->cursor.hotkey_chord_btn = opts->cursor_hotkey_chord_btn;
+    }
+    if (opts->accel_stick_set) {
+        apply_accel_stick_override(cp, opts->accel_stick);
+    }
+    int applied = ctx->tcfg_loaded ? talos_input_config_apply(&ctx->tcfg, cp) : 0;
+    if (!base && !cli_set && applied <= 0) {
+        free(cp);
+        return 0;
+    }
+    *out_profile = cp;
+    return 0;
+}
+
+/* M5 frame-poll wrapper: pump SDL input, then mirror cursor state into M3. */
+static void talos_frame_poll(int *out_quit_requested) {
+    m5_input_poll_sdl_events(out_quit_requested);
+    int visible = 0, pressed = 0;
+    float nx = 0.0f, ny = 0.0f;
+    m5_input_get_cursor_state(&visible, &nx, &ny, &pressed);
+    m3_graphics_set_cursor(visible, nx, ny, pressed);
 }
 
 int talos_runtime_prepare(talos_runtime_ctx_t *ctx, talos_cli_options_t *opts,
@@ -437,6 +504,18 @@ int talos_runtime_prepare(talos_runtime_ctx_t *ctx, talos_cli_options_t *opts,
                      opts->m2.lib_dir, ctx->lib_names[i]);
         }
     }
+
+    /* Control profile wiring: profile defaults -> CLI -> INI (INI wins).
+     * Heap-owned (~10 KB); freed by talos_runtime_shutdown(). */
+    opts->m5.control_profile = NULL;
+    m5_control_profile_t *cp = NULL;
+    if (build_control_profile(ctx, opts, &cp) != 0) {
+        fprintf(stderr, "[TALOS] FAIL allocating control profile\n");
+        free_loaded_config(ctx);
+        return 1;
+    }
+    ctx->control_profile = cp;
+    opts->m5.control_profile = cp;
     return 0;
 }
 
@@ -497,12 +576,14 @@ int talos_runtime_init(talos_runtime_ctx_t *ctx) {
             return 1;
         }
         ctx->stages |= TALOS_STAGE_M5;
-        opts->m2.on_frame_poll = m5_input_poll_sdl_events;
+        opts->m2.on_frame_poll = talos_frame_poll;
         opts->m2.pop_input_event = m5_input_pop_event;
         opts->m2.pop_focus_event = m5_input_pop_focus_event;
         opts->m2.is_gamepad_present = m5_input_is_gamepad_present;
         opts->m2.get_gamepad_name = m5_input_get_gamepad_name;
         opts->m2.on_input_injected = m5_input_notify_injected;
+        opts->m2.poll_sensor_sample = m5_input_get_sensor_sample;
+        ndk_sensor_set_provider(m5_input_get_sensor_sample);
         printf("[M5] Input ready: controllers=%d virtual_gamepad=%d preset=\"%s\"\n",
                m5_input_get_controller_count(), opts->m5.virtual_gamepad,
                m5_input_get_gamepad_name(1));
@@ -720,6 +801,8 @@ void talos_runtime_shutdown(talos_runtime_ctx_t *ctx) {
         ctx->stages &= ~(unsigned)TALOS_STAGE_JNI;
     }
     if (ctx->stages & TALOS_STAGE_M5) {
+        ndk_sensor_set_provider(NULL);
+        m3_graphics_set_cursor(0, 0.0f, 0.0f, 0);
         m5_input_shutdown();
         ctx->stages &= ~(unsigned)TALOS_STAGE_M5;
     }
@@ -743,6 +826,13 @@ void talos_runtime_shutdown(talos_runtime_ctx_t *ctx) {
         for (size_t i = ctx->lib_count; i > 0; i--) {
             so_unload(&ctx->mods[i - 1]);
         }
+    }
+    if (ctx->control_profile) {
+        if (ctx->opts && ctx->opts->m5.control_profile == ctx->control_profile) {
+            ctx->opts->m5.control_profile = NULL;
+        }
+        free(ctx->control_profile);
+        ctx->control_profile = NULL;
     }
     free_loaded_config(ctx);
 }

@@ -14,6 +14,13 @@ typedef enum {
     TALOS_CLI_ERROR = -1
 } talos_cli_status_t;
 
+/* --accel-stick selection: which stick drives synthetic accelerometer tilt. */
+typedef enum {
+    TALOS_ACCEL_STICK_NONE  = -1,
+    TALOS_ACCEL_STICK_LEFT  = M5_STICK_LEFT,
+    TALOS_ACCEL_STICK_RIGHT = M5_STICK_RIGHT
+} talos_accel_stick_t;
+
 /*
  * Parsed CLI options for talos_run_cli().
  *
@@ -43,6 +50,13 @@ typedef struct {
     /* Set when runtime_mode came from an explicit --engine/--native-activity/
      * --cocos2dx flag or INI runtime_mode, rather than the default/profile. */
     int                  runtime_mode_explicit;
+    /* Control-profile overrides captured by talos_cli_parse() and merged in
+     * talos_runtime_prepare() as profile defaults -> CLI -> INI (INI wins). */
+    int                  cursor_hotkey_set;       /* --cursor-hotkey supplied */
+    m5_button_id_t       cursor_hotkey_btn;       /* parsed hotkey (chord first button) */
+    m5_button_id_t       cursor_hotkey_chord_btn; /* parsed chord button or M5_BTN_NONE */
+    int                  accel_stick_set;         /* --accel-stick supplied */
+    talos_accel_stick_t  accel_stick;             /* selected accel tilt stick */
 } talos_cli_options_t;
 
 /* Populate opts with the default configuration plus profile overrides. */
