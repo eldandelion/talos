@@ -146,6 +146,8 @@ struct ZipSpec {
     std::string data;
     bool deflate = false;
     bool no_compressed_bytes = false; /* method 8 with an empty stored stream */
+    bool has_raw_payload = false;     /* use raw_payload verbatim as stored stream */
+    std::string raw_payload;
 };
 
 static ZipSpec zip_store(const std::string &name, const std::string &data) {
@@ -172,6 +174,16 @@ static ZipSpec zip_deflate_empty_stream(const std::string &name) {
     return s;
 }
 
+static ZipSpec zip_deflate_corrupt(const std::string &name, const std::string &data) {
+    ZipSpec s;
+    s.name = name;
+    s.data = data;
+    s.deflate = true;
+    s.has_raw_payload = true;
+    s.raw_payload = "not-a-valid-deflate-stream";
+    return s;
+}
+
 static void write_test_zip(const std::string &path, const std::vector<ZipSpec> &specs) {
     struct BuiltEntry {
         std::string name;
@@ -185,9 +197,11 @@ static void write_test_zip(const std::string &path, const std::vector<ZipSpec> &
     std::string out;
     std::vector<BuiltEntry> built;
     for (const auto &sp : specs) {
-        std::string payload = sp.no_compressed_bytes
-                                  ? std::string()
-                                  : (sp.deflate ? raw_deflate(sp.data) : sp.data);
+        std::string payload = sp.has_raw_payload
+                                  ? sp.raw_payload
+                                  : (sp.no_compressed_bytes
+                                         ? std::string()
+                                         : (sp.deflate ? raw_deflate(sp.data) : sp.data));
         uLong crc = crc32(0L, Z_NULL, 0);
         if (!sp.data.empty()) {
             crc = crc32(crc, reinterpret_cast<const Bytef *>(sp.data.data()),
@@ -1292,6 +1306,197 @@ static void test_so_cache_stamp_and_invalidation(void) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Test 3b: native-lib cache integrity (atomic extract, stale purge)   */
+/* ------------------------------------------------------------------ */
+
+static void test_native_lib_cache_integrity(void) {
+    std::string tmp = make_temp_dir("talos_cache_integrity");
+    std::string data_dir = tmp + "/data";
+
+    /* (a) Corrupt DEFLATE: extraction fails and leaves neither dest nor tmp,
+     * and a pre-existing destination file is left untouched. */
+    {
+        std::string zip_path = tmp + "/corrupt.zip";
+        write_test_zip(zip_path, {zip_deflate_corrupt("bad.bin", "expected-bytes")});
+        talos_zip_t *zip = talos_zip_open(zip_path.c_str());
+        TEST_CHECK(zip != nullptr);
+        const talos_zip_entry_t *e = talos_zip_find(zip, "bad.bin");
+        TEST_CHECK(e != nullptr);
+        TEST_CHECK(e->method == 8);
+
+        std::string dest = tmp + "/out_bad.bin";
+        TEST_CHECK(talos_zip_extract_to_file(zip, e, dest.c_str(), 0755) == -1);
+        struct stat st{};
+        TEST_CHECK(stat(dest.c_str(), &st) != 0);
+        TEST_CHECK(stat((dest + ".tmp").c_str(), &st) != 0);
+
+        write_file(dest, "previous-contents");
+        TEST_CHECK(talos_zip_extract_to_file(zip, e, dest.c_str(), 0755) == -1);
+        TEST_CHECK(read_file(dest) == "previous-contents");
+        TEST_CHECK(stat((dest + ".tmp").c_str(), &st) != 0);
+        talos_zip_close(zip);
+    }
+
+    /* (b) Failed re-extraction over a populated cache: the stale stamp and old
+     * libraries are removed and the corrupt entry leaves no partial file. */
+    {
+        std::string apk = tmp + "/partial.apk";
+        ManifestSpec ms;
+        ms.package = "com.test.cachelib.partial";
+        std::string manifest = build_axml_manifest(ms);
+
+        write_test_zip(apk, {
+            zip_store("AndroidManifest.xml", manifest),
+            zip_store("lib/armeabi-v7a/libold.so", "old-good-bytes"),
+        });
+        apk_manifest_info_t info{};
+        TEST_CHECK(apk_inspect_archive(apk.c_str(), &info) == 0);
+        char lib_dir[1024];
+        char libs[8][128];
+        size_t count = 0;
+        TEST_CHECK(apk_extract_libs_cached(apk.c_str(), data_dir.c_str(), &info,
+                                           lib_dir, sizeof(lib_dir), libs, 8, &count) == 0);
+        TEST_CHECK(count == 1);
+        std::string cache_dir = lib_dir;
+        struct stat st{};
+        TEST_CHECK(stat((cache_dir + "/.talos_cache.stamp").c_str(), &st) == 0);
+
+        /* Same package, new APK revision (size changes): one good lib and one
+         * corrupt lib. */
+        write_test_zip(apk, {
+            zip_store("AndroidManifest.xml", manifest),
+            zip_store("lib/armeabi-v7a/libgood.so", "good-bytes-longer"),
+            zip_deflate_corrupt("lib/armeabi-v7a/libbad.so", "bad-lib-bytes"),
+        });
+        TEST_CHECK(apk_inspect_archive(apk.c_str(), &info) == 0);
+        count = 99;
+        std::string err = capture_stderr([&]() {
+            TEST_CHECK(apk_extract_libs_cached(apk.c_str(), data_dir.c_str(), &info,
+                                               lib_dir, sizeof(lib_dir), libs, 8, &count) == -1);
+        });
+        TEST_CHECK(count == 0);
+        TEST_CHECK(err.find("libbad.so") != std::string::npos);
+        TEST_CHECK(stat((cache_dir + "/.talos_cache.stamp").c_str(), &st) != 0);
+        TEST_CHECK(stat((cache_dir + "/libold.so").c_str(), &st) != 0);
+        TEST_CHECK(stat((cache_dir + "/libgood.so").c_str(), &st) != 0);
+        TEST_CHECK(stat((cache_dir + "/libbad.so").c_str(), &st) != 0);
+        TEST_CHECK(stat((cache_dir + "/libbad.so.tmp").c_str(), &st) != 0);
+        TEST_CHECK(stat((cache_dir + "/libgood.so.tmp").c_str(), &st) != 0);
+    }
+
+    /* (c) Cache miss purges stale .so/.tmp files and re-extraction yields
+     * exactly the current APK's libraries. */
+    {
+        std::string apk = tmp + "/redef.apk";
+        ManifestSpec ms;
+        ms.package = "com.test.cachelib.redef";
+        std::string manifest = build_axml_manifest(ms);
+        write_test_zip(apk, {
+            zip_store("AndroidManifest.xml", manifest),
+            zip_store("lib/armeabi-v7a/libold.so", "old"),
+            zip_store("lib/armeabi-v7a/libkeep.so", "keep-v1"),
+        });
+
+        apk_manifest_info_t info{};
+        TEST_CHECK(apk_inspect_archive(apk.c_str(), &info) == 0);
+        char lib_dir[1024];
+        char libs[8][128];
+        size_t count = 0;
+        TEST_CHECK(apk_extract_libs_cached(apk.c_str(), data_dir.c_str(), &info,
+                                           lib_dir, sizeof(lib_dir), libs, 8, &count) == 0);
+        TEST_CHECK(count == 2);
+        std::string cache_dir = lib_dir;
+
+        write_file(cache_dir + "/libghost.so", "ghost");
+        write_file(cache_dir + "/libghost.so.tmp", "ghost-tmp");
+
+        /* New APK revision: libold dropped, libnew added (size changes). */
+        write_test_zip(apk, {
+            zip_store("AndroidManifest.xml", manifest),
+            zip_store("lib/armeabi-v7a/libkeep.so", "keep-v2"),
+            zip_store("lib/armeabi-v7a/libnew.so", "new-lib-bytes"),
+        });
+        TEST_CHECK(apk_inspect_archive(apk.c_str(), &info) == 0);
+        count = 0;
+        TEST_CHECK(apk_extract_libs_cached(apk.c_str(), data_dir.c_str(), &info,
+                                           lib_dir, sizeof(lib_dir), libs, 8, &count) == 0);
+        TEST_CHECK(count == 2);
+        bool has_keep = false, has_new = false, has_old = false;
+        for (size_t i = 0; i < count; i++) {
+            if (std::strcmp(libs[i], "libkeep.so") == 0) has_keep = true;
+            if (std::strcmp(libs[i], "libnew.so") == 0) has_new = true;
+            if (std::strcmp(libs[i], "libold.so") == 0) has_old = true;
+        }
+        TEST_CHECK(has_keep && has_new && !has_old);
+        TEST_CHECK(read_file(cache_dir + "/libkeep.so") == "keep-v2");
+        TEST_CHECK(read_file(cache_dir + "/libnew.so") == "new-lib-bytes");
+        struct stat st{};
+        TEST_CHECK(stat((cache_dir + "/libold.so").c_str(), &st) != 0);
+        TEST_CHECK(stat((cache_dir + "/libghost.so").c_str(), &st) != 0);
+        TEST_CHECK(stat((cache_dir + "/libghost.so.tmp").c_str(), &st) != 0);
+        TEST_CHECK(stat((cache_dir + "/.talos_cache.stamp").c_str(), &st) == 0);
+    }
+
+    /* (d) Zero-lib APK: stale stamp and files are purged, no stamp written,
+     * and the call fails. */
+    {
+        std::string apk = tmp + "/empty.apk";
+        ManifestSpec ms;
+        ms.package = "com.test.cachelib.empty";
+        write_test_zip(apk, {zip_store("AndroidManifest.xml", build_axml_manifest(ms))});
+        apk_manifest_info_t info{};
+        TEST_CHECK(apk_inspect_archive(apk.c_str(), &info) == 0);
+
+        std::string cache_dir = data_dir + "/lib_cache/com.test.cachelib.empty";
+        TEST_CHECK(mkdir(cache_dir.c_str(), 0755) == 0);
+        write_file(cache_dir + "/.talos_cache.stamp", "size=0 mtime=0 abi=\n");
+        write_file(cache_dir + "/libstale.so", "stale");
+
+        char lib_dir[1024];
+        char libs[8][128];
+        size_t count = 7;
+        std::string err = capture_stderr([&]() {
+            TEST_CHECK(apk_extract_libs_cached(apk.c_str(), data_dir.c_str(), &info,
+                                               lib_dir, sizeof(lib_dir), libs, 8, &count) == -1);
+        });
+        TEST_CHECK(count == 0);
+        TEST_CHECK(err.find("no libraries found") != std::string::npos);
+        struct stat st{};
+        TEST_CHECK(stat((cache_dir + "/.talos_cache.stamp").c_str(), &st) != 0);
+        TEST_CHECK(stat((cache_dir + "/libstale.so").c_str(), &st) != 0);
+    }
+
+    /* (e) More libraries than max_libs: truncated output is reported with a
+     * warning instead of silently dropping entries. */
+    {
+        std::string apk = tmp + "/many.apk";
+        ManifestSpec ms;
+        ms.package = "com.test.cachelib.many";
+        write_test_zip(apk, {
+            zip_store("AndroidManifest.xml", build_axml_manifest(ms)),
+            zip_store("lib/armeabi-v7a/liba.so", "a"),
+            zip_store("lib/armeabi-v7a/libb.so", "b"),
+            zip_store("lib/armeabi-v7a/libc.so", "c"),
+        });
+        apk_manifest_info_t info{};
+        TEST_CHECK(apk_inspect_archive(apk.c_str(), &info) == 0);
+        char lib_dir[1024];
+        char small_libs[2][128];
+        size_t count = 0;
+        std::string err = capture_stderr([&]() {
+            TEST_CHECK(apk_extract_libs_cached(apk.c_str(), data_dir.c_str(), &info,
+                                               lib_dir, sizeof(lib_dir), small_libs, 2,
+                                               &count) == 0);
+        });
+        TEST_CHECK(count == 2);
+        TEST_CHECK(err.find("truncated") != std::string::npos);
+    }
+
+    rm_rf_dir(tmp.c_str());
+    std::printf("[PASS] test_native_lib_cache_integrity\n");
+}
+
+/* ------------------------------------------------------------------ */
 /* Test 4: OBB auto-discovery priority                                 */
 /* ------------------------------------------------------------------ */
 
@@ -2250,12 +2455,13 @@ int main(void) {
     test_axml_utf8_and_utf16_manifest();
     test_axml_malformed_manifests();
     test_so_cache_stamp_and_invalidation();
+    test_native_lib_cache_integrity();
     test_obb_autodiscovery();
     test_dt_needed_topological_sort();
     test_talos_config_ini();
     test_dynamic_jni_hooks_and_trace_gen();
     test_arg_passthrough_return_specs();
     test_prepare_apk_engine_routing();
-    std::printf("[PASS] test_apk_config: all 10 tests passed\n");
+    std::printf("[PASS] test_apk_config: all 11 tests passed\n");
     return 0;
 }

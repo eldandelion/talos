@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <zlib.h>
 
 #define ZIP_CD_SIG     0x02014b50u
@@ -214,91 +215,95 @@ int talos_zip_extract_to_file(talos_zip_t *zip, const talos_zip_entry_t *entry,
 
     if (seek_to_entry_data(zip, entry) != 0) return -1;
 
-    FILE *out = fopen(dest_path, "wb");
-    if (!out) return -1;
+    /* Extract into <dest>.tmp and rename on full success so a failed or
+     * partial extraction never leaves a truncated file at dest_path. */
+    size_t dest_len = strlen(dest_path);
+    char *tmp_path = (char *)malloc(dest_len + sizeof(".tmp"));
+    if (!tmp_path) return -1;
+    memcpy(tmp_path, dest_path, dest_len);
+    memcpy(tmp_path + dest_len, ".tmp", sizeof(".tmp"));
+
+    FILE *out = fopen(tmp_path, "wb");
+    if (!out) {
+        free(tmp_path);
+        return -1;
+    }
+
+    int ok = 0;
 
     if (entry->method == 0) {
         uint8_t chunk[ZIP_CHUNK_SZ];
         uint32_t remaining = entry->uncomp_size;
+        ok = 1;
         while (remaining > 0) {
             size_t to_read = remaining < ZIP_CHUNK_SZ ? remaining : ZIP_CHUNK_SZ;
-            if (fread(chunk, 1, to_read, zip->fp) != to_read) {
-                fclose(out); return -1;
-            }
-            if (fwrite(chunk, 1, to_read, out) != to_read) {
-                fclose(out); return -1;
+            if (fread(chunk, 1, to_read, zip->fp) != to_read ||
+                fwrite(chunk, 1, to_read, out) != to_read) {
+                ok = 0;
+                break;
             }
             remaining -= (uint32_t)to_read;
         }
-        fclose(out);
-        chmod(dest_path, (mode_t)mode);
-        return 0;
-    }
-
-    /* DEFLATE: bounded streaming inflate through fixed-size input/output chunks. */
-    if (entry->comp_size == 0) {
+    } else if (entry->comp_size == 0) {
         /* Nothing to inflate: only a zero-length payload counts as success. */
-        fclose(out);
-        if (entry->uncomp_size != 0) return -1;
-        chmod(dest_path, (mode_t)mode);
-        return 0;
-    }
-
-    uint8_t obuf[ZIP_CHUNK_SZ];
-    uint8_t cbuf[ZIP_CHUNK_SZ];
-    z_stream zs;
-    memset(&zs, 0, sizeof(zs));
-    if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) {
-        fclose(out);
-        return -1;
-    }
-
-    uint32_t remaining = entry->comp_size;
-    int zr = Z_OK;
-    while (zr == Z_OK) {
-        if (zs.avail_in == 0 && remaining > 0) {
-            size_t want = remaining < sizeof(cbuf) ? remaining : sizeof(cbuf);
-            size_t got = fread(cbuf, 1, want, zip->fp);
-            if (got != want) {
-                inflateEnd(&zs);
-                fclose(out);
-                return -1;
+        ok = (entry->uncomp_size == 0);
+    } else {
+        /* DEFLATE: bounded streaming inflate through fixed-size input/output chunks. */
+        uint8_t obuf[ZIP_CHUNK_SZ];
+        uint8_t cbuf[ZIP_CHUNK_SZ];
+        z_stream zs;
+        memset(&zs, 0, sizeof(zs));
+        if (inflateInit2(&zs, -MAX_WBITS) == Z_OK) {
+            uint32_t remaining = entry->comp_size;
+            int zr = Z_OK;
+            ok = 1;
+            while (zr == Z_OK) {
+                if (zs.avail_in == 0 && remaining > 0) {
+                    size_t want = remaining < sizeof(cbuf) ? remaining : sizeof(cbuf);
+                    size_t got = fread(cbuf, 1, want, zip->fp);
+                    if (got != want) {
+                        ok = 0;
+                        break;
+                    }
+                    remaining -= (uint32_t)got;
+                    zs.next_in = cbuf;
+                    zs.avail_in = (uInt)got;
+                }
+                zs.next_out = obuf;
+                zs.avail_out = ZIP_CHUNK_SZ;
+                /* Flush only once every compressed byte has been handed to zlib. */
+                zr = inflate(&zs, (zs.avail_in > 0 || remaining > 0) ? Z_NO_FLUSH : Z_FINISH);
+                if (zr != Z_OK && zr != Z_STREAM_END) {
+                    ok = 0;
+                    break;
+                }
+                size_t produced = ZIP_CHUNK_SZ - zs.avail_out;
+                if (produced > 0 && fwrite(obuf, 1, produced, out) != produced) {
+                    ok = 0;
+                    break;
+                }
+                if (zr == Z_OK && produced == 0 && zs.avail_in == 0 && remaining == 0) {
+                    ok = 0;
+                    break;
+                }
             }
-            remaining -= (uint32_t)got;
-            zs.next_in = cbuf;
-            zs.avail_in = (uInt)got;
-        }
-        zs.next_out = obuf;
-        zs.avail_out = ZIP_CHUNK_SZ;
-        /* Flush only once every compressed byte has been handed to zlib. */
-        zr = inflate(&zs, (zs.avail_in > 0 || remaining > 0) ? Z_NO_FLUSH : Z_FINISH);
-        if (zr != Z_OK && zr != Z_STREAM_END) {
+            uLong total_out = zs.total_out;
             inflateEnd(&zs);
-            fclose(out);
-            return -1;
-        }
-        size_t produced = ZIP_CHUNK_SZ - zs.avail_out;
-        if (produced > 0 && fwrite(obuf, 1, produced, out) != produced) {
-            inflateEnd(&zs);
-            fclose(out);
-            return -1;
-        }
-        if (zr == Z_OK && produced == 0 && zs.avail_in == 0 && remaining == 0) {
-            inflateEnd(&zs);
-            fclose(out);
-            return -1;
+            if (ok && (zr != Z_STREAM_END || total_out != entry->uncomp_size)) ok = 0;
         }
     }
 
-    uLong total_out = zs.total_out;
-    inflateEnd(&zs);
+    if (fclose(out) != 0) ok = 0;
 
-    if (zr != Z_STREAM_END || total_out != entry->uncomp_size) {
-        fclose(out);
-        return -1;
+    if (ok) {
+        chmod(tmp_path, (mode_t)mode);
+        if (rename(tmp_path, dest_path) == 0) {
+            free(tmp_path);
+            return 0;
+        }
     }
 
-    fclose(out);
-    chmod(dest_path, (mode_t)mode);
-    return 0;
+    unlink(tmp_path);
+    free(tmp_path);
+    return -1;
 }

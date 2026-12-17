@@ -602,6 +602,21 @@ static int cache_stamp_matches(const char *stamp_path, const struct stat *st,
     return matched;
 }
 
+/* Remove cached libraries and partial-extraction temp files from the cache dir. */
+static void cache_purge_artifacts(const char *cache_dir) {
+    DIR *d = opendir(cache_dir);
+    if (!d) return;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (!ends_with(de->d_name, ".so") && !ends_with(de->d_name, ".tmp")) continue;
+        char path[1280];
+        snprintf(path, sizeof(path), "%s/%s", cache_dir, de->d_name);
+        if (unlink(path) != 0)
+            fprintf(stderr, "[CACHE] Warning: failed to remove stale file: %s\n", path);
+    }
+    closedir(d);
+}
+
 int apk_extract_libs_cached(const char *apk_path, const char *data_dir,
                             const apk_manifest_info_t *info,
                             char *out_lib_dir, size_t out_lib_dir_sz,
@@ -640,6 +655,11 @@ int apk_extract_libs_cached(const char *apk_path, const char *data_dir,
         printf("[CACHE] Miss for %s (size=%lld mtime=%lld abi=%s), extracting\n",
                pkg_dir, (long long)st.st_size, (long long)st.st_mtime, abi);
 
+        /* Invalidate the old stamp and purge stale artifacts up front so a
+         * failed or partial extraction never validates or reports old libs. */
+        unlink(stamp_path);
+        cache_purge_artifacts(cache_dir);
+
         talos_zip_t *zip = talos_zip_open(apk_path);
         if (!zip) {
             fprintf(stderr, "[CACHE] Failed to open APK: %s\n", apk_path);
@@ -650,6 +670,7 @@ int apk_extract_libs_cached(const char *apk_path, const char *data_dir,
         snprintf(prefix, sizeof(prefix), "lib/%s/", abi);
         size_t prefix_len = strlen(prefix);
         size_t extracted = 0;
+        size_t failed = 0;
 
         size_t n = talos_zip_entry_count(zip);
         for (size_t i = 0; i < n; i++) {
@@ -666,16 +687,24 @@ int apk_extract_libs_cached(const char *apk_path, const char *data_dir,
             snprintf(dest, sizeof(dest), "%s/%s", cache_dir, base);
             if (talos_zip_extract_to_file(zip, e, dest, 0755) != 0) {
                 fprintf(stderr, "[CACHE] Failed to extract %s\n", e->name);
+                failed++;
                 continue;
             }
             extracted++;
         }
         talos_zip_close(zip);
 
-        if (extracted == 0)
-            fprintf(stderr, "[CACHE] Warning: no libraries found under %s\n", prefix);
-        else
-            printf("[CACHE] Extracted %zu libraries to %s\n", extracted, cache_dir);
+        if (failed > 0 || extracted == 0) {
+            cache_purge_artifacts(cache_dir);
+            if (failed > 0)
+                fprintf(stderr, "[CACHE] Extraction failed for %zu libraries; cache cleared\n",
+                        failed);
+            else
+                fprintf(stderr, "[CACHE] Warning: no libraries found under %s\n", prefix);
+            return -1;
+        }
+
+        printf("[CACHE] Extracted %zu libraries to %s\n", extracted, cache_dir);
 
         /* Stamp is written LAST so a partial extraction never validates. */
         FILE *fp = fopen(stamp_path, "w");
@@ -705,6 +734,9 @@ int apk_extract_libs_cached(const char *apk_path, const char *data_dir,
     }
     closedir(d);
 
+    if (out_libs && count > max_libs)
+        fprintf(stderr, "[CACHE] Warning: %zu libraries exceed max_libs=%zu; truncated\n",
+                count, max_libs);
     if (out_lib_count) *out_lib_count = (out_libs && count > max_libs) ? max_libs : count;
     if (count == 0) {
         fprintf(stderr, "[CACHE] No native libraries available in %s\n", cache_dir);
