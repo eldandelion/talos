@@ -284,11 +284,16 @@ void init_static_strings(jnivm::ENV *env);
 void reset_m2_class_globals(void);
 void register_java_lang_types(jnivm::ENV *env);
 void register_framework_types(jnivm::ENV *env);
+void register_unity_framework_types(jnivm::ENV *env);
+void register_cocos2dx_framework_types(jnivm::ENV *env);
 void register_unity_core_types(jnivm::ENV *env);
 void hook_java_lang_and_util(jnivm::ENV *env);
 void hook_android_framework(jnivm::ENV *env);
 void hook_unity_player(jnivm::ENV *env);
 void hook_unity_core(jnivm::ENV *env);
+void m2_instantiate_unity(jnivm::ENV *env);
+void m2_instantiate_cocos2dx(jnivm::ENV *env);
+void m2_instantiate_native_activity(jnivm::ENV *env);
 void m2_instantiate_runtime_objects(jnivm::ENV *env);
 
 /* Shared-prefs accessors shared with the Cocos2d-x runtime TU. */

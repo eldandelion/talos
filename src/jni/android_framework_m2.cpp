@@ -1190,10 +1190,16 @@ void register_framework_types(jnivm::ENV *env) {
     env->GetClass<JavaContext>("android/content/Context");
     env->GetClass<JavaActivity>("android/app/Activity");
     env->GetClass<JavaNativeActivity>("android/app/NativeActivity");
-    env->GetClass<JavaCocos2dxActivity>("org/cocos2dx/lib/Cocos2dxActivity");
     env->GetClass<JavaApplicationErrorReport>("android/app/ApplicationErrorReport");
+}
+
+void register_unity_framework_types(jnivm::ENV *env) {
     env->GetClass<JavaUnityPlayer>("com/unity3d/player/UnityPlayer");
     env->GetClass<JavaUnityPlayerActivity>("com/unity3d/player/UnityPlayerActivity");
+}
+
+void register_cocos2dx_framework_types(jnivm::ENV *env) {
+    env->GetClass<JavaCocos2dxActivity>("org/cocos2dx/lib/Cocos2dxActivity");
 }
 
 void hook_android_framework(jnivm::ENV *env) {
@@ -1609,9 +1615,6 @@ void hook_android_framework(jnivm::ENV *env) {
                  +[](std::shared_ptr<JavaContext>, std::shared_ptr<jnivm::String>, jint) -> std::shared_ptr<JavaComponentName> {
                      return nullptr;
                  });
-
-    auto upa_cl = env->GetClass("com/unity3d/player/UnityPlayerActivity");
-    upa_cl->Hook(env, "mUnityPlayer", &JavaUnityPlayerActivity::mUnityPlayer);
 }
 
 std::shared_ptr<jnivm::Method> find_method_relaxed(jnivm::ENV *e,
@@ -1747,61 +1750,63 @@ void hook_unity_player(jnivm::ENV *env) {
     up_cl->Hook(env, "Location_SetDistanceFilter", &JavaUnityPlayer::Location_SetDistanceFilter);
     up_cl->Hook(env, "Location_StartUpdatingLocation", &JavaUnityPlayer::Location_StartUpdatingLocation);
     up_cl->Hook(env, "Location_StopUpdatingLocation", &JavaUnityPlayer::Location_StopUpdatingLocation);
+
+    auto upa_cl = env->GetClass("com/unity3d/player/UnityPlayerActivity");
+    upa_cl->Hook(env, "mUnityPlayer", &JavaUnityPlayerActivity::mUnityPlayer);
 }
 
-void m2_instantiate_runtime_objects(jnivm::ENV *env) {
-    /* Instantiate singleton Activity (+ UnityPlayer in Unity mode) */
+void m2_instantiate_native_activity(jnivm::ENV *env) {
     M2RuntimeState &s = m2_runtime_state();
-    if (s.runtime_mode == M2_RUNTIME_NATIVE_ACTIVITY) {
-        std::string act_cls = s.activity_class.empty()
-                                  ? std::string("android/app/NativeActivity")
-                                  : s.activity_class;
-        auto act_obj = make_jobj<JavaNativeActivity>(env, act_cls.c_str());
-        if (act_cls != "android/app/NativeActivity") {
-            auto act_cl = env->GetClass(act_cls.c_str());
-            if (!act_cl->baseclasses) {
-                act_cl->baseclasses = [](jnivm::ENV *e) -> std::vector<std::shared_ptr<jnivm::Class>> {
-                    return {e->GetClass("android/app/NativeActivity")};
-                };
-            }
-            if (!act_cl->Instantiate) {
-                act_cl->Instantiate = [](jnivm::ENV *) -> std::shared_ptr<jnivm::Object> {
-                    return std::make_shared<JavaNativeActivity>();
-                };
-            }
+    std::string act_cls = s.activity_class.empty()
+                              ? std::string("android/app/NativeActivity")
+                              : s.activity_class;
+    auto act_obj = make_jobj<JavaNativeActivity>(env, act_cls.c_str());
+    if (act_cls != "android/app/NativeActivity") {
+        auto act_cl = env->GetClass(act_cls.c_str());
+        if (!act_cl->baseclasses) {
+            act_cl->baseclasses = [](jnivm::ENV *e) -> std::vector<std::shared_ptr<jnivm::Class>> {
+                return {e->GetClass("android/app/NativeActivity")};
+            };
         }
-        s.native_activity = act_obj;
-        s.activity.reset();
-        s.unity_player.reset();
-        g_unity_current_activity = act_obj;
-        return;
-    }
-
-    if (s.runtime_mode == M2_RUNTIME_COCOS2DX) {
-        std::string act_cls = s.activity_class.empty()
-                                  ? std::string("org/cocos2dx/lib/Cocos2dxActivity")
-                                  : s.activity_class;
-        auto act_obj = make_jobj<JavaCocos2dxActivity>(env, act_cls.c_str());
-        if (act_cls != "org/cocos2dx/lib/Cocos2dxActivity") {
-            auto act_cl = env->GetClass(act_cls.c_str());
-            if (!act_cl->baseclasses) {
-                act_cl->baseclasses = [](jnivm::ENV *e) -> std::vector<std::shared_ptr<jnivm::Class>> {
-                    return {e->GetClass("org/cocos2dx/lib/Cocos2dxActivity")};
-                };
-            }
-            if (!act_cl->Instantiate) {
-                act_cl->Instantiate = [](jnivm::ENV *) -> std::shared_ptr<jnivm::Object> {
-                    return std::make_shared<JavaCocos2dxActivity>();
-                };
-            }
+        if (!act_cl->Instantiate) {
+            act_cl->Instantiate = [](jnivm::ENV *) -> std::shared_ptr<jnivm::Object> {
+                return std::make_shared<JavaNativeActivity>();
+            };
         }
-        s.native_activity = act_obj;
-        s.activity.reset();
-        s.unity_player.reset();
-        g_unity_current_activity = act_obj;
-        return;
     }
+    s.native_activity = act_obj;
+    s.activity.reset();
+    s.unity_player.reset();
+    g_unity_current_activity = act_obj;
+}
 
+void m2_instantiate_cocos2dx(jnivm::ENV *env) {
+    M2RuntimeState &s = m2_runtime_state();
+    std::string act_cls = s.activity_class.empty()
+                              ? std::string("org/cocos2dx/lib/Cocos2dxActivity")
+                              : s.activity_class;
+    auto act_obj = make_jobj<JavaCocos2dxActivity>(env, act_cls.c_str());
+    if (act_cls != "org/cocos2dx/lib/Cocos2dxActivity") {
+        auto act_cl = env->GetClass(act_cls.c_str());
+        if (!act_cl->baseclasses) {
+            act_cl->baseclasses = [](jnivm::ENV *e) -> std::vector<std::shared_ptr<jnivm::Class>> {
+                return {e->GetClass("org/cocos2dx/lib/Cocos2dxActivity")};
+            };
+        }
+        if (!act_cl->Instantiate) {
+            act_cl->Instantiate = [](jnivm::ENV *) -> std::shared_ptr<jnivm::Object> {
+                return std::make_shared<JavaCocos2dxActivity>();
+            };
+        }
+    }
+    s.native_activity = act_obj;
+    s.activity.reset();
+    s.unity_player.reset();
+    g_unity_current_activity = act_obj;
+}
+
+void m2_instantiate_unity(jnivm::ENV *env) {
+    M2RuntimeState &s = m2_runtime_state();
     std::string act_cls = s.activity_class.empty()
                               ? std::string("com/unity3d/player/UnityPlayerActivity")
                               : s.activity_class;
@@ -1836,6 +1841,18 @@ void m2_instantiate_runtime_objects(jnivm::ENV *env) {
         b.ints["Screenmanager Resolution Width"] = s.display_width;
         b.ints["Screenmanager Resolution Height"] = s.display_height;
         b.ints["Screenmanager Is Fullscreen mode"] = 1;
+    }
+}
+
+void m2_instantiate_runtime_objects(jnivm::ENV *env) {
+    if (!env) return;
+    M2RuntimeState &s = m2_runtime_state();
+    if (s.runtime_mode == M2_RUNTIME_NATIVE_ACTIVITY) {
+        m2_instantiate_native_activity(env);
+    } else if (s.runtime_mode == M2_RUNTIME_COCOS2DX) {
+        m2_instantiate_cocos2dx(env);
+    } else {
+        m2_instantiate_unity(env);
     }
 }
 

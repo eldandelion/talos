@@ -1,5 +1,5 @@
 #include "jni/android_classes_m2_internal.hpp"
-#include "jni/cocos_text_m2.hpp"
+#include "engines/cocos2dx/cocos_text_m2.hpp"
 #include "loader/abi_bionic.h"
 #include "loader/m2_runtime.h"
 #include "loader/m3_graphics.h"

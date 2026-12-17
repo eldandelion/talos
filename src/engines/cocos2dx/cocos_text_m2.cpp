@@ -5,7 +5,7 @@
  * auto/max dimensions) and rasterizes white premultiplied RGBA pixels for the
  * guest nativeInitBitmapDC(width, height, byte[]) callback. */
 
-#include "jni/cocos_text_m2.hpp"
+#include "engines/cocos2dx/cocos_text_m2.hpp"
 #include "jni/android_classes_m2.hpp"
 #include "loader/talos_zip.h"
 

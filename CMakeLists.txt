@@ -92,11 +92,11 @@ add_library(talos_runtime STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/android_classes_m2.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/java_lang_m2.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/android_framework_m2.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/android_unity_m2.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/engines/unity/android_unity_m2.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/jni_bridge_m2.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/native_activity_m2.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/android_cocos2dx_m2.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/cocos_text_m2.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/engines/native_activity/native_activity_m2.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/engines/cocos2dx/android_cocos2dx_m2.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/engines/cocos2dx/cocos_text_m2.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/talos_jni_runtime.cpp
 )
 target_include_directories(talos_runtime PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb)

@@ -124,6 +124,8 @@ void m2_register_all_classes(jnivm::ENV *env) {
     init_static_strings(env);
     register_java_lang_types(env);
     register_framework_types(env);
+    register_unity_framework_types(env);
+    register_cocos2dx_framework_types(env);
     register_unity_core_types(env);
     register_cocos2dx_types(env);
     hook_java_lang_and_util(env);

@@ -1,6 +1,6 @@
 #include "jni/android_classes_m2.hpp"
 #include "jni/android_classes_m2_internal.hpp"
-#include "jni/cocos_text_m2.hpp"
+#include "engines/cocos2dx/cocos_text_m2.hpp"
 #include "loader/m4_audio.h"
 #include "loader/m4_sound.h"
 #include "test_util.h"
