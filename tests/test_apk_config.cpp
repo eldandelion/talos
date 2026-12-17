@@ -536,6 +536,57 @@ static uint32_t get_u32(const std::string &s, size_t off) {
            ((uint32_t)(uint8_t)s[off + 3] << 24);
 }
 
+static size_t find_zip_eocd(const std::string &blob) {
+    if (blob.size() < 22) return std::string::npos;
+    for (size_t i = blob.size() - 22 + 1; i-- > 0;) {
+        if ((uint8_t)blob[i] == 0x50 && (uint8_t)blob[i + 1] == 0x4b &&
+            (uint8_t)blob[i + 2] == 0x05 && (uint8_t)blob[i + 3] == 0x06)
+            return i;
+    }
+    return std::string::npos;
+}
+
+static size_t find_zip_cd_record(const std::string &blob, const std::string &name) {
+    size_t eocd = find_zip_eocd(blob);
+    if (eocd == std::string::npos) return std::string::npos;
+    uint32_t cd_off = get_u32(blob, eocd + 16);
+    uint32_t cd_size = get_u32(blob, eocd + 12);
+    size_t pos = cd_off;
+    size_t end = (size_t)cd_off + (size_t)cd_size;
+    if (end > blob.size()) return std::string::npos;
+    while (pos + 46 <= end) {
+        if (get_u32(blob, pos) != 0x02014b50u) break;
+        uint16_t nlen = get_u16(blob, pos + 28);
+        uint16_t elen = get_u16(blob, pos + 30);
+        uint16_t clen = get_u16(blob, pos + 32);
+        if (pos + 46 + nlen <= end && blob.compare(pos + 46, nlen, name) == 0)
+            return pos;
+        pos += 46 + (size_t)nlen + elen + clen;
+    }
+    return std::string::npos;
+}
+
+static void zip_patch_entry_sizes(std::string &blob, const std::string &name,
+                                  uint32_t comp, uint32_t uncomp) {
+    size_t cd = find_zip_cd_record(blob, name);
+    TEST_CHECK(cd != std::string::npos);
+    uint32_t lfh = get_u32(blob, cd + 42);
+    TEST_CHECK((size_t)lfh + 30 <= blob.size());
+    set_u32(blob, cd + 20, comp);
+    set_u32(blob, cd + 24, uncomp);
+    set_u32(blob, lfh + 18, comp);
+    set_u32(blob, lfh + 22, uncomp);
+}
+
+static void zip_patch_entry_crc(std::string &blob, const std::string &name, uint32_t crc) {
+    size_t cd = find_zip_cd_record(blob, name);
+    TEST_CHECK(cd != std::string::npos);
+    uint32_t lfh = get_u32(blob, cd + 42);
+    TEST_CHECK((size_t)lfh + 30 <= blob.size());
+    set_u32(blob, cd + 16, crc);
+    set_u32(blob, lfh + 14, crc);
+}
+
 /* Offset of the nth AXML chunk of the given type (walks valid chunk headers). */
 static size_t axml_nth_chunk(const std::string &m, uint16_t ctype, int nth) {
     size_t off = 8;
@@ -828,6 +879,148 @@ static void test_talos_zip_and_ndk_asset(void) {
 
     rm_rf_dir(tmp.c_str());
     std::printf("[PASS] test_talos_zip_and_ndk_asset\n");
+}
+
+/* ------------------------------------------------------------------ */
+/* Test 1b: malformed ZIP bounds, lying sizes, and CRC verification    */
+/* ------------------------------------------------------------------ */
+
+static void test_zip_bounds_and_crc(void) {
+    std::string tmp = make_temp_dir("talos_zip_bounds_test");
+
+    /* (a) Wrapped EOCD central-directory bounds: cd_off + cd_size wraps to a
+     * small value on 32-bit size_t; open must reject it outright. */
+    {
+        std::string path = tmp + "/eocd_wrap.zip";
+        write_test_zip(path, {zip_store("a.txt", "hello")});
+        std::string blob = read_file(path);
+        size_t eocd = find_zip_eocd(blob);
+        TEST_CHECK(eocd != std::string::npos);
+        set_u32(blob, eocd + 12, 0x40u);        /* cd_size */
+        set_u32(blob, eocd + 16, 0xFFFFFFC0u);  /* cd_off: sum wraps to 0 */
+        write_file(path, blob);
+        std::string err = capture_stderr([&]() {
+            TEST_CHECK(talos_zip_open(path.c_str()) == nullptr);
+        });
+        TEST_CHECK(err.find("[ZIP]") != std::string::npos);
+    }
+
+    /* (b) Lying/oversized entries are rejected at open without allocating the
+     * declared size; valid entries in the same archive still work. */
+    {
+        std::string path = tmp + "/lying_sizes.zip";
+        write_test_zip(path, {
+            zip_store("good.bin", "good-bytes"),
+            zip_store("store_cap.bin", "store-cap"),
+            zip_deflate("deflate_comp.bin", "deflate-comp"),
+            zip_store("store_short.bin", "hello store"),
+        });
+        std::string blob = read_file(path);
+        /* Stored entry declaring a ~4 GiB payload in both sizes. */
+        zip_patch_entry_sizes(blob, "store_cap.bin", 0xFFFFFFF0u, 0xFFFFFFF0u);
+        /* Deflate entry whose compressed size runs past end of archive. */
+        zip_patch_entry_sizes(blob, "deflate_comp.bin", 0x00100000u, 12u);
+        /* Stored entry whose uncompressed size disagrees with compressed size. */
+        zip_patch_entry_sizes(blob, "store_short.bin", 11u, 5u);
+        write_file(path, blob);
+
+        talos_zip_t *zip = nullptr;
+        std::string err = capture_stderr([&]() {
+            zip = talos_zip_open(path.c_str());
+            TEST_CHECK(zip != nullptr);
+        });
+        TEST_CHECK(err.find("[ZIP]") != std::string::npos);
+        TEST_CHECK(talos_zip_find(zip, "store_cap.bin") == nullptr);
+        TEST_CHECK(talos_zip_find(zip, "deflate_comp.bin") == nullptr);
+        TEST_CHECK(talos_zip_find(zip, "store_short.bin") == nullptr);
+        TEST_CHECK(talos_zip_entry_count(zip) == 1);
+        const talos_zip_entry_t *good = talos_zip_find(zip, "good.bin");
+        TEST_CHECK(good != nullptr);
+        uint8_t *buf = nullptr;
+        size_t len = 0;
+        TEST_CHECK(talos_zip_read_entry(zip, good, &buf, &len) == 0);
+        TEST_CHECK(len == 10 && buf != nullptr);
+        TEST_CHECK(std::memcmp(buf, "good-bytes", 10) == 0);
+        free(buf);
+        talos_zip_close(zip);
+    }
+
+    /* (c) A deflate entry claiming a large (under-cap) uncompressed size while
+     * the stream is tiny must fail cleanly without a pre-sized allocation. */
+    {
+        std::string path = tmp + "/lying_uncomp.zip";
+        write_test_zip(path, {zip_deflate("lie.bin", "tiny")});
+        std::string blob = read_file(path);
+        size_t cd = find_zip_cd_record(blob, "lie.bin");
+        TEST_CHECK(cd != std::string::npos);
+        zip_patch_entry_sizes(blob, "lie.bin", get_u32(blob, cd + 20), 0x10000000u);
+        write_file(path, blob);
+
+        talos_zip_t *zip = talos_zip_open(path.c_str());
+        TEST_CHECK(zip != nullptr);
+        const talos_zip_entry_t *e = talos_zip_find(zip, "lie.bin");
+        TEST_CHECK(e != nullptr);
+        uint8_t *buf = (uint8_t *)0x1;
+        size_t len = 99;
+        TEST_CHECK(talos_zip_read_entry(zip, e, &buf, &len) == -1);
+        TEST_CHECK(buf == nullptr && len == 0);
+        std::string dest = tmp + "/lie_out.bin";
+        TEST_CHECK(talos_zip_extract_to_file(zip, e, dest.c_str(), 0644) == -1);
+        struct stat st{};
+        TEST_CHECK(stat(dest.c_str(), &st) != 0);
+        TEST_CHECK(stat((dest + ".tmp").c_str(), &st) != 0);
+        talos_zip_close(zip);
+    }
+
+    /* (d) CRC mismatch: read_entry and extract_to_file reject the entry, and
+     * extraction leaves neither dest nor a temp file (existing dest intact). */
+    {
+        std::string path = tmp + "/bad_crc.zip";
+        write_test_zip(path, {
+            zip_store("stored.bin", "stored-contents"),
+            zip_deflate("deflated.bin", "deflated-contents-here"),
+        });
+        std::string blob = read_file(path);
+        zip_patch_entry_crc(blob, "stored.bin", 0xDEADBEEFu);
+        zip_patch_entry_crc(blob, "deflated.bin", 0x12345678u);
+        write_file(path, blob);
+
+        talos_zip_t *zip = talos_zip_open(path.c_str());
+        TEST_CHECK(zip != nullptr);
+        const char *names[2] = {"stored.bin", "deflated.bin"};
+        for (const char *name : names) {
+            const talos_zip_entry_t *e = talos_zip_find(zip, name);
+            TEST_CHECK(e != nullptr);
+            uint8_t *buf = (uint8_t *)0x1;
+            size_t len = 99;
+            std::string err = capture_stderr([&]() {
+                TEST_CHECK(talos_zip_read_entry(zip, e, &buf, &len) == -1);
+            });
+            TEST_CHECK(buf == nullptr && len == 0);
+            TEST_CHECK(err.find("CRC") != std::string::npos);
+
+            std::string dest = tmp + std::string("/out_") + name;
+            err = capture_stderr([&]() {
+                TEST_CHECK(talos_zip_extract_to_file(zip, e, dest.c_str(), 0755) == -1);
+            });
+            TEST_CHECK(err.find("CRC") != std::string::npos);
+            struct stat st{};
+            TEST_CHECK(stat(dest.c_str(), &st) != 0);
+            TEST_CHECK(stat((dest + ".tmp").c_str(), &st) != 0);
+
+            write_file(dest, "keep-me");
+            err = capture_stderr([&]() {
+                TEST_CHECK(talos_zip_extract_to_file(zip, e, dest.c_str(), 0755) == -1);
+            });
+            TEST_CHECK(read_file(dest) == "keep-me");
+            TEST_CHECK(stat((dest + ".tmp").c_str(), &st) != 0);
+            ::unlink(dest.c_str());
+        }
+        talos_zip_close(zip);
+    }
+
+    rm_rf_dir(tmp.c_str());
+    std::printf("[PASS] test_zip_bounds_and_crc\n");
 }
 
 /* ------------------------------------------------------------------ */
@@ -2452,6 +2645,7 @@ static void test_prepare_apk_engine_routing(void) {
 
 int main(void) {
     test_talos_zip_and_ndk_asset();
+    test_zip_bounds_and_crc();
     test_axml_utf8_and_utf16_manifest();
     test_axml_malformed_manifests();
     test_so_cache_stamp_and_invalidation();
@@ -2462,6 +2656,6 @@ int main(void) {
     test_dynamic_jni_hooks_and_trace_gen();
     test_arg_passthrough_return_specs();
     test_prepare_apk_engine_routing();
-    std::printf("[PASS] test_apk_config: all 11 tests passed\n");
+    std::printf("[PASS] test_apk_config: all 12 tests passed\n");
     return 0;
 }
