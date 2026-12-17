@@ -27,6 +27,7 @@ set(TALOS_ARM_TARGET_FLAGS "")
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^arm")
     set(TALOS_ARM_TARGET_FLAGS -march=armv7-a -mtune=cortex-a35 -mfpu=neon-vfpv4 -mfloat-abi=hard)
 endif()
+set(TALOS_FORMAT_WARNING_FLAGS -Werror=format -Werror=format-security)
 
 set(TALOS_EXPORTS_LIST "${CMAKE_CURRENT_SOURCE_DIR}/cmake/exports.list"
     CACHE INTERNAL "Talos dynamic symbol exports list")
@@ -55,6 +56,7 @@ target_compile_definitions(talos_abi PRIVATE _LARGEFILE64_SOURCE _FILE_OFFSET_BI
 target_compile_options(talos_abi PRIVATE
     ${TALOS_ARM_TARGET_FLAGS}
     -Wall -Wextra -Wno-unused-parameter
+    ${TALOS_FORMAT_WARNING_FLAGS}
     -fvisibility=hidden
 )
 
@@ -73,15 +75,18 @@ add_library(talos_loader STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src/stubs/jni_bridge_m1.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/jni_vm_common.cpp
 )
-target_include_directories(talos_loader PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/src
-    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/libjnivm/include
+target_include_directories(talos_loader
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/libjnivm/include
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 target_compile_features(talos_loader PUBLIC cxx_std_17)
 target_compile_options(talos_loader PRIVATE
     ${TALOS_ARM_TARGET_FLAGS}
     -Wall -Wextra -Wno-unused-parameter
+    ${TALOS_FORMAT_WARNING_FLAGS}
 )
 target_link_libraries(talos_loader PUBLIC jnivm pthread dl m z)
 
@@ -101,10 +106,14 @@ add_library(talos_runtime STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src/engines/talos_engine_registry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/engines/sdl/sdl_engine_m2.cpp
 )
-target_include_directories(talos_runtime PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb)
+target_include_directories(talos_runtime PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb
+)
 target_compile_options(talos_runtime PRIVATE
     ${TALOS_ARM_TARGET_FLAGS}
     -Wall -Wextra -Wno-unused-parameter
+    ${TALOS_FORMAT_WARNING_FLAGS}
 )
 target_link_libraries(talos_runtime PUBLIC talos_loader talos_graphics talos_audio)
 
@@ -131,6 +140,7 @@ endif()
 target_compile_options(talos_graphics PRIVATE
     ${TALOS_ARM_TARGET_FLAGS}
     -Wall -Wextra -Wno-unused-parameter
+    ${TALOS_FORMAT_WARNING_FLAGS}
 )
 target_link_libraries(talos_graphics PUBLIC talos_loader ${SDL2_LIBRARIES})
 
@@ -145,6 +155,7 @@ endif()
 target_compile_options(talos_audio PRIVATE
     ${TALOS_ARM_TARGET_FLAGS}
     -Wall -Wextra -Wno-unused-parameter
+    ${TALOS_FORMAT_WARNING_FLAGS}
 )
 target_link_libraries(talos_audio PUBLIC talos_loader ${SDL2_LIBRARIES})
 
@@ -158,6 +169,7 @@ endif()
 target_compile_options(talos_input PRIVATE
     ${TALOS_ARM_TARGET_FLAGS}
     -Wall -Wextra -Wno-unused-parameter
+    ${TALOS_FORMAT_WARNING_FLAGS}
 )
 target_link_libraries(talos_input PUBLIC talos_loader ${SDL2_LIBRARIES})
 
@@ -167,9 +179,11 @@ add_library(talos_app STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src/loader/talos_runtime.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/loader/talos_app.c
 )
+target_include_directories(talos_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_options(talos_app PRIVATE
     ${TALOS_ARM_TARGET_FLAGS}
     -Wall -Wextra -Wno-unused-parameter
+    ${TALOS_FORMAT_WARNING_FLAGS}
 )
 target_link_libraries(talos_app PUBLIC
     talos_input
@@ -200,7 +214,7 @@ add_library(talos::core ALIAS talos_core)
 # 6. Generic CLI runner executable
 if(TALOS_BUILD_CLI)
     add_executable(talos-loader ${CMAKE_CURRENT_SOURCE_DIR}/src/main.c)
-    target_compile_options(talos-loader PRIVATE -Wall -Wextra)
+    target_compile_options(talos-loader PRIVATE -Wall -Wextra ${TALOS_FORMAT_WARNING_FLAGS})
     target_link_libraries(talos-loader PRIVATE talos::core)
 
     add_test(NAME talos_cli_help COMMAND talos-loader --help)
@@ -210,6 +224,38 @@ endif()
 
 # 7. Asset-free unit and synthetic integration tests
 if(TALOS_BUILD_TESTS)
+    # Standard test target: ARM flags, warning set, guest export list, and the
+    # source tree as working directory for fixture lookups.
+    function(talos_add_test name src)
+        cmake_parse_arguments(ARG "" "" "LIBS;INCLUDES" ${ARGN})
+        if(ARG_UNPARSED_ARGUMENTS)
+            message(FATAL_ERROR "talos_add_test(${name}): unexpected arguments: ${ARG_UNPARSED_ARGUMENTS}")
+        endif()
+        if(NOT ARG_LIBS)
+            message(FATAL_ERROR "talos_add_test(${name}) requires LIBS ...")
+        endif()
+        add_executable(${name} ${CMAKE_CURRENT_SOURCE_DIR}/tests/${src})
+        target_compile_options(${name} PRIVATE ${TALOS_ARM_TARGET_FLAGS} -Wall -Wextra -Wno-unused-parameter)
+        if(ARG_INCLUDES)
+            target_include_directories(${name} PRIVATE ${ARG_INCLUDES})
+        endif()
+        target_link_libraries(${name} PRIVATE ${ARG_LIBS})
+        if(UNIX AND NOT APPLE)
+            target_link_options(${name} PRIVATE
+                -Wl,--dynamic-list=${TALOS_EXPORTS_LIST}
+                -static-libstdc++
+                -static-libgcc
+            )
+        endif()
+        add_test(NAME ${name} COMMAND ${name} WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endfunction()
+
+    # White-box suites that include internal src/ headers request the path
+    # explicitly; the libraries themselves keep src/ PRIVATE.
+    set(TALOS_TEST_INTERNAL_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+
+    # Plain C ABI suite: no C++-only warning flag, no guest export list, and no
+    # source-tree working directory.
     add_executable(talos_abi_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_m1_abi.c)
     target_compile_options(talos_abi_tests PRIVATE ${TALOS_ARM_TARGET_FLAGS} -Wall -Wextra)
     target_link_libraries(talos_abi_tests PRIVATE talos_loader)
@@ -218,136 +264,24 @@ if(TALOS_BUILD_TESTS)
     endif()
     add_test(NAME talos_abi_tests COMMAND talos_abi_tests)
 
-    add_executable(talos_runtime_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_m2_boot.cpp)
-    target_compile_options(talos_runtime_tests PRIVATE ${TALOS_ARM_TARGET_FLAGS} -Wall -Wextra -Wno-unused-parameter)
-    target_link_libraries(talos_runtime_tests PRIVATE talos_runtime)
-    if(UNIX AND NOT APPLE)
-        target_link_options(talos_runtime_tests PRIVATE
-            -Wl,--dynamic-list=${TALOS_EXPORTS_LIST}
-            -static-libstdc++
-            -static-libgcc
-        )
-    endif()
-    add_test(NAME talos_runtime_tests COMMAND talos_runtime_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-
-    add_executable(talos_graphics_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_m3_graphics.cpp)
-    target_compile_options(talos_graphics_tests PRIVATE ${TALOS_ARM_TARGET_FLAGS} -Wall -Wextra -Wno-unused-parameter)
-    target_link_libraries(talos_graphics_tests PRIVATE talos_graphics talos_runtime)
-    if(UNIX AND NOT APPLE)
-        target_link_options(talos_graphics_tests PRIVATE
-            -Wl,--dynamic-list=${TALOS_EXPORTS_LIST}
-            -static-libstdc++
-            -static-libgcc
-        )
-    endif()
-    add_test(NAME talos_graphics_tests COMMAND talos_graphics_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-
-    add_executable(talos_audio_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_m4_audio.cpp)
-    target_compile_options(talos_audio_tests PRIVATE ${TALOS_ARM_TARGET_FLAGS} -Wall -Wextra -Wno-unused-parameter)
-    target_link_libraries(talos_audio_tests PRIVATE talos_audio talos_graphics talos_runtime)
-    if(UNIX AND NOT APPLE)
-        target_link_options(talos_audio_tests PRIVATE
-            -Wl,--dynamic-list=${TALOS_EXPORTS_LIST}
-            -static-libstdc++
-            -static-libgcc
-        )
-    endif()
-    add_test(NAME talos_audio_tests COMMAND talos_audio_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-
-    add_executable(talos_input_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_m5_input.cpp)
-    target_compile_options(talos_input_tests PRIVATE ${TALOS_ARM_TARGET_FLAGS} -Wall -Wextra -Wno-unused-parameter)
-    target_include_directories(talos_input_tests PRIVATE ${SDL2_INCLUDE_DIRS})
-    target_link_libraries(talos_input_tests PRIVATE talos_input talos_audio talos_graphics talos_runtime)
-    if(UNIX AND NOT APPLE)
-        target_link_options(talos_input_tests PRIVATE
-            -Wl,--dynamic-list=${TALOS_EXPORTS_LIST}
-            -static-libstdc++
-            -static-libgcc
-        )
-    endif()
-    add_test(NAME talos_input_tests COMMAND talos_input_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-
-    add_executable(talos_ndk_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ndk_runtime.cpp)
-    target_compile_options(talos_ndk_tests PRIVATE ${TALOS_ARM_TARGET_FLAGS} -Wall -Wextra -Wno-unused-parameter)
-    target_link_libraries(talos_ndk_tests PRIVATE talos_runtime)
-    if(UNIX AND NOT APPLE)
-        target_link_options(talos_ndk_tests PRIVATE
-            -Wl,--dynamic-list=${TALOS_EXPORTS_LIST}
-            -static-libstdc++
-            -static-libgcc
-        )
-    endif()
-    add_test(NAME talos_ndk_tests COMMAND talos_ndk_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-
-    add_executable(talos_apk_config_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_apk_config.cpp)
-    target_compile_options(talos_apk_config_tests PRIVATE ${TALOS_ARM_TARGET_FLAGS} -Wall -Wextra -Wno-unused-parameter)
-    target_link_libraries(talos_apk_config_tests PRIVATE talos_app)
-    if(UNIX AND NOT APPLE)
-        target_link_options(talos_apk_config_tests PRIVATE
-            -Wl,--dynamic-list=${TALOS_EXPORTS_LIST}
-            -static-libstdc++
-            -static-libgcc
-        )
-    endif()
-    add_test(NAME talos_apk_config_tests COMMAND talos_apk_config_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-
-    add_executable(talos_cli_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli.cpp)
-    target_compile_options(talos_cli_tests PRIVATE ${TALOS_ARM_TARGET_FLAGS} -Wall -Wextra -Wno-unused-parameter)
-    target_link_libraries(talos_cli_tests PRIVATE talos_app)
-    if(UNIX AND NOT APPLE)
-        target_link_options(talos_cli_tests PRIVATE
-            -Wl,--dynamic-list=${TALOS_EXPORTS_LIST}
-            -static-libstdc++
-            -static-libgcc
-        )
-    endif()
-    add_test(NAME talos_cli_tests COMMAND talos_cli_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-
-    add_executable(talos_runtime_prepare_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_prepare.cpp)
-    target_compile_options(talos_runtime_prepare_tests PRIVATE ${TALOS_ARM_TARGET_FLAGS} -Wall -Wextra -Wno-unused-parameter)
-    target_link_libraries(talos_runtime_prepare_tests PRIVATE talos_app)
-    if(UNIX AND NOT APPLE)
-        target_link_options(talos_runtime_prepare_tests PRIVATE
-            -Wl,--dynamic-list=${TALOS_EXPORTS_LIST}
-            -static-libstdc++
-            -static-libgcc
-        )
-    endif()
-    add_test(NAME talos_runtime_prepare_tests COMMAND talos_runtime_prepare_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-
-    add_executable(talos_loader_lifetime_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_loader_lifetime.cpp)
-    target_compile_options(talos_loader_lifetime_tests PRIVATE ${TALOS_ARM_TARGET_FLAGS} -Wall -Wextra -Wno-unused-parameter)
-    target_link_libraries(talos_loader_lifetime_tests PRIVATE talos_runtime)
-    if(UNIX AND NOT APPLE)
-        target_link_options(talos_loader_lifetime_tests PRIVATE
-            -Wl,--dynamic-list=${TALOS_EXPORTS_LIST}
-            -static-libstdc++
-            -static-libgcc
-        )
-    endif()
-    add_test(NAME talos_loader_lifetime_tests COMMAND talos_loader_lifetime_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-
-    add_executable(talos_m2_state_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_m2_state.cpp)
-    target_compile_options(talos_m2_state_tests PRIVATE ${TALOS_ARM_TARGET_FLAGS} -Wall -Wextra -Wno-unused-parameter)
-    target_link_libraries(talos_m2_state_tests PRIVATE talos_runtime)
-    if(UNIX AND NOT APPLE)
-        target_link_options(talos_m2_state_tests PRIVATE
-            -Wl,--dynamic-list=${TALOS_EXPORTS_LIST}
-            -static-libstdc++
-            -static-libgcc
-        )
-    endif()
-    add_test(NAME talos_m2_state_tests COMMAND talos_m2_state_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-
-    add_executable(talos_engine_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_engine_registry.cpp)
-    target_compile_options(talos_engine_tests PRIVATE ${TALOS_ARM_TARGET_FLAGS} -Wall -Wextra -Wno-unused-parameter)
-    target_link_libraries(talos_engine_tests PRIVATE talos_runtime)
-    if(UNIX AND NOT APPLE)
-        target_link_options(talos_engine_tests PRIVATE
-            -Wl,--dynamic-list=${TALOS_EXPORTS_LIST}
-            -static-libstdc++
-            -static-libgcc
-        )
-    endif()
-    add_test(NAME talos_engine_tests COMMAND talos_engine_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    talos_add_test(talos_runtime_tests test_m2_boot.cpp
+        LIBS talos_runtime INCLUDES ${TALOS_TEST_INTERNAL_INCLUDE})
+    talos_add_test(talos_graphics_tests test_m3_graphics.cpp
+        LIBS talos_graphics talos_runtime)
+    talos_add_test(talos_audio_tests test_m4_audio.cpp
+        LIBS talos_audio talos_graphics talos_runtime INCLUDES ${TALOS_TEST_INTERNAL_INCLUDE})
+    talos_add_test(talos_input_tests test_m5_input.cpp
+        LIBS talos_input talos_audio talos_graphics talos_runtime
+        INCLUDES ${SDL2_INCLUDE_DIRS} ${TALOS_TEST_INTERNAL_INCLUDE})
+    talos_add_test(talos_ndk_tests test_ndk_runtime.cpp LIBS talos_runtime)
+    talos_add_test(talos_apk_config_tests test_apk_config.cpp
+        LIBS talos_app INCLUDES ${TALOS_TEST_INTERNAL_INCLUDE})
+    talos_add_test(talos_cli_tests test_cli.cpp LIBS talos_app)
+    talos_add_test(talos_runtime_prepare_tests test_runtime_prepare.cpp
+        LIBS talos_app INCLUDES ${TALOS_TEST_INTERNAL_INCLUDE})
+    talos_add_test(talos_loader_lifetime_tests test_loader_lifetime.cpp LIBS talos_runtime)
+    talos_add_test(talos_m2_state_tests test_m2_state.cpp
+        LIBS talos_runtime INCLUDES ${TALOS_TEST_INTERNAL_INCLUDE})
+    talos_add_test(talos_engine_tests test_engine_registry.cpp
+        LIBS talos_runtime INCLUDES ${TALOS_TEST_INTERNAL_INCLUDE})
 endif()

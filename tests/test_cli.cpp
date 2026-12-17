@@ -1,14 +1,13 @@
 #include "loader/talos_cli.h"
 #include "loader/talos_defaults.h"
 #include "loader/talos_engine.h"
-#include "test_util.h"
+#include "helpers.hpp"
 
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <functional>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -31,36 +30,6 @@ static talos_cli_status_t parse_args(talos_cli_options_t *opts,
     for (std::string &a : g_arg_storage)
         g_argv_storage.push_back(&a[0]);
     return talos_cli_parse(opts, (int)g_argv_storage.size(), g_argv_storage.data(), profile);
-}
-
-static std::string read_file(const std::string &path) {
-    FILE *f = std::fopen(path.c_str(), "rb");
-    if (!f) return std::string();
-    std::string out;
-    char buf[4096];
-    size_t n;
-    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0)
-        out.append(buf, n);
-    std::fclose(f);
-    return out;
-}
-
-static std::string capture_stderr(const std::function<void()> &fn) {
-    char tpl[] = "/tmp/talos_cli_stderr_XXXXXX";
-    int fd = ::mkstemp(tpl);
-    TEST_CHECK(fd >= 0);
-    std::fflush(stderr);
-    int saved = ::dup(STDERR_FILENO);
-    TEST_CHECK(saved >= 0);
-    TEST_CHECK(::dup2(fd, STDERR_FILENO) >= 0);
-    fn();
-    std::fflush(stderr);
-    TEST_CHECK(::dup2(saved, STDERR_FILENO) >= 0);
-    ::close(saved);
-    ::close(fd);
-    std::string content = read_file(tpl);
-    ::unlink(tpl);
-    return content;
 }
 
 /* ------------------------------------------------------------------ */
