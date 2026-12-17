@@ -98,6 +98,8 @@ add_library(talos_runtime STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src/engines/cocos2dx/android_cocos2dx_m2.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/engines/cocos2dx/cocos_text_m2.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/jni/talos_jni_runtime.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/engines/talos_engine_registry.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/engines/sdl/sdl_engine_m2.cpp
 )
 target_include_directories(talos_runtime PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb)
 target_compile_options(talos_runtime PRIVATE

@@ -1844,18 +1844,6 @@ void m2_instantiate_unity(jnivm::ENV *env) {
     }
 }
 
-void m2_instantiate_runtime_objects(jnivm::ENV *env) {
-    if (!env) return;
-    M2RuntimeState &s = m2_runtime_state();
-    if (s.runtime_mode == M2_RUNTIME_NATIVE_ACTIVITY) {
-        m2_instantiate_native_activity(env);
-    } else if (s.runtime_mode == M2_RUNTIME_COCOS2DX) {
-        m2_instantiate_cocos2dx(env);
-    } else {
-        m2_instantiate_unity(env);
-    }
-}
-
 std::shared_ptr<jnivm::Object> m2_create_surface_obj(jnivm::ENV *env) {
     return env ? make_jobj<JavaSurface>(env, "android/view/Surface") : nullptr;
 }

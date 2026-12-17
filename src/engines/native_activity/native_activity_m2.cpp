@@ -1,7 +1,10 @@
 #include "loader/m2_runtime.h"
 #include "loader/abi_functions.h"
 #include "loader/ndk_runtime.h"
+#include "loader/talos_engine.h"
 #include "jni/android_classes_m2.hpp"
+#include "jni/android_classes_m2_internal.hpp"
+#include "engines/talos_engine_packs.hpp"
 
 #include <jni.h>
 #include <pthread.h>
@@ -291,3 +294,22 @@ int talos_boot_native_activity(so_module *mods, size_t mod_count, const m2_confi
     }
     return 0;
 }
+
+static void native_activity_instantiate(void *env_raw) {
+    jnivm::ENV *env = static_cast<jnivm::ENV *>(env_raw);
+    if (env) m2_instantiate_native_activity(env);
+}
+
+extern const talos_engine_desc_t g_native_activity_engine_desc = {
+    "native_activity",
+    "NativeActivity",
+    M2_RUNTIME_NATIVE_ACTIVITY,
+    APK_ENGINE_NATIVE_ACTIVITY,
+    1,
+    "android/app/NativeActivity",
+    nullptr,
+    nullptr,
+    native_activity_instantiate,
+    talos_boot_native_activity,
+    "[M2] PASS: NativeActivity boot and %d frame(s) succeeded!\n",
+};

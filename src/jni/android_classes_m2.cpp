@@ -1,4 +1,5 @@
 #include "jni/android_classes_m2_internal.hpp"
+#include "loader/talos_engine.h"
 
 #include <cstring>
 #include <memory>
@@ -103,35 +104,21 @@ std::shared_ptr<jnivm::Method> m2_find_registered_native(const std::shared_ptr<j
     return nullptr;
 }
 
-void m2_send_unity_message(jnivm::ENV *env, const char *go, const char *method, const char *arg) {
-    if (!env) return;
-    auto cl = env->GetClass("com/unity3d/player/UnityPlayer");
-    auto m = m2_find_registered_native(
-        cl, "nativeUnitySendMessage",
-        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
-    if (!m) return;
-    auto jgo = std::make_shared<jnivm::String>(go ? go : "");
-    jgo->clazz = env->GetClass("java/lang/String");
-    auto jmet = std::make_shared<jnivm::String>(method ? method : "");
-    jmet->clazz = env->GetClass("java/lang/String");
-    auto jarg = std::make_shared<jnivm::String>(arg ? arg : "");
-    jarg->clazz = env->GetClass("java/lang/String");
-    m->invoke(*env->GetJNIEnv(), cl.get(), jgo, jmet, jarg);
-}
-
 void m2_register_all_classes(jnivm::ENV *env) {
     if (!env) return;
     init_static_strings(env);
     register_java_lang_types(env);
     register_framework_types(env);
-    register_unity_framework_types(env);
-    register_cocos2dx_framework_types(env);
-    register_unity_core_types(env);
-    register_cocos2dx_types(env);
+    const talos_engine_desc_t *engine = talos_engine_find_mode(m2_runtime_state().runtime_mode);
+    if (engine && engine->register_classes) engine->register_classes(env);
     hook_java_lang_and_util(env);
     hook_android_framework(env);
-    hook_unity_player(env);
-    hook_unity_core(env);
-    hook_cocos2dx(env);
+    if (engine && engine->hook_classes) engine->hook_classes(env);
     m2_instantiate_runtime_objects(env);
+}
+
+void m2_instantiate_runtime_objects(jnivm::ENV *env) {
+    if (!env) return;
+    const talos_engine_desc_t *engine = talos_engine_find_mode(m2_runtime_state().runtime_mode);
+    if (engine && engine->instantiate) engine->instantiate(env);
 }

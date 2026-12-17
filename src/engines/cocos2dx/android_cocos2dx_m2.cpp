@@ -1,11 +1,13 @@
 #include "jni/android_classes_m2_internal.hpp"
 #include "engines/cocos2dx/cocos_text_m2.hpp"
+#include "engines/talos_engine_packs.hpp"
 #include "loader/abi_bionic.h"
 #include "loader/m2_runtime.h"
 #include "loader/m3_graphics.h"
 #include "loader/m4_sound.h"
 #include "loader/m5_input.h"
 #include "loader/talos_defaults.h"
+#include "loader/talos_engine.h"
 
 #include <jnivm.h>
 #include <atomic>
@@ -700,3 +702,34 @@ int talos_boot_cocos2dx(so_module *mods, size_t mod_count, const m2_config_t *cf
         return -1;
     }
 }
+
+static void cocos2dx_register_classes(void *env_raw) {
+    jnivm::ENV *env = static_cast<jnivm::ENV *>(env_raw);
+    if (!env) return;
+    register_cocos2dx_framework_types(env);
+    register_cocos2dx_types(env);
+}
+
+static void cocos2dx_hook_classes(void *env_raw) {
+    jnivm::ENV *env = static_cast<jnivm::ENV *>(env_raw);
+    if (env) hook_cocos2dx(env);
+}
+
+static void cocos2dx_instantiate(void *env_raw) {
+    jnivm::ENV *env = static_cast<jnivm::ENV *>(env_raw);
+    if (env) m2_instantiate_cocos2dx(env);
+}
+
+extern const talos_engine_desc_t g_cocos2dx_engine_desc = {
+    "cocos2dx",
+    "Cocos2d-x",
+    M2_RUNTIME_COCOS2DX,
+    APK_ENGINE_COCOS2DX,
+    1,
+    "org/cocos2dx/lib/Cocos2dxActivity",
+    cocos2dx_register_classes,
+    cocos2dx_hook_classes,
+    cocos2dx_instantiate,
+    talos_boot_cocos2dx,
+    "[M2] PASS: Cocos2d-x boot and %d nativeRender() frame(s) succeeded!\n",
+};
