@@ -113,6 +113,42 @@ typedef void        *EGLNativeWindowType;
 #define M3_GL_NUM_EXTENSIONS       0x821Du
 #define M3_GL_MAX_SAMPLES          0x8D57u
 
+/* Virtual cursor overlay GL constants */
+#define M3_GL_TRIANGLES               0x0004u
+#define M3_GL_FLOAT                   0x1406u
+#define M3_GL_VERTEX_SHADER           0x8B31u
+#define M3_GL_FRAGMENT_SHADER         0x8B30u
+#define M3_GL_COMPILE_STATUS          0x8B81u
+#define M3_GL_LINK_STATUS             0x8B82u
+#define M3_GL_CURRENT_PROGRAM         0x8B8Du
+#define M3_GL_ARRAY_BUFFER            0x8892u
+#define M3_GL_ARRAY_BUFFER_BINDING    0x8894u
+#define M3_GL_STATIC_DRAW             0x88E4u
+#define M3_GL_VIEWPORT                0x0BA2u
+#define M3_GL_SCISSOR_TEST            0x0C11u
+#define M3_GL_BLEND                   0x0BE2u
+#define M3_GL_DEPTH_TEST              0x0B71u
+#define M3_GL_STENCIL_TEST            0x0B90u
+#define M3_GL_CULL_FACE               0x0B44u
+#define M3_GL_BLEND_SRC_RGB           0x80C9u
+#define M3_GL_BLEND_DST_RGB           0x80C8u
+#define M3_GL_BLEND_SRC_ALPHA         0x80CBu
+#define M3_GL_BLEND_DST_ALPHA         0x80CAu
+#define M3_GL_BLEND_EQUATION_RGB      0x8009u
+#define M3_GL_BLEND_EQUATION_ALPHA    0x883Du
+#define M3_GL_FUNC_ADD                0x8006u
+#define M3_GL_SRC_ALPHA               0x0302u
+#define M3_GL_ONE_MINUS_SRC_ALPHA     0x0303u
+#define M3_GL_ONE                     0x0001u
+#define M3_GL_COLOR_WRITEMASK         0x0C23u
+#define M3_GL_VERTEX_ATTRIB_ARRAY_ENABLED        0x8622u
+#define M3_GL_VERTEX_ATTRIB_ARRAY_SIZE           0x8623u
+#define M3_GL_VERTEX_ATTRIB_ARRAY_STRIDE         0x8624u
+#define M3_GL_VERTEX_ATTRIB_ARRAY_TYPE           0x8625u
+#define M3_GL_VERTEX_ATTRIB_ARRAY_NORMALIZED     0x886Au
+#define M3_GL_VERTEX_ATTRIB_ARRAY_POINTER        0x8645u
+#define M3_GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING 0x889Fu
+
 /* --------------------------------------------------------------------------
  * Host (hardfp) function pointers - NEVER mark these ABI_SOFTFP
  * -------------------------------------------------------------------------- */
@@ -168,6 +204,28 @@ typedef void (*host_gl_prog_u3f_t)(GLuint, GLint, GLfloat, GLfloat, GLfloat);
 typedef void (*host_gl_prog_u4f_t)(GLuint, GLint, GLfloat, GLfloat, GLfloat, GLfloat);
 typedef void (*host_gl_poff_clamp_t)(GLfloat, GLfloat, GLfloat);
 typedef void (*host_gl_prim_bbox_t)(GLfloat, GLfloat, GLfloat, GLfloat, GLfloat, GLfloat, GLfloat, GLfloat);
+
+/* Host GL types for the virtual cursor overlay (resolved lazily via host_gles_symbol) */
+typedef GLuint (*host_gl_create_shader_t)(GLenum);
+typedef void (*host_gl_shader_source_t)(GLuint, GLsizei, const GLchar *const *, const GLint *);
+typedef void (*host_gl_shader_op_t)(GLuint);
+typedef void (*host_gl_get_statusiv_t)(GLuint, GLenum, GLint *);
+typedef GLuint (*host_gl_create_program_t)(void);
+typedef void (*host_gl_prog_pair_op_t)(GLuint, GLuint);
+typedef void (*host_gl_bind_attrib_loc_t)(GLuint, GLuint, const GLchar *);
+typedef GLint (*host_gl_get_uniform_loc_t)(GLuint, const GLchar *);
+typedef void (*host_gl_bind_buffer_t)(GLenum, GLuint);
+typedef void (*host_gl_buffer_data_t)(GLenum, intptr_t, const void *, GLenum);
+typedef void (*host_gl_enable_t)(GLenum);
+typedef GLboolean (*host_gl_is_enabled_t)(GLenum);
+typedef void (*host_gl_attrib_array_t)(GLuint);
+typedef void (*host_gl_vattrib_pointer_t)(GLuint, GLint, GLenum, GLboolean, GLsizei, const void *);
+typedef void (*host_gl_get_vattribiv_t)(GLuint, GLenum, GLint *);
+typedef void (*host_gl_get_vattrib_pointerv_t)(GLuint, GLenum, void **);
+typedef void (*host_gl_blend_func_sep_t)(GLenum, GLenum, GLenum, GLenum);
+typedef void (*host_gl_blend_eq_sep_t)(GLenum, GLenum);
+typedef void (*host_gl_color_mask_t)(GLboolean, GLboolean, GLboolean, GLboolean);
+typedef void (*host_gl_get_booleanv_t)(GLenum, GLboolean *);
 
 /* --------------------------------------------------------------------------
  * Virtualized EGL surfaces/contexts & shared runtime state
@@ -948,6 +1006,404 @@ static void capture_frame_from_bound_ctx(int w, int h, uint32_t swap_index) {
 }
 
 /* --------------------------------------------------------------------------
+ * Virtual cursor overlay (drawn immediately before frame capture on swap)
+ * -------------------------------------------------------------------------- */
+typedef struct {
+    host_gl_create_shader_t        create_shader;
+    host_gl_shader_source_t        shader_source;
+    host_gl_shader_op_t            compile_shader;
+    host_gl_get_statusiv_t         get_shaderiv;
+    host_gl_create_program_t       create_program;
+    host_gl_prog_pair_op_t         attach_shader;
+    host_gl_bind_attrib_loc_t      bind_attrib_location;
+    host_gl_shader_op_t            link_program;
+    host_gl_get_statusiv_t         get_programiv;
+    host_gl_shader_op_t            delete_shader;
+    host_gl_shader_op_t            delete_program;
+    host_gl_shader_op_t            use_program;
+    host_gl_get_uniform_loc_t      get_uniform_location;
+    host_gl_uniform2f_t            uniform2f;
+    host_gl_uniform4f_t            uniform4f;
+    host_gl_gen_ids_t              gen_buffers;
+    host_gl_del_ids_t              delete_buffers;
+    host_gl_bind_buffer_t          bind_buffer;
+    host_gl_buffer_data_t          buffer_data;
+    host_gl_enable_t               enable;
+    host_gl_enable_t               disable;
+    host_gl_is_enabled_t           is_enabled;
+    host_gl_attrib_array_t         enable_vertex_attrib_array;
+    host_gl_attrib_array_t         disable_vertex_attrib_array;
+    host_gl_vattrib_pointer_t      vertex_attrib_pointer;
+    host_gl_get_vattribiv_t        get_vertex_attribiv;
+    host_gl_get_vattrib_pointerv_t get_vertex_attrib_pointerv;
+    host_gl_blend_func_sep_t       blend_func_separate;
+    host_gl_blend_eq_sep_t         blend_equation_separate;
+    host_gl_color_mask_t           color_mask;
+    host_gl_get_booleanv_t         get_booleanv;
+    host_gl_get_integerv_t         get_integerv;
+    host_gl_viewport_t             viewport;
+    host_gl_bind_id_t              bind_framebuffer;
+    host_gl_draw_arrays_t          draw_arrays;
+} m3_cursor_gl_api_t;
+
+typedef struct {
+    GLuint program;
+    GLuint vbo;
+    GLint  u_center;
+    GLint  u_scale;
+    GLint  u_color;
+    int    ready;
+    int    failed;
+} m3_cursor_res_t;
+
+/* Cursor position/visibility may be set from any thread (mutex-protected), but the
+ * GL API table and the GL program/VBO are owned exclusively by the render/swap thread:
+ * m3_graphics_init()/m3_graphics_shutdown() must not race an in-flight swap, which is
+ * the same lifecycle contract the rest of the M3 GL context state relies on. */
+static pthread_mutex_t    g_cursor_state_mtx = PTHREAD_MUTEX_INITIALIZER;
+static int                g_cursor_visible = 0;
+static int                g_cursor_pressed = 0;
+static float              g_cursor_nx = 0.5f;
+static float              g_cursor_ny = 0.5f;
+static m3_cursor_gl_api_t g_cursor_gl;
+static m3_cursor_res_t    g_cursor_res;
+
+/* Crosshair geometry in cursor-local pixels (x right, y down), 2 floats/vertex.
+ * Verts 0..11: black outline bars; verts 12..23: fill bars. */
+static const GLfloat k_cursor_vertices[48] = {
+    /* outline: horizontal bar (-12..12, -3..3) */
+    -12.0f,  -3.0f,  12.0f,  -3.0f, -12.0f,   3.0f,
+    -12.0f,   3.0f,  12.0f,  -3.0f,  12.0f,   3.0f,
+    /* outline: vertical bar (-3..3, -12..12) */
+     -3.0f, -12.0f,   3.0f, -12.0f,  -3.0f,  12.0f,
+     -3.0f,  12.0f,   3.0f, -12.0f,   3.0f,  12.0f,
+    /* fill: horizontal bar (-10..10, -1.5..1.5) */
+    -10.0f,  -1.5f,  10.0f,  -1.5f, -10.0f,   1.5f,
+    -10.0f,   1.5f,  10.0f,  -1.5f,  10.0f,   1.5f,
+    /* fill: vertical bar (-1.5..1.5, -10..10) */
+     -1.5f, -10.0f,   1.5f, -10.0f,  -1.5f,  10.0f,
+     -1.5f,  10.0f,   1.5f, -10.0f,   1.5f,  10.0f,
+};
+
+static void cursor_reset_state(void) {
+    pthread_mutex_lock(&g_cursor_state_mtx);
+    g_cursor_visible = 0;
+    g_cursor_pressed = 0;
+    g_cursor_nx = 0.5f;
+    g_cursor_ny = 0.5f;
+    pthread_mutex_unlock(&g_cursor_state_mtx);
+}
+
+static void cursor_destroy_resources(int gl_current) {
+    if (gl_current && g_cursor_res.ready) {
+        if (g_cursor_gl.delete_program && g_cursor_res.program) {
+            g_cursor_gl.delete_program(g_cursor_res.program);
+        }
+        if (g_cursor_gl.delete_buffers && g_cursor_res.vbo) {
+            g_cursor_gl.delete_buffers(1, &g_cursor_res.vbo);
+        }
+    }
+    memset(&g_cursor_res, 0, sizeof(g_cursor_res));
+    memset(&g_cursor_gl, 0, sizeof(g_cursor_gl));
+}
+
+static int cursor_resolve_api(void) {
+    if (g_cursor_gl.draw_arrays) return 1; /* already resolved */
+    memset(&g_cursor_gl, 0, sizeof(g_cursor_gl));
+    g_cursor_gl.create_shader = (host_gl_create_shader_t)cached_host_gles_symbol("glCreateShader");
+    g_cursor_gl.shader_source = (host_gl_shader_source_t)cached_host_gles_symbol("glShaderSource");
+    g_cursor_gl.compile_shader = (host_gl_shader_op_t)cached_host_gles_symbol("glCompileShader");
+    g_cursor_gl.get_shaderiv = (host_gl_get_statusiv_t)cached_host_gles_symbol("glGetShaderiv");
+    g_cursor_gl.create_program = (host_gl_create_program_t)cached_host_gles_symbol("glCreateProgram");
+    g_cursor_gl.attach_shader = (host_gl_prog_pair_op_t)cached_host_gles_symbol("glAttachShader");
+    g_cursor_gl.bind_attrib_location = (host_gl_bind_attrib_loc_t)cached_host_gles_symbol("glBindAttribLocation");
+    g_cursor_gl.link_program = (host_gl_shader_op_t)cached_host_gles_symbol("glLinkProgram");
+    g_cursor_gl.get_programiv = (host_gl_get_statusiv_t)cached_host_gles_symbol("glGetProgramiv");
+    g_cursor_gl.delete_shader = (host_gl_shader_op_t)cached_host_gles_symbol("glDeleteShader");
+    g_cursor_gl.delete_program = (host_gl_shader_op_t)cached_host_gles_symbol("glDeleteProgram");
+    g_cursor_gl.use_program = (host_gl_shader_op_t)cached_host_gles_symbol("glUseProgram");
+    g_cursor_gl.get_uniform_location = (host_gl_get_uniform_loc_t)cached_host_gles_symbol("glGetUniformLocation");
+    g_cursor_gl.uniform2f = (host_gl_uniform2f_t)cached_host_gles_symbol("glUniform2f");
+    g_cursor_gl.uniform4f = (host_gl_uniform4f_t)cached_host_gles_symbol("glUniform4f");
+    g_cursor_gl.gen_buffers = (host_gl_gen_ids_t)cached_host_gles_symbol("glGenBuffers");
+    g_cursor_gl.delete_buffers = (host_gl_del_ids_t)cached_host_gles_symbol("glDeleteBuffers");
+    g_cursor_gl.bind_buffer = (host_gl_bind_buffer_t)cached_host_gles_symbol("glBindBuffer");
+    g_cursor_gl.buffer_data = (host_gl_buffer_data_t)cached_host_gles_symbol("glBufferData");
+    g_cursor_gl.enable = (host_gl_enable_t)cached_host_gles_symbol("glEnable");
+    g_cursor_gl.disable = (host_gl_enable_t)cached_host_gles_symbol("glDisable");
+    g_cursor_gl.is_enabled = (host_gl_is_enabled_t)cached_host_gles_symbol("glIsEnabled");
+    g_cursor_gl.enable_vertex_attrib_array = (host_gl_attrib_array_t)cached_host_gles_symbol("glEnableVertexAttribArray");
+    g_cursor_gl.disable_vertex_attrib_array = (host_gl_attrib_array_t)cached_host_gles_symbol("glDisableVertexAttribArray");
+    g_cursor_gl.vertex_attrib_pointer = (host_gl_vattrib_pointer_t)cached_host_gles_symbol("glVertexAttribPointer");
+    g_cursor_gl.get_vertex_attribiv = (host_gl_get_vattribiv_t)cached_host_gles_symbol("glGetVertexAttribiv");
+    g_cursor_gl.get_vertex_attrib_pointerv = (host_gl_get_vattrib_pointerv_t)cached_host_gles_symbol("glGetVertexAttribPointerv");
+    g_cursor_gl.blend_func_separate = (host_gl_blend_func_sep_t)cached_host_gles_symbol("glBlendFuncSeparate");
+    g_cursor_gl.blend_equation_separate = (host_gl_blend_eq_sep_t)cached_host_gles_symbol("glBlendEquationSeparate");
+    g_cursor_gl.color_mask = (host_gl_color_mask_t)cached_host_gles_symbol("glColorMask");
+    g_cursor_gl.get_booleanv = (host_gl_get_booleanv_t)cached_host_gles_symbol("glGetBooleanv");
+    g_cursor_gl.get_integerv = (host_gl_get_integerv_t)cached_host_gles_symbol("glGetIntegerv");
+    g_cursor_gl.viewport = (host_gl_viewport_t)cached_host_gles_symbol("glViewport");
+    g_cursor_gl.bind_framebuffer = (host_gl_bind_id_t)cached_host_gles_symbol("glBindFramebuffer");
+    g_cursor_gl.draw_arrays = (host_gl_draw_arrays_t)cached_host_gles_symbol("glDrawArrays");
+
+    if (!g_cursor_gl.create_shader || !g_cursor_gl.shader_source || !g_cursor_gl.compile_shader ||
+        !g_cursor_gl.get_shaderiv || !g_cursor_gl.create_program || !g_cursor_gl.attach_shader ||
+        !g_cursor_gl.bind_attrib_location || !g_cursor_gl.link_program || !g_cursor_gl.get_programiv ||
+        !g_cursor_gl.delete_shader || !g_cursor_gl.delete_program || !g_cursor_gl.use_program ||
+        !g_cursor_gl.get_uniform_location || !g_cursor_gl.uniform2f || !g_cursor_gl.uniform4f ||
+        !g_cursor_gl.gen_buffers || !g_cursor_gl.delete_buffers || !g_cursor_gl.bind_buffer ||
+        !g_cursor_gl.buffer_data || !g_cursor_gl.enable || !g_cursor_gl.disable ||
+        !g_cursor_gl.is_enabled || !g_cursor_gl.enable_vertex_attrib_array ||
+        !g_cursor_gl.disable_vertex_attrib_array || !g_cursor_gl.vertex_attrib_pointer ||
+        !g_cursor_gl.get_vertex_attribiv || !g_cursor_gl.get_vertex_attrib_pointerv ||
+        !g_cursor_gl.blend_func_separate || !g_cursor_gl.blend_equation_separate ||
+        !g_cursor_gl.color_mask || !g_cursor_gl.get_booleanv || !g_cursor_gl.get_integerv ||
+        !g_cursor_gl.viewport || !g_cursor_gl.bind_framebuffer || !g_cursor_gl.draw_arrays) {
+        fprintf(stderr, "[M3] Cursor overlay disabled: host GLES2 entrypoints unavailable\n");
+        memset(&g_cursor_gl, 0, sizeof(g_cursor_gl));
+        return 0;
+    }
+    return 1;
+}
+
+static GLuint cursor_compile_shader(GLenum type, const char *const src, const char *label) {
+    m3_cursor_gl_api_t *gl = &g_cursor_gl;
+    GLuint sh = gl->create_shader(type);
+    if (!sh) {
+        fprintf(stderr, "[M3] Cursor overlay: glCreateShader(%s) failed\n", label);
+        return 0;
+    }
+    gl->shader_source(sh, 1, &src, NULL);
+    gl->compile_shader(sh);
+    GLint ok = 0;
+    gl->get_shaderiv(sh, M3_GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        fprintf(stderr, "[M3] Cursor overlay: %s shader compile failed\n", label);
+        gl->delete_shader(sh);
+        return 0;
+    }
+    return sh;
+}
+
+/* Lazy GL program/VBO creation (only on the first visible frame). */
+static int cursor_ensure_resources(void) {
+    if (g_cursor_res.ready) return 1;
+    if (g_cursor_res.failed) return 0;
+    if (!cursor_resolve_api()) {
+        g_cursor_res.failed = 1;
+        return 0;
+    }
+    m3_cursor_gl_api_t *gl = &g_cursor_gl;
+
+    static const char *const k_vs =
+        "attribute vec2 aPos;\n"
+        "uniform vec2 uCenter;\n"
+        "uniform vec2 uScale;\n"
+        "void main() {\n"
+        "  gl_Position = vec4(uCenter + vec2(aPos.x * uScale.x, -aPos.y * uScale.y), 0.0, 1.0);\n"
+        "}\n";
+    static const char *const k_fs =
+        "precision mediump float;\n"
+        "uniform vec4 uColor;\n"
+        "void main() {\n"
+        "  gl_FragColor = uColor;\n"
+        "}\n";
+
+    GLuint vs = cursor_compile_shader(M3_GL_VERTEX_SHADER, k_vs, "vertex");
+    if (!vs) {
+        g_cursor_res.failed = 1;
+        return 0;
+    }
+    GLuint fs = cursor_compile_shader(M3_GL_FRAGMENT_SHADER, k_fs, "fragment");
+    if (!fs) {
+        gl->delete_shader(vs);
+        g_cursor_res.failed = 1;
+        return 0;
+    }
+
+    GLuint prog = gl->create_program();
+    int ok = 0;
+    if (!prog) {
+        fprintf(stderr, "[M3] Cursor overlay: glCreateProgram failed\n");
+    } else {
+        gl->attach_shader(prog, vs);
+        gl->attach_shader(prog, fs);
+        gl->bind_attrib_location(prog, 0, "aPos");
+        gl->link_program(prog);
+        GLint linked = 0;
+        gl->get_programiv(prog, M3_GL_LINK_STATUS, &linked);
+        if (!linked) {
+            fprintf(stderr, "[M3] Cursor overlay: program link failed\n");
+        } else {
+            GLint loc_center = gl->get_uniform_location(prog, "uCenter");
+            GLint loc_scale  = gl->get_uniform_location(prog, "uScale");
+            GLint loc_color  = gl->get_uniform_location(prog, "uColor");
+            if (loc_center < 0 || loc_scale < 0 || loc_color < 0) {
+                fprintf(stderr, "[M3] Cursor overlay: program uniforms missing\n");
+            } else {
+                /* Upload crosshair geometry without disturbing the guest's bound array buffer. */
+                GLint prev_buf = 0;
+                gl->get_integerv(M3_GL_ARRAY_BUFFER_BINDING, &prev_buf);
+                GLuint vbo = 0;
+                gl->gen_buffers(1, &vbo);
+                if (vbo) {
+                    gl->bind_buffer(M3_GL_ARRAY_BUFFER, vbo);
+                    gl->buffer_data(M3_GL_ARRAY_BUFFER, (intptr_t)sizeof(k_cursor_vertices),
+                                    k_cursor_vertices, M3_GL_STATIC_DRAW);
+                    gl->bind_buffer(M3_GL_ARRAY_BUFFER, (GLuint)prev_buf);
+                    g_cursor_res.program = prog;
+                    g_cursor_res.vbo = vbo;
+                    g_cursor_res.u_center = loc_center;
+                    g_cursor_res.u_scale = loc_scale;
+                    g_cursor_res.u_color = loc_color;
+                    g_cursor_res.ready = 1;
+                    ok = 1;
+                    prog = 0; /* owned by g_cursor_res */
+                } else {
+                    gl->bind_buffer(M3_GL_ARRAY_BUFFER, (GLuint)prev_buf);
+                }
+            }
+        }
+    }
+    gl->delete_shader(vs);
+    gl->delete_shader(fs);
+    if (prog) gl->delete_program(prog);
+    if (!ok) g_cursor_res.failed = 1;
+    return ok;
+}
+
+/* Draw the overlay into the surface framebuffer on the current GL context.
+ * Never touches g_draw_count; saves/restores every piece of GL state it modifies. */
+static void cursor_draw_overlay(int sw, int sh) {
+    pthread_mutex_lock(&g_cursor_state_mtx);
+    int visible = g_cursor_visible;
+    int pressed = g_cursor_pressed;
+    float nx = g_cursor_nx;
+    float ny = g_cursor_ny;
+    pthread_mutex_unlock(&g_cursor_state_mtx);
+
+    if (!visible || sw <= 0 || sh <= 0) return;
+    if (!cursor_ensure_resources()) return;
+
+    m3_cursor_gl_api_t *gl = &g_cursor_gl;
+
+    /* Snapshot the guest-visible GL state we are about to touch. */
+    GLint prev_program = 0;
+    GLint prev_array_buf = 0;
+    GLint prev_vp[4] = {0, 0, sw, sh};
+    GLint prev_draw_fb = 0;
+    GLint prev_src_rgb = M3_GL_ONE, prev_dst_rgb = M3_GL_ONE;
+    GLint prev_src_a = M3_GL_ONE, prev_dst_a = M3_GL_ONE;
+    GLint prev_eq_rgb = M3_GL_FUNC_ADD, prev_eq_a = M3_GL_FUNC_ADD;
+    GLboolean prev_mask[4] = {1, 1, 1, 1};
+    GLboolean prev_blend = 0, prev_depth = 0, prev_stencil = 0, prev_cull = 0, prev_scissor = 0;
+    GLint prev_attrib_enabled = 0, prev_attrib_size = 4, prev_attrib_type = M3_GL_FLOAT;
+    GLint prev_attrib_stride = 0, prev_attrib_normalized = 0, prev_attrib_buf = 0;
+    void *prev_attrib_ptr = NULL;
+
+    gl->get_integerv(M3_GL_CURRENT_PROGRAM, &prev_program);
+    gl->get_integerv(M3_GL_ARRAY_BUFFER_BINDING, &prev_array_buf);
+    gl->get_integerv(M3_GL_VIEWPORT, prev_vp);
+    gl->get_integerv(M3_GL_FRAMEBUFFER_BINDING, &prev_draw_fb);
+    gl->get_integerv(M3_GL_BLEND_SRC_RGB, &prev_src_rgb);
+    gl->get_integerv(M3_GL_BLEND_DST_RGB, &prev_dst_rgb);
+    gl->get_integerv(M3_GL_BLEND_SRC_ALPHA, &prev_src_a);
+    gl->get_integerv(M3_GL_BLEND_DST_ALPHA, &prev_dst_a);
+    gl->get_integerv(M3_GL_BLEND_EQUATION_RGB, &prev_eq_rgb);
+    gl->get_integerv(M3_GL_BLEND_EQUATION_ALPHA, &prev_eq_a);
+    gl->get_booleanv(M3_GL_COLOR_WRITEMASK, prev_mask);
+    prev_blend   = gl->is_enabled(M3_GL_BLEND);
+    prev_depth   = gl->is_enabled(M3_GL_DEPTH_TEST);
+    prev_stencil = gl->is_enabled(M3_GL_STENCIL_TEST);
+    prev_cull    = gl->is_enabled(M3_GL_CULL_FACE);
+    prev_scissor = gl->is_enabled(M3_GL_SCISSOR_TEST);
+    gl->get_vertex_attribiv(0, M3_GL_VERTEX_ATTRIB_ARRAY_ENABLED, &prev_attrib_enabled);
+    gl->get_vertex_attribiv(0, M3_GL_VERTEX_ATTRIB_ARRAY_SIZE, &prev_attrib_size);
+    gl->get_vertex_attribiv(0, M3_GL_VERTEX_ATTRIB_ARRAY_TYPE, &prev_attrib_type);
+    gl->get_vertex_attribiv(0, M3_GL_VERTEX_ATTRIB_ARRAY_NORMALIZED, &prev_attrib_normalized);
+    gl->get_vertex_attribiv(0, M3_GL_VERTEX_ATTRIB_ARRAY_STRIDE, &prev_attrib_stride);
+    gl->get_vertex_attribiv(0, M3_GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &prev_attrib_buf);
+    gl->get_vertex_attrib_pointerv(0, M3_GL_VERTEX_ATTRIB_ARRAY_POINTER, &prev_attrib_ptr);
+
+    /* Bind the surface draw target and set up overlay GL state. */
+    const GLenum fb_target = (g_cfg.gles_major >= 3) ? M3_GL_DRAW_FRAMEBUFFER : M3_GL_FRAMEBUFFER;
+    gl->bind_framebuffer(fb_target, tls_active_fbo);
+    gl->viewport(0, 0, sw, sh);
+    gl->disable(M3_GL_DEPTH_TEST);
+    gl->disable(M3_GL_STENCIL_TEST);
+    gl->disable(M3_GL_CULL_FACE);
+    gl->disable(M3_GL_SCISSOR_TEST);
+    gl->enable(M3_GL_BLEND);
+    gl->blend_equation_separate(M3_GL_FUNC_ADD, M3_GL_FUNC_ADD);
+    gl->blend_func_separate(M3_GL_SRC_ALPHA, M3_GL_ONE_MINUS_SRC_ALPHA,
+                            M3_GL_ONE, M3_GL_ONE_MINUS_SRC_ALPHA);
+    gl->color_mask(1, 1, 1, 1);
+
+    gl->use_program(g_cursor_res.program);
+    gl->bind_buffer(M3_GL_ARRAY_BUFFER, g_cursor_res.vbo);
+    gl->enable_vertex_attrib_array(0);
+    gl->vertex_attrib_pointer(0, 2, M3_GL_FLOAT, 0, 2 * (GLsizei)sizeof(GLfloat), (const void *)0);
+
+    /* Normalized top-left-origin coords -> NDC (GL origin is bottom-left). */
+    const float ndc_x = nx * 2.0f - 1.0f;
+    const float ndc_y = 1.0f - ny * 2.0f;
+    const float px_scale = (sh > 320) ? ((float)sh / 320.0f) : 1.0f;
+    const float scale_x = (2.0f * px_scale) / (float)sw;
+    const float scale_y = (2.0f * px_scale) / (float)sh;
+    gl->uniform2f(g_cursor_res.u_center, ndc_x, ndc_y);
+    gl->uniform2f(g_cursor_res.u_scale, scale_x, scale_y);
+
+    /* Draw outline (verts 0..11) then fill (verts 12..23); bypass guest draw counter. */
+    gl->uniform4f(g_cursor_res.u_color, 0.0f, 0.0f, 0.0f, 0.9f);
+    gl->draw_arrays(M3_GL_TRIANGLES, 0, 12);
+    if (pressed) {
+        gl->uniform4f(g_cursor_res.u_color, 1.0f, 0.25f, 0.25f, 1.0f);
+    } else {
+        gl->uniform4f(g_cursor_res.u_color, 1.0f, 1.0f, 1.0f, 1.0f);
+    }
+    gl->draw_arrays(M3_GL_TRIANGLES, 12, 12);
+
+    /* Restore guest-visible GL state (attribute pointer before ARRAY_BUFFER). */
+    gl->disable_vertex_attrib_array(0);
+    gl->bind_buffer(M3_GL_ARRAY_BUFFER, (GLuint)prev_attrib_buf);
+    gl->vertex_attrib_pointer(0, prev_attrib_size, (GLenum)prev_attrib_type,
+                              (GLboolean)prev_attrib_normalized, prev_attrib_stride,
+                              prev_attrib_ptr);
+    if (prev_attrib_enabled) gl->enable_vertex_attrib_array(0);
+    gl->bind_buffer(M3_GL_ARRAY_BUFFER, (GLuint)prev_array_buf);
+    gl->use_program((GLuint)prev_program);
+    gl->bind_framebuffer(fb_target, (GLuint)prev_draw_fb);
+    gl->viewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
+    gl->blend_equation_separate((GLenum)prev_eq_rgb, (GLenum)prev_eq_a);
+    gl->blend_func_separate((GLenum)prev_src_rgb, (GLenum)prev_dst_rgb,
+                            (GLenum)prev_src_a, (GLenum)prev_dst_a);
+    if (prev_blend) gl->enable(M3_GL_BLEND); else gl->disable(M3_GL_BLEND);
+    if (prev_depth) gl->enable(M3_GL_DEPTH_TEST); else gl->disable(M3_GL_DEPTH_TEST);
+    if (prev_stencil) gl->enable(M3_GL_STENCIL_TEST); else gl->disable(M3_GL_STENCIL_TEST);
+    if (prev_cull) gl->enable(M3_GL_CULL_FACE); else gl->disable(M3_GL_CULL_FACE);
+    if (prev_scissor) gl->enable(M3_GL_SCISSOR_TEST); else gl->disable(M3_GL_SCISSOR_TEST);
+    gl->color_mask(prev_mask[0], prev_mask[1], prev_mask[2], prev_mask[3]);
+}
+
+static float cursor_clamp_norm(float v) {
+    if (v != v) return 0.5f; /* NaN */
+    if (v < 0.0f) return 0.0f;
+    if (v > 1.0f) return 1.0f;
+    return v;
+}
+
+void m3_graphics_set_cursor(int visible, float norm_x, float norm_y, int pressed) {
+    float cx = cursor_clamp_norm(norm_x);
+    float cy = cursor_clamp_norm(norm_y);
+    pthread_mutex_lock(&g_cursor_state_mtx);
+    g_cursor_visible = visible ? 1 : 0;
+    g_cursor_pressed = pressed ? 1 : 0;
+    g_cursor_nx = cx;
+    g_cursor_ny = cy;
+    pthread_mutex_unlock(&g_cursor_state_mtx);
+}
+
+/* --------------------------------------------------------------------------
  * Guest EGL 1.4 Implementation (ABI_SOFTFP)
  * -------------------------------------------------------------------------- */
 static EGLBoolean is_valid_dpy(EGLDisplay dpy) {
@@ -1382,6 +1838,7 @@ static ABI_SOFTFP EGLBoolean m3_eglSwapBuffers(EGLDisplay dpy, EGLSurface surfac
 
     uint32_t idx = __atomic_add_fetch(&g_swap_count, 1u, __ATOMIC_RELAXED);
     if (!is_pb && tls_cur_ctx != M3_EGL_NO_CONTEXT) {
+        cursor_draw_overlay(sw, sh);
         capture_frame_from_bound_ctx(sw, sh, idx);
         if (g_active_backend == M3_BACKEND_SDL2 && g_sdl_win) {
             SDL_GL_SwapWindow(g_sdl_win);
@@ -1900,6 +2357,8 @@ int m3_graphics_init(const m3_graphics_config_t *cfg) {
     pthread_mutex_lock(&g_cache_mtx);
     g_proc_cache_count = 0;
     pthread_mutex_unlock(&g_cache_mtx);
+    cursor_reset_state();
+    cursor_destroy_resources(0);
     m3_graphics_reset_counters();
 
     if (g_cfg.backend == M3_BACKEND_HEADLESS_STUB) {
@@ -1943,6 +2402,7 @@ void m3_graphics_shutdown(void) {
         if (g_mesa_ctx != M3_EGL_NO_CONTEXT) {
             if (p_eglMakeCurrent(g_mesa_dpy, M3_EGL_NO_SURFACE, M3_EGL_NO_SURFACE, g_mesa_ctx)) {
                 drain_deferred_fbos();
+                cursor_destroy_resources(1);
                 if (g_default_fbo) {
                     destroy_fbo_backing(g_default_fbo, g_default_color_rbo, g_default_depth_rbo);
                 }
@@ -1968,6 +2428,7 @@ void m3_graphics_shutdown(void) {
     if (g_sdl_ctx) {
         if (g_sdl_win && SDL_GL_MakeCurrent(g_sdl_win, g_sdl_ctx) == 0) {
             drain_deferred_fbos();
+            cursor_destroy_resources(1);
             for (size_t i = 0; i < M3_MAX_SURFACES; i++) {
                 if (g_surfaces[i].in_use && g_surfaces[i].is_pbuffer && g_surfaces[i].fbo) {
                     destroy_fbo_backing(g_surfaces[i].fbo, g_surfaces[i].color_rbo, g_surfaces[i].depth_rbo);
@@ -2073,6 +2534,9 @@ void m3_graphics_shutdown(void) {
     g_proc_cache_count = 0;
     pthread_mutex_unlock(&g_cache_mtx);
     g_dump_dir[0] = '\0';
+    /* Fallback for an already-destroyed/failed context: clears fields only, makes no GL calls. */
+    cursor_destroy_resources(0);
+    cursor_reset_state();
     g_active_backend = M3_BACKEND_AUTO;
     g_initialized = 0;
 }

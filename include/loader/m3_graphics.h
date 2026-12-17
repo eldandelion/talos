@@ -57,6 +57,15 @@ void     m3_graphics_poll_events(int *out_quit_requested);
 /* Copy top-down RGBA8888 pixels from the most recently swapped frame. Returns 0 on success. */
 int m3_graphics_read_last_frame_rgba(void *out_rgba, size_t buf_bytes, int *out_w, int *out_h);
 
+/* Virtual cursor overlay composited into the framebuffer immediately before
+ * frame capture/present on each swap. norm_x/norm_y are normalized [0,1] with a
+ * top-left origin (clamped to [0,1]; NaN falls back to 0.5). visible=0 draws
+ * nothing (safe no-op before init / after shutdown); pressed=1 selects the
+ * pressed color variant. The overlay draw is internal and never increments
+ * m3_graphics_get_draw_count(). m3_graphics_init() and m3_graphics_shutdown()
+ * reset the cursor to hidden. */
+void m3_graphics_set_cursor(int visible, float norm_x, float norm_y, int pressed);
+
 #ifdef __cplusplus
 }
 #endif
