@@ -47,9 +47,8 @@ static void init_compat_cpuinfo(void) {
     if (ncpus < 1) ncpus = 4;
     if (ncpus > 4) ncpus = 4;
 
-    char tmp[128];
-    snprintf(tmp, sizeof(tmp), "/tmp/talos_cpuinfo_%ld", (long)getpid());
-    int out_fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    char tmp[] = "/tmp/talos_cpuinfo_XXXXXX";
+    int out_fd = mkstemp(tmp);
     if (out_fd < 0) return;
 
     char body[2048];
@@ -70,9 +69,17 @@ static void init_compat_cpuinfo(void) {
         if (written > 0) pos += (size_t)written;
     }
     if (pos > 0) {
-        (void)write(out_fd, body, pos);
+        ssize_t written = write(out_fd, body, pos);
+        if (written < 0 || (size_t)written != pos) {
+            close(out_fd);
+            unlink(tmp);
+            return;
+        }
     }
-    close(out_fd);
+    if (close(out_fd) != 0) {
+        unlink(tmp);
+        return;
+    }
     snprintf(g_compat_cpuinfo_path, sizeof(g_compat_cpuinfo_path), "%s", tmp);
     atexit(cleanup_compat_cpuinfo);
 }

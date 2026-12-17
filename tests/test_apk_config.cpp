@@ -4,6 +4,7 @@
 #include "loader/ndk_runtime.h"
 #include "loader/so_util.h"
 #include "loader/talos_config.h"
+#include "loader/talos_jni_ext.hpp"
 #include "loader/talos_jni_runtime.hpp"
 #include "loader/talos_runtime_internal.h"
 #include "loader/talos_zip.h"
@@ -2458,6 +2459,98 @@ static void test_talos_config_ini(void) {
     TEST_CHECK(bad_err.find("[CFG] Error at line 8:") != std::string::npos);
     talos_config_free(&bcfg);
 
+    /* Overlong line: warns, is skipped, and the next line still parses. */
+    std::string long_ini = tmp + "/long.ini";
+    std::string long_val(5000, 'x');
+    write_file(long_ini,
+               "[app]\n"
+               "package = " + long_val + "\n"
+               "activity = .AfterLong\n");
+    talos_config_t lcfg;
+    std::memset(&lcfg, 0, sizeof(lcfg));
+    int long_rc = -99;
+    std::string long_err = capture_stderr([&]() {
+        long_rc = talos_config_load(long_ini.c_str(), &lcfg);
+    });
+    TEST_CHECK(long_rc == 0);
+    TEST_CHECK(lcfg.package[0] == '\0');
+    TEST_CHECK(std::strcmp(lcfg.activity, ".AfterLong") == 0);
+    TEST_CHECK(long_err.find("[CFG] WARN at line 2: line too long") != std::string::npos);
+    TEST_CHECK(long_err.find("[CFG] Error at line 2:") == std::string::npos);
+    talos_config_free(&lcfg);
+
+    /* Exactly CFG_LINE_MAX-1 chars plus newline is a valid line (no warning). */
+    std::string max_ini = tmp + "/maxline.ini";
+    const std::string max_prefix = "k = ";
+    std::string max_val(4095 - max_prefix.size(), 'y');
+    write_file(max_ini, "[jni.settings]\n" + max_prefix + max_val + "\n");
+    talos_config_t xcfg;
+    std::memset(&xcfg, 0, sizeof(xcfg));
+    int max_rc = -99;
+    std::string max_err = capture_stderr([&]() {
+        max_rc = talos_config_load(max_ini.c_str(), &xcfg);
+    });
+    TEST_CHECK(max_rc == 0);
+    const char *max_stored = talos_config_get_value(&xcfg, "jni.settings", "k");
+    TEST_CHECK(max_stored != nullptr && max_val == max_stored);
+    TEST_CHECK(max_err.find("[CFG] WARN") == std::string::npos);
+    talos_config_free(&xcfg);
+
+    /* Max-length line with CRLF ending is also accepted without warning. */
+    std::string crlf_ini = tmp + "/maxline_crlf.ini";
+    write_file(crlf_ini, "[jni.settings]\r\n" + max_prefix + max_val + "\r\n");
+    talos_config_t ccfg;
+    std::memset(&ccfg, 0, sizeof(ccfg));
+    int crlf_rc = -99;
+    std::string crlf_err = capture_stderr([&]() {
+        crlf_rc = talos_config_load(crlf_ini.c_str(), &ccfg);
+    });
+    TEST_CHECK(crlf_rc == 0);
+    const char *crlf_stored = talos_config_get_value(&ccfg, "jni.settings", "k");
+    TEST_CHECK(crlf_stored != nullptr && max_val == crlf_stored);
+    TEST_CHECK(crlf_err.find("[CFG] WARN") == std::string::npos);
+    talos_config_free(&ccfg);
+
+    /* Final line without a trailing newline still parses cleanly. */
+    std::string nonl_ini = tmp + "/nonl.ini";
+    write_file(nonl_ini, "[app]\nactivity = .NoNewline");
+    talos_config_t ncfg;
+    std::memset(&ncfg, 0, sizeof(ncfg));
+    int nonl_rc = -99;
+    std::string nonl_err = capture_stderr([&]() {
+        nonl_rc = talos_config_load(nonl_ini.c_str(), &ncfg);
+    });
+    TEST_CHECK(nonl_rc == 0);
+    TEST_CHECK(std::strcmp(ncfg.activity, ".NoNewline") == 0);
+    TEST_CHECK(nonl_err.find("[CFG] WARN") == std::string::npos);
+    talos_config_free(&ncfg);
+
+    /* Parsed-but-unapplied keys are accepted and warn explicitly. */
+    std::string ignored_ini = tmp + "/ignored.ini";
+    write_file(ignored_ini,
+               "[app]\n"
+               "name = Legacy\n"
+               "vsync = 1\n"
+               "fullscreen = 0\n"
+               "package = com.test.kept\n");
+    talos_config_t icfg;
+    std::memset(&icfg, 0, sizeof(icfg));
+    int ignored_rc = -99;
+    std::string ignored_err = capture_stderr([&]() {
+        ignored_rc = talos_config_load(ignored_ini.c_str(), &icfg);
+    });
+    TEST_CHECK(ignored_rc == 0);
+    TEST_CHECK(std::strcmp(icfg.name, "Legacy") == 0);
+    TEST_CHECK(icfg.vsync == 1 && icfg.fullscreen == 0);
+    TEST_CHECK(std::strcmp(icfg.package, "com.test.kept") == 0);
+    TEST_CHECK(ignored_err.find("[CFG] WARN: key 'name' accepted but not applied") !=
+               std::string::npos);
+    TEST_CHECK(ignored_err.find("[CFG] WARN: key 'vsync' accepted but not applied") !=
+               std::string::npos);
+    TEST_CHECK(ignored_err.find("[CFG] WARN: key 'fullscreen' accepted but not applied") !=
+               std::string::npos);
+    talos_config_free(&icfg);
+
     /* Missing file. */
     talos_config_t mcfg;
     TEST_CHECK(talos_config_load((tmp + "/missing.ini").c_str(), &mcfg) == -1);
@@ -2787,6 +2880,62 @@ static void test_dynamic_jni_hooks_and_trace_gen(void) {
     std::printf("[PASS] test_dynamic_jni_hooks_and_trace_gen\n");
 }
 
+static void test_generate_config_write_failure(void) {
+    /* /dev/full accepts fopen() but fails on flush with ENOSPC. */
+    talos_jni_trace_reset();
+    talos_jni_trace_enable("/dev/full", "dummy.apk", "com.test.gen",
+                           "com.test.gen.MainActivity");
+    int rc = 0;
+    std::string err = capture_stderr([&]() {
+        rc = talos_jni_trace_flush_to_file();
+    });
+    TEST_CHECK(rc == -1);
+    TEST_CHECK(err.find("[JNI-GEN] FAIL") != std::string::npos);
+    TEST_CHECK(err.find("/dev/full") != std::string::npos);
+    talos_jni_trace_reset();
+    std::printf("[PASS] test_generate_config_write_failure\n");
+}
+
+static jint test_override_native_impl(JNIEnv *, jobject) { return 999; }
+
+static void test_hook_replace_native_warns(void) {
+    std::string tmp = make_temp_dir("talos_hook_override");
+    std::string data_dir = tmp + "/data";
+
+    m2_config_t cfg{};
+    cfg.data_dir = data_dir.c_str();
+    cfg.package_name = "com.test.override";
+    cfg.activity_class = "com.test.override.MainActivity";
+    cfg.frames = 1;
+    TEST_CHECK(jni_m2_init(&cfg) == 0);
+    JNIEnv *jenv = (JNIEnv *)jni_m2_get_jnienv_softfp();
+    TEST_CHECK(jenv != nullptr);
+
+    const char *kCls = "com/example/OverrideTarget";
+    jclass cls = jenv->FindClass(kCls);
+    TEST_CHECK(cls != nullptr);
+    JNINativeMethod nm = {const_cast<char *>("overrideMe"),
+                          const_cast<char *>("()I"),
+                          (void *)&test_override_native_impl};
+    TEST_CHECK(jenv->RegisterNatives(cls, &nm, 1) == 0);
+
+    talos_jni_hook_entry_t hook =
+        make_hook(TALOS_HOOK_METHOD, kCls, "overrideMe", "()I", "7");
+    int installed = -1;
+    std::string err = capture_stderr([&]() {
+        installed = talos_jni_runtime_register_hooks(
+            jnivm::ENV::FromJNIEnv(jenv), &hook, 1);
+    });
+    TEST_CHECK(installed == 1);
+    TEST_CHECK(err.find("[JNI-HOOK] WARN") != std::string::npos);
+    TEST_CHECK(err.find("OverrideTarget#overrideMe") != std::string::npos);
+
+    jni_m2_shutdown();
+    talos_jni_trace_reset();
+    rm_rf_dir(tmp.c_str());
+    std::printf("[PASS] test_hook_replace_native_warns\n");
+}
+
 /* ------------------------------------------------------------------ */
 /* Test 8: argN passthrough return specs                               */
 /* ------------------------------------------------------------------ */
@@ -3005,8 +3154,10 @@ int main(void) {
     test_so_load_table_bounds();
     test_talos_config_ini();
     test_dynamic_jni_hooks_and_trace_gen();
+    test_generate_config_write_failure();
+    test_hook_replace_native_warns();
     test_arg_passthrough_return_specs();
     test_prepare_apk_engine_routing();
-    std::printf("[PASS] test_apk_config: all 13 tests passed\n");
+    std::printf("[PASS] test_apk_config: all 15 tests passed\n");
     return 0;
 }

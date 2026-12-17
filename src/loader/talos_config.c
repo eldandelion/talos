@@ -252,10 +252,18 @@ static int cfg_parse_hook(talos_config_t *cfg, const char *key,
     return 0;
 }
 
+static void cfg_warn_unapplied_key(const char *key, int line_no) {
+    fprintf(stderr, "[CFG] WARN: key '%s' accepted but not applied (line %d)\n",
+            key, line_no);
+}
+
 static void cfg_apply_entry(talos_config_t *cfg, const char *section,
                             const char *key, char *value, int line_no) {
     if (strcmp(section, "app") == 0) {
-        if (strcmp(key, "name") == 0)                 cfg_copy_str(cfg->name, sizeof(cfg->name), value);
+        if (strcmp(key, "name") == 0) {
+            cfg_copy_str(cfg->name, sizeof(cfg->name), value);
+            cfg_warn_unapplied_key(key, line_no);
+        }
         else if (strcmp(key, "package") == 0)         cfg_copy_str(cfg->package, sizeof(cfg->package), value);
         else if (strcmp(key, "activity") == 0)        cfg_copy_str(cfg->activity, sizeof(cfg->activity), value);
         else if (strcmp(key, "version_code") == 0)    cfg->version_code = atoi(value);
@@ -266,8 +274,14 @@ static void cfg_apply_entry(talos_config_t *cfg, const char *section,
         else if (strcmp(key, "dpi") == 0)             cfg->dpi = atoi(value);
         else if (strcmp(key, "gles") == 0)            cfg->gles = atoi(value);
         else if (strcmp(key, "frames") == 0)          cfg->frames = atoi(value);
-        else if (strcmp(key, "vsync") == 0)           cfg->vsync = atoi(value);
-        else if (strcmp(key, "fullscreen") == 0)      cfg->fullscreen = atoi(value);
+        else if (strcmp(key, "vsync") == 0) {
+            cfg->vsync = atoi(value);
+            cfg_warn_unapplied_key(key, line_no);
+        }
+        else if (strcmp(key, "fullscreen") == 0) {
+            cfg->fullscreen = atoi(value);
+            cfg_warn_unapplied_key(key, line_no);
+        }
         else if (strcmp(key, "device_model") == 0)         cfg_copy_str(cfg->device_model, sizeof(cfg->device_model), value);
         else if (strcmp(key, "device_manufacturer") == 0)  cfg_copy_str(cfg->device_manufacturer, sizeof(cfg->device_manufacturer), value);
         else if (strcmp(key, "device_hardware") == 0)      cfg_copy_str(cfg->device_hardware, sizeof(cfg->device_hardware), value);
@@ -326,6 +340,26 @@ int talos_config_load(const char *path, talos_config_t *cfg) {
             if ((unsigned char)s[0] == 0xEFu && (unsigned char)s[1] == 0xBBu &&
                 (unsigned char)s[2] == 0xBFu)
                 s += 3;
+        }
+
+        /* A full buffer without a newline means the line exceeds
+         * CFG_LINE_MAX - 1 chars: peek at what follows to tell an
+         * exactly-max-length line (or EOF-terminated line) from truncation,
+         * then drain the rest so it cannot be misread as several broken
+         * entries. */
+        size_t len = strlen(line);
+        if (len == sizeof(line) - 1 && line[len - 1] != '\n') {
+            int c = fgetc(fp);
+            if (c == '\r') {
+                int next = fgetc(fp);
+                c = (next == '\n') ? '\n' : next;
+            }
+            if (c != EOF && c != '\n') {
+                while (c != EOF && c != '\n') c = fgetc(fp);
+                fprintf(stderr, "[CFG] WARN at line %d: line too long (max %d bytes), skipped\n",
+                        line_no, CFG_LINE_MAX - 1);
+                continue;
+            }
         }
 
         s[strcspn(s, "\r\n")] = '\0';

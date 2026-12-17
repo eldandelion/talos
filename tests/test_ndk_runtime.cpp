@@ -214,6 +214,15 @@ static void test_abi_and_path_additions(const char *tmp_dir) {
     TEST_CHECK(std::strstr(cpu_buf, "vfp") != nullptr);
     TEST_CHECK(std::strstr(cpu_buf, "neon") != nullptr);
     TEST_CHECK(std::strstr(cpu_buf, "CPU architecture: 7") != nullptr);
+
+    /* Compat cpuinfo must never live at a predictable pid-based /tmp path. */
+    char cp_path[512];
+    std::string cp = abi_translate_path("/proc/cpuinfo", cp_path, sizeof(cp_path));
+    std::string predictable = "/tmp/talos_cpuinfo_" + std::to_string((long)getpid());
+    TEST_CHECK(cp != predictable);
+    if (cp != "/proc/cpuinfo") {
+        TEST_CHECK(cp.rfind("/tmp/talos_cpuinfo_", 0) == 0);
+    }
 }
 
 static void test_alooper_and_input_queue(void) {

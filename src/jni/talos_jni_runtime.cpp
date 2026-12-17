@@ -458,6 +458,11 @@ int talos_jni_runtime_register_hooks(void *jnivm_env, const talos_jni_hook_entry
                 target->_static = is_static;
                 cl->methods.push_back(target);
             }
+            if (target->native != nullptr) {
+                std::fprintf(stderr,
+                             "[JNI-HOOK] WARN: replacing existing native %s#%s%s with hook\n",
+                             h.class_name, member.c_str(), sig.c_str());
+            }
             /* Clearing `native` guarantees the dynamic handle wins even over
              * methods previously bound via RegisterNatives. */
             target->native = nullptr;
@@ -597,7 +602,15 @@ int talos_jni_trace_flush_to_file(void) {
         }
     }
 
-    std::fclose(f);
+    bool failed = std::ferror(f) != 0;
+    errno = 0;
+    if (std::fclose(f) != 0) failed = true;
+    if (failed) {
+        std::fprintf(stderr, "[JNI-GEN] FAIL: error writing \"%s\": %s\n",
+                     g_trace_output_path.c_str(),
+                     std::strerror(errno ? errno : EIO));
+        return -1;
+    }
     std::printf("[JNI-GEN] wrote %zu probe(s) to %s\n",
                 g_trace_probes.size(), g_trace_output_path.c_str());
     return 0;
