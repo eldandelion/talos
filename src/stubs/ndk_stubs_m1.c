@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -755,7 +756,7 @@ static void  ndk_AConfiguration_getCountry(void *cfg, char *outCountry) {
 }
 
 /* --------------------------------------------------------------------------
- * ANativeWindow + ASensor stubs
+ * ANativeWindow
  * -------------------------------------------------------------------------- */
 static int g_dummy_window = 1;
 static int g_dummy_sensor_mgr = 1;
@@ -791,24 +792,254 @@ static int32_t ndk_ANativeWindow_lock(void *win, void *outBuffer, void *inOutDir
 }
 static int32_t ndk_ANativeWindow_unlockAndPost(void *win) { (void)win; return 0; }
 
-static void *stub_ASensorManager_getInstance(void) { return &g_dummy_sensor_mgr; }
-static int stub_ASensorManager_getSensorList(void *mgr, void *list) { (void)mgr; (void)list; return 0; }
-static const void *stub_ASensorManager_getDefaultSensor(void *mgr, int type) { (void)mgr; (void)type; return NULL; }
-static void *stub_ASensorManager_createEventQueue(void *mgr, void *looper, int ident, void *cb, void *data) {
-    (void)mgr; (void)looper; (void)ident; (void)cb; (void)data;
-    return NULL;
+/* --------------------------------------------------------------------------
+ * ASensorEvent (LP32 104-byte ABI) + ASensorEventQueue + synthetic provider
+ * -------------------------------------------------------------------------- */
+typedef struct ASensorEvent {
+    int32_t version;       /* 0x00: sizeof(ASensorEvent) */
+    int32_t sensor;        /* 0x04: opaque sensor handle */
+    int32_t type;          /* 0x08: Android sensor type */
+    int32_t reserved0;     /* 0x0C */
+    int64_t timestamp;     /* 0x10: nanoseconds */
+    union {                /* 0x18 */
+        float   data[16];
+        uint8_t raw[64];
+    };
+    uint32_t flags;        /* 0x58 */
+    int32_t  reserved1[3]; /* 0x5C */
+} ASensorEvent;
+
+_Static_assert(sizeof(ASensorEvent) == 104, "ASensorEvent must be 104 bytes on ARM LP32");
+_Static_assert(offsetof(ASensorEvent, timestamp) == 0x10, "ASensorEvent.timestamp must be at 0x10");
+_Static_assert(offsetof(ASensorEvent, data) == 0x18, "ASensorEvent.data must be at 0x18");
+_Static_assert(offsetof(ASensorEvent, flags) == 0x58, "ASensorEvent.flags must be at 0x58");
+_Static_assert(offsetof(ASensorEvent, reserved1) == 0x5C, "ASensorEvent.reserved1 must be at 0x5C");
+
+#define SENSOR_QUEUE_CAP 64
+
+/* Written by the host (M5 input), read from guest NDK call paths. */
+static ndk_sensor_provider_fn g_sensor_provider = NULL;
+
+void ndk_sensor_set_provider(ndk_sensor_provider_fn fn) {
+    __atomic_store_n(&g_sensor_provider, fn, __ATOMIC_RELEASE);
 }
-static int stub_ASensorManager_destroyEventQueue(void *mgr, void *queue) { (void)mgr; (void)queue; return 0; }
-static int stub_ASensorEventQueue_enableSensor(void *q, const void *s) { (void)q; (void)s; return -1; }
-static int stub_ASensorEventQueue_disableSensor(void *q, const void *s) { (void)q; (void)s; return 0; }
-static int stub_ASensorEventQueue_setEventRate(void *q, const void *s, int32_t usec) { (void)q; (void)s; (void)usec; return 0; }
-static int stub_ASensorEventQueue_hasEvents(void *q) { (void)q; return 0; }
-static ssize_t stub_ASensorEventQueue_getEvents(void *q, void *events, size_t count) { (void)q; (void)events; (void)count; return 0; }
-static const char *stub_ASensor_getName(const void *s) { (void)s; return "StubSensor"; }
-static const char *stub_ASensor_getVendor(const void *s) { (void)s; return "Talos"; }
-static int stub_ASensor_getType(const void *s) { (void)s; return 0; }
-static ABI_SOFTFP float stub_ASensor_getResolution(const void *s) { (void)s; return 0.01f; }
-static int stub_ASensor_getMinDelay(const void *s) { (void)s; return 10000; }
+
+static ndk_sensor_provider_fn sensor_provider_load(void) {
+    return __atomic_load_n(&g_sensor_provider, __ATOMIC_ACQUIRE);
+}
+
+static int sensor_slot_from_type(int type) {
+    switch (type) {
+        case M2_SENSOR_ACCELEROMETER: return 0;
+        case M2_SENSOR_GYROSCOPE:     return 1;
+        case M2_SENSOR_GRAVITY:       return 2;
+        default: return -1;
+    }
+}
+
+static int sensor_type_from_slot(int slot) {
+    switch (slot) {
+        case 0: return M2_SENSOR_ACCELEROMETER;
+        case 1: return M2_SENSOR_GYROSCOPE;
+        case 2: return M2_SENSOR_GRAVITY;
+        default: return -1;
+    }
+}
+
+/* Sensors are exposed as opaque sentinel handles (ASensorRef)(intptr_t)type. */
+static int sensor_type_from_handle(const void *sensor) {
+    intptr_t v = (intptr_t)sensor;
+    if (v <= 0 || v > 0xFFFF) return -1;
+    return sensor_slot_from_type((int)v) < 0 ? -1 : (int)v;
+}
+
+typedef struct {
+    pthread_mutex_t mtx;
+    ASensorEvent    ring[SENSOR_QUEUE_CAP];
+    size_t          head;
+    size_t          tail;
+    size_t          count;
+    uint32_t        enabled_mask; /* bit N set = sensor slot N enabled */
+} talos_sensor_queue_t;
+
+static const void *const g_sensor_sentinels[3] = {
+    (const void *)(intptr_t)M2_SENSOR_ACCELEROMETER,
+    (const void *)(intptr_t)M2_SENSOR_GYROSCOPE,
+    (const void *)(intptr_t)M2_SENSOR_GRAVITY,
+};
+
+static void sensor_queue_clear_locked(talos_sensor_queue_t *q) {
+    q->head = 0;
+    q->tail = 0;
+    q->count = 0;
+}
+
+static void sensor_queue_poll_locked(talos_sensor_queue_t *q) {
+    ndk_sensor_provider_fn provider = sensor_provider_load();
+    if (!provider) return;
+    for (int slot = 0; slot < 3; slot++) {
+        if (!(q->enabled_mask & (1u << slot))) continue;
+        int type = sensor_type_from_slot(slot);
+        float xyz[3] = {0.0f, 0.0f, 0.0f};
+        int64_t ts_ns = 0;
+        if (!provider(type, xyz, &ts_ns)) continue;
+        if (q->count == SENSOR_QUEUE_CAP) {
+            q->head = (q->head + 1u) % SENSOR_QUEUE_CAP;
+            q->count--;
+        }
+        ASensorEvent *ev = &q->ring[q->tail];
+        memset(ev, 0, sizeof(*ev));
+        ev->version = (int32_t)sizeof(ASensorEvent);
+        ev->sensor = type;
+        ev->type = type;
+        ev->timestamp = ts_ns;
+        ev->data[0] = xyz[0];
+        ev->data[1] = xyz[1];
+        ev->data[2] = xyz[2];
+        q->tail = (q->tail + 1u) % SENSOR_QUEUE_CAP;
+        q->count++;
+    }
+}
+
+static void *ndk_ASensorManager_getInstance(void) { return &g_dummy_sensor_mgr; }
+static void *ndk_ASensorManager_getInstanceForPackage(const char *packageName) {
+    (void)packageName;
+    return &g_dummy_sensor_mgr;
+}
+static int ndk_ASensorManager_getSensorList(void *mgr, void *list) {
+    (void)mgr;
+    if (!sensor_provider_load()) {
+        if (list) *(const void **)list = NULL;
+        return 0;
+    }
+    if (list) *(const void **)list = (const void *)g_sensor_sentinels;
+    return 3;
+}
+static const void *ndk_ASensorManager_getDefaultSensor(void *mgr, int type) {
+    (void)mgr;
+    if (!sensor_provider_load()) return NULL;
+    if (sensor_slot_from_type(type) < 0) return NULL;
+    return (const void *)(intptr_t)type;
+}
+static void *ndk_ASensorManager_createEventQueue(void *mgr, void *looper, int ident,
+                                                 void *cb, void *data) {
+    (void)mgr; (void)looper; (void)ident; (void)cb; (void)data;
+    talos_sensor_queue_t *q = (talos_sensor_queue_t *)calloc(1, sizeof(*q));
+    if (!q) return NULL;
+    pthread_mutex_init(&q->mtx, NULL);
+    return q;
+}
+static int ndk_ASensorManager_destroyEventQueue(void *mgr, void *queue) {
+    (void)mgr;
+    talos_sensor_queue_t *q = (talos_sensor_queue_t *)queue;
+    if (!q) return 0;
+    pthread_mutex_destroy(&q->mtx);
+    free(q);
+    return 0;
+}
+static int ndk_ASensorEventQueue_enableSensor(void *queue, const void *sensor) {
+    talos_sensor_queue_t *q = (talos_sensor_queue_t *)queue;
+    int type = sensor_type_from_handle(sensor);
+    if (!q || type < 0) return -1;
+    int slot = sensor_slot_from_type(type);
+    pthread_mutex_lock(&q->mtx);
+    q->enabled_mask |= (1u << slot);
+    pthread_mutex_unlock(&q->mtx);
+    return 0;
+}
+static int ndk_ASensorEventQueue_disableSensor(void *queue, const void *sensor) {
+    talos_sensor_queue_t *q = (talos_sensor_queue_t *)queue;
+    int type = sensor_type_from_handle(sensor);
+    if (!q || type < 0) return -1;
+    int slot = sensor_slot_from_type(type);
+    pthread_mutex_lock(&q->mtx);
+    q->enabled_mask &= ~(1u << slot);
+    pthread_mutex_unlock(&q->mtx);
+    return 0;
+}
+static int ndk_ASensorEventQueue_setEventRate(void *queue, const void *sensor, int32_t usec) {
+    (void)usec;
+    if (!queue || sensor_type_from_handle(sensor) < 0) return -1;
+    return 0;
+}
+static int ndk_ASensorEventQueue_registerSensor(void *queue, const void *sensor,
+                                                int32_t samplingPeriodUs,
+                                                int64_t maxBatchReportLatencyUs) {
+    (void)samplingPeriodUs;
+    (void)maxBatchReportLatencyUs;
+    return ndk_ASensorEventQueue_enableSensor(queue, sensor);
+}
+static int ndk_ASensorEventQueue_hasEvents(void *queue) {
+    talos_sensor_queue_t *q = (talos_sensor_queue_t *)queue;
+    if (!q) return 0;
+    pthread_mutex_lock(&q->mtx);
+    if (!sensor_provider_load()) {
+        sensor_queue_clear_locked(q);
+        pthread_mutex_unlock(&q->mtx);
+        return 0;
+    }
+    sensor_queue_poll_locked(q);
+    int has = q->count > 0 ? 1 : 0;
+    pthread_mutex_unlock(&q->mtx);
+    return has;
+}
+static ssize_t ndk_ASensorEventQueue_getEvents(void *queue, void *events, size_t count) {
+    talos_sensor_queue_t *q = (talos_sensor_queue_t *)queue;
+    if (!q || !events || count == 0) return 0;
+    pthread_mutex_lock(&q->mtx);
+    if (!sensor_provider_load()) {
+        sensor_queue_clear_locked(q);
+        pthread_mutex_unlock(&q->mtx);
+        return 0;
+    }
+    if (q->count == 0) {
+        sensor_queue_poll_locked(q);
+    }
+    uint8_t *out = (uint8_t *)events;
+    size_t n = 0;
+    while (n < count && q->count > 0) {
+        memcpy(out + n * sizeof(ASensorEvent), &q->ring[q->head], sizeof(ASensorEvent));
+        q->head = (q->head + 1u) % SENSOR_QUEUE_CAP;
+        q->count--;
+        n++;
+    }
+    pthread_mutex_unlock(&q->mtx);
+    return (ssize_t)n;
+}
+static const char *ndk_ASensor_getName(const void *s) {
+    switch (sensor_type_from_handle(s)) {
+        case M2_SENSOR_ACCELEROMETER: return "Accelerometer";
+        case M2_SENSOR_GYROSCOPE:     return "Gyroscope";
+        case M2_SENSOR_GRAVITY:       return "Gravity";
+        default: return "StubSensor";
+    }
+}
+static const char *ndk_ASensor_getVendor(const void *s) { (void)s; return "Talos"; }
+static int ndk_ASensor_getType(const void *s) {
+    int type = sensor_type_from_handle(s);
+    return type < 0 ? 0 : type;
+}
+static ABI_SOFTFP float ndk_ASensor_getResolution(const void *s) {
+    switch (sensor_type_from_handle(s)) {
+        case M2_SENSOR_GYROSCOPE: return 0.001f;
+        case M2_SENSOR_ACCELEROMETER:
+        case M2_SENSOR_GRAVITY:
+        default: return 0.01f;
+    }
+}
+static int ndk_ASensor_getMinDelay(const void *s) { (void)s; return 10000; }
+static int ndk_ASensor_getFifoMaxEventCount(const void *s) { (void)s; return SENSOR_QUEUE_CAP; }
+static int ndk_ASensor_getFifoReservedEventCount(const void *s) { (void)s; return 0; }
+static int ndk_ASensor_getReportingMode(const void *s) { (void)s; return 0; /* AREPORTING_MODE_CONTINUOUS */ }
+static const char *ndk_ASensor_getStringType(const void *s) {
+    switch (sensor_type_from_handle(s)) {
+        case M2_SENSOR_ACCELEROMETER: return "android.sensor.accelerometer";
+        case M2_SENSOR_GYROSCOPE:     return "android.sensor.gyroscope";
+        case M2_SENSOR_GRAVITY:       return "android.sensor.gravity";
+        default: return "android.sensor.unknown";
+    }
+}
+static int ndk_ASensor_isWakeUpSensor(const void *s) { (void)s; return 0; }
 
 static const so_default_dynlib k_ndk_m1[] = {
     {"AAssetManager_fromJava",                   (uintptr_t)ndk_AAssetManager_fromJava},
@@ -880,21 +1111,28 @@ static const so_default_dynlib k_ndk_m1[] = {
     {"ANativeWindow_release",                    (uintptr_t)ndk_ANativeWindow_release},
     {"ANativeWindow_setBuffersGeometry",         (uintptr_t)ndk_ANativeWindow_setBuffersGeometry},
     {"ANativeWindow_unlockAndPost",              (uintptr_t)ndk_ANativeWindow_unlockAndPost},
-    {"ASensorEventQueue_disableSensor",          (uintptr_t)stub_ASensorEventQueue_disableSensor},
-    {"ASensorEventQueue_enableSensor",           (uintptr_t)stub_ASensorEventQueue_enableSensor},
-    {"ASensorEventQueue_getEvents",              (uintptr_t)stub_ASensorEventQueue_getEvents},
-    {"ASensorEventQueue_hasEvents",              (uintptr_t)stub_ASensorEventQueue_hasEvents},
-    {"ASensorEventQueue_setEventRate",           (uintptr_t)stub_ASensorEventQueue_setEventRate},
-    {"ASensorManager_createEventQueue",          (uintptr_t)stub_ASensorManager_createEventQueue},
-    {"ASensorManager_destroyEventQueue",         (uintptr_t)stub_ASensorManager_destroyEventQueue},
-    {"ASensorManager_getDefaultSensor",          (uintptr_t)stub_ASensorManager_getDefaultSensor},
-    {"ASensorManager_getInstance",               (uintptr_t)stub_ASensorManager_getInstance},
-    {"ASensorManager_getSensorList",             (uintptr_t)stub_ASensorManager_getSensorList},
-    {"ASensor_getMinDelay",                      (uintptr_t)stub_ASensor_getMinDelay},
-    {"ASensor_getName",                          (uintptr_t)stub_ASensor_getName},
-    {"ASensor_getResolution",                    (uintptr_t)stub_ASensor_getResolution},
-    {"ASensor_getType",                          (uintptr_t)stub_ASensor_getType},
-    {"ASensor_getVendor",                        (uintptr_t)stub_ASensor_getVendor},
+    {"ASensorEventQueue_disableSensor",          (uintptr_t)ndk_ASensorEventQueue_disableSensor},
+    {"ASensorEventQueue_enableSensor",           (uintptr_t)ndk_ASensorEventQueue_enableSensor},
+    {"ASensorEventQueue_getEvents",              (uintptr_t)ndk_ASensorEventQueue_getEvents},
+    {"ASensorEventQueue_hasEvents",              (uintptr_t)ndk_ASensorEventQueue_hasEvents},
+    {"ASensorEventQueue_registerSensor",         (uintptr_t)ndk_ASensorEventQueue_registerSensor},
+    {"ASensorEventQueue_setEventRate",           (uintptr_t)ndk_ASensorEventQueue_setEventRate},
+    {"ASensorManager_createEventQueue",          (uintptr_t)ndk_ASensorManager_createEventQueue},
+    {"ASensorManager_destroyEventQueue",         (uintptr_t)ndk_ASensorManager_destroyEventQueue},
+    {"ASensorManager_getDefaultSensor",          (uintptr_t)ndk_ASensorManager_getDefaultSensor},
+    {"ASensorManager_getInstance",               (uintptr_t)ndk_ASensorManager_getInstance},
+    {"ASensorManager_getInstanceForPackage",     (uintptr_t)ndk_ASensorManager_getInstanceForPackage},
+    {"ASensorManager_getSensorList",             (uintptr_t)ndk_ASensorManager_getSensorList},
+    {"ASensor_getFifoMaxEventCount",             (uintptr_t)ndk_ASensor_getFifoMaxEventCount},
+    {"ASensor_getFifoReservedEventCount",        (uintptr_t)ndk_ASensor_getFifoReservedEventCount},
+    {"ASensor_getMinDelay",                      (uintptr_t)ndk_ASensor_getMinDelay},
+    {"ASensor_getName",                          (uintptr_t)ndk_ASensor_getName},
+    {"ASensor_getReportingMode",                 (uintptr_t)ndk_ASensor_getReportingMode},
+    {"ASensor_getResolution",                    (uintptr_t)ndk_ASensor_getResolution},
+    {"ASensor_getStringType",                    (uintptr_t)ndk_ASensor_getStringType},
+    {"ASensor_getType",                          (uintptr_t)ndk_ASensor_getType},
+    {"ASensor_getVendor",                        (uintptr_t)ndk_ASensor_getVendor},
+    {"ASensor_isWakeUpSensor",                   (uintptr_t)ndk_ASensor_isWakeUpSensor},
 };
 
 const so_default_dynlib *ndk_m1_get_entries(size_t *out_count) {

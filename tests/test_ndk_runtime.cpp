@@ -9,6 +9,7 @@
 #include <cerrno>
 #include <cmath>
 #include <csignal>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -18,6 +19,27 @@
 #include <time.h>
 #include <unistd.h>
 #include <zlib.h>
+
+/* Mirror of the LP32 NDK ASensorEvent layout implemented in ndk_stubs_m1.c.
+ * Timestamp sits at 0x10 and the float payload union at 0x18 (104 bytes). */
+struct TestASensorEvent {
+    int32_t  version;
+    int32_t  sensor;
+    int32_t  type;
+    int32_t  reserved0;
+    int64_t  timestamp;
+    union {
+        float   data[16];
+        uint8_t raw[64];
+    };
+    uint32_t flags;
+    int32_t  reserved1[3];
+};
+static_assert(sizeof(TestASensorEvent) == 104, "ASensorEvent must be 104 bytes on ARM LP32");
+static_assert(offsetof(TestASensorEvent, timestamp) == 0x10, "ASensorEvent.timestamp must be at 0x10");
+static_assert(offsetof(TestASensorEvent, data) == 0x18, "ASensorEvent.data must be at 0x18");
+static_assert(offsetof(TestASensorEvent, flags) == 0x58, "ASensorEvent.flags must be at 0x58");
+static_assert(offsetof(TestASensorEvent, reserved1) == 0x5C, "ASensorEvent.reserved1 must be at 0x5C");
 
 static int g_cb_hits = 0;
 
@@ -328,6 +350,256 @@ static void test_alooper_and_input_queue(void) {
     f_rel(looper);
 }
 
+typedef struct {
+    int     available[3]; /* accel / gyro / gravity */
+    float   xyz[3];
+    int64_t base_ts_ns;
+    int     delivered;
+    int     calls;
+} SensorProviderState;
+
+static SensorProviderState g_sensor_state;
+
+static int sensor_slot_for_type(int type) {
+    if (type == M2_SENSOR_ACCELEROMETER) return 0;
+    if (type == M2_SENSOR_GYROSCOPE) return 1;
+    if (type == M2_SENSOR_GRAVITY) return 2;
+    return -1;
+}
+
+static int test_sensor_provider(int sensor_type, float out_xyz[3], int64_t *out_timestamp_ns) {
+    g_sensor_state.calls++;
+    int slot = sensor_slot_for_type(sensor_type);
+    if (slot < 0 || !g_sensor_state.available[slot]) return 0;
+    if (!out_xyz || !out_timestamp_ns) return 0;
+    out_xyz[0] = g_sensor_state.xyz[0] + (float)slot;
+    out_xyz[1] = g_sensor_state.xyz[1];
+    out_xyz[2] = g_sensor_state.xyz[2];
+    *out_timestamp_ns = g_sensor_state.base_ts_ns +
+                        (int64_t)g_sensor_state.delivered * 1000LL + slot;
+    g_sensor_state.delivered++;
+    return 1;
+}
+
+static void test_sensor_event_queue(void) {
+    typedef void *(*get_instance_fn)(void);
+    typedef void *(*get_instance_pkg_fn)(const char *);
+    typedef const void *(*get_default_sensor_fn)(void *, int);
+    typedef int (*get_sensor_list_fn)(void *, const void **);
+    typedef void *(*create_queue_fn)(void *, void *, int, void *, void *);
+    typedef int (*destroy_queue_fn)(void *, void *);
+    typedef int (*enable_sensor_fn)(void *, const void *);
+    typedef int (*disable_sensor_fn)(void *, const void *);
+    typedef int (*register_sensor_fn)(void *, const void *, int32_t, int64_t);
+    typedef int (*set_event_rate_fn)(void *, const void *, int32_t);
+    typedef int (*has_events_fn)(void *);
+    typedef ssize_t (*get_events_fn)(void *, void *, size_t);
+    typedef const char *(*str_getter_fn)(const void *);
+    typedef int (*int_getter_fn)(const void *);
+    typedef uint32_t (*float_getter_fn)(const void *);
+
+    auto f_get_instance    = (get_instance_fn)talos_lookup_dynlib("ASensorManager_getInstance");
+    auto f_get_instance_p  = (get_instance_pkg_fn)talos_lookup_dynlib("ASensorManager_getInstanceForPackage");
+    auto f_get_default     = (get_default_sensor_fn)talos_lookup_dynlib("ASensorManager_getDefaultSensor");
+    auto f_get_list        = (get_sensor_list_fn)talos_lookup_dynlib("ASensorManager_getSensorList");
+    auto f_create_queue    = (create_queue_fn)talos_lookup_dynlib("ASensorManager_createEventQueue");
+    auto f_destroy_queue   = (destroy_queue_fn)talos_lookup_dynlib("ASensorManager_destroyEventQueue");
+    auto f_enable          = (enable_sensor_fn)talos_lookup_dynlib("ASensorEventQueue_enableSensor");
+    auto f_disable         = (disable_sensor_fn)talos_lookup_dynlib("ASensorEventQueue_disableSensor");
+    auto f_register        = (register_sensor_fn)talos_lookup_dynlib("ASensorEventQueue_registerSensor");
+    auto f_set_rate        = (set_event_rate_fn)talos_lookup_dynlib("ASensorEventQueue_setEventRate");
+    auto f_has_events      = (has_events_fn)talos_lookup_dynlib("ASensorEventQueue_hasEvents");
+    auto f_get_events      = (get_events_fn)talos_lookup_dynlib("ASensorEventQueue_getEvents");
+    auto f_get_name        = (str_getter_fn)talos_lookup_dynlib("ASensor_getName");
+    auto f_get_vendor      = (str_getter_fn)talos_lookup_dynlib("ASensor_getVendor");
+    auto f_get_string_type = (str_getter_fn)talos_lookup_dynlib("ASensor_getStringType");
+    auto f_get_type        = (int_getter_fn)talos_lookup_dynlib("ASensor_getType");
+    auto f_get_resolution  = (float_getter_fn)talos_lookup_dynlib("ASensor_getResolution");
+    auto f_get_min_delay   = (int_getter_fn)talos_lookup_dynlib("ASensor_getMinDelay");
+    auto f_get_reporting   = (int_getter_fn)talos_lookup_dynlib("ASensor_getReportingMode");
+    auto f_get_fifo_max    = (int_getter_fn)talos_lookup_dynlib("ASensor_getFifoMaxEventCount");
+    auto f_get_fifo_res    = (int_getter_fn)talos_lookup_dynlib("ASensor_getFifoReservedEventCount");
+    auto f_is_wakeup       = (int_getter_fn)talos_lookup_dynlib("ASensor_isWakeUpSensor");
+
+    TEST_CHECK(f_get_instance && f_get_instance_p && f_get_default && f_get_list &&
+               f_create_queue && f_destroy_queue && f_enable && f_disable &&
+               f_register && f_set_rate && f_has_events && f_get_events &&
+               f_get_name && f_get_vendor && f_get_string_type && f_get_type &&
+               f_get_resolution && f_get_min_delay && f_get_reporting &&
+               f_get_fifo_max && f_get_fifo_res && f_is_wakeup);
+
+    /* Every newly registered ASensor* symbol must resolve through the dynlib table. */
+    const char *new_symbols[] = {
+        "ASensorEventQueue_registerSensor",
+        "ASensorManager_getInstanceForPackage",
+        "ASensor_getFifoMaxEventCount",
+        "ASensor_getFifoReservedEventCount",
+        "ASensor_getReportingMode",
+        "ASensor_getStringType",
+        "ASensor_isWakeUpSensor",
+    };
+    for (size_t i = 0; i < sizeof(new_symbols) / sizeof(new_symbols[0]); i++) {
+        TEST_CHECK(talos_lookup_dynlib(new_symbols[i]) != 0);
+    }
+
+    void *mgr = f_get_instance();
+    TEST_CHECK(mgr != nullptr);
+    TEST_CHECK(f_get_instance_p("com.example.game") == mgr);
+
+    /* No provider: sensors are absent, queue reports no events. */
+    ndk_sensor_set_provider(nullptr);
+    TEST_CHECK(f_get_default(mgr, M2_SENSOR_ACCELEROMETER) == nullptr);
+    TEST_CHECK(f_get_default(mgr, M2_SENSOR_GYROSCOPE) == nullptr);
+    TEST_CHECK(f_get_default(mgr, M2_SENSOR_GRAVITY) == nullptr);
+    void *q = f_create_queue(mgr, nullptr, 0, nullptr, nullptr);
+    TEST_CHECK(q != nullptr);
+    TEST_CHECK(f_has_events(q) == 0);
+    TestASensorEvent evs[4]{};
+    TEST_CHECK(f_get_events(q, evs, 4) == 0);
+
+    /* Provider installed: sentinel sensors 1/4/9 only. */
+    std::memset(&g_sensor_state, 0, sizeof(g_sensor_state));
+    g_sensor_state.available[0] = 1;
+    g_sensor_state.xyz[0] = 0.25f;
+    g_sensor_state.xyz[1] = -0.5f;
+    g_sensor_state.xyz[2] = 9.75f;
+    g_sensor_state.base_ts_ns = 1234567890123LL;
+    ndk_sensor_set_provider(test_sensor_provider);
+
+    const void *s_acc = f_get_default(mgr, M2_SENSOR_ACCELEROMETER);
+    const void *s_gyr = f_get_default(mgr, M2_SENSOR_GYROSCOPE);
+    const void *s_grav = f_get_default(mgr, M2_SENSOR_GRAVITY);
+    TEST_CHECK(s_acc == (const void *)1);
+    TEST_CHECK(s_gyr == (const void *)4);
+    TEST_CHECK(s_grav == (const void *)9);
+    TEST_CHECK(f_get_default(mgr, 2) == nullptr);
+    TEST_CHECK(f_get_default(mgr, 0) == nullptr);
+    TEST_CHECK(f_get_default(mgr, -1) == nullptr);
+
+    const void *list = nullptr;
+    TEST_CHECK(f_get_list(mgr, &list) == 3 && list != nullptr);
+    TEST_CHECK(((const void *const *)list)[0] == s_acc);
+    TEST_CHECK(((const void *const *)list)[1] == s_gyr);
+    TEST_CHECK(((const void *const *)list)[2] == s_grav);
+
+    /* Metadata getters on sentinel sensors. */
+    TEST_CHECK(f_get_type(s_acc) == 1 && f_get_type(s_gyr) == 4 && f_get_type(s_grav) == 9);
+    TEST_CHECK(std::strcmp(f_get_string_type(s_acc), "android.sensor.accelerometer") == 0);
+    TEST_CHECK(std::strcmp(f_get_string_type(s_gyr), "android.sensor.gyroscope") == 0);
+    TEST_CHECK(std::strcmp(f_get_string_type(s_grav), "android.sensor.gravity") == 0);
+    TEST_CHECK(std::strcmp(f_get_name(s_acc), "Accelerometer") == 0);
+    TEST_CHECK(std::strcmp(f_get_name(s_gyr), "Gyroscope") == 0);
+    TEST_CHECK(std::strcmp(f_get_name(s_grav), "Gravity") == 0);
+    TEST_CHECK(std::strcmp(f_get_vendor(s_acc), "Talos") == 0);
+    TEST_CHECK(f_get_min_delay(s_acc) > 0);
+    TEST_CHECK(f_get_reporting(s_acc) == 0);
+    TEST_CHECK(f_get_fifo_max(s_acc) == 64);
+    TEST_CHECK(f_get_fifo_res(s_acc) == 0);
+    TEST_CHECK(f_is_wakeup(s_acc) == 0);
+    float res = u2f(f_get_resolution(s_acc));
+    TEST_CHECK(res > 0.0f && res < 1.0f);
+
+    /* Invalid sentinels are rejected by enable/disable. */
+    TEST_CHECK(f_enable(q, nullptr) < 0);
+    TEST_CHECK(f_enable(q, (const void *)2) < 0);
+    TEST_CHECK(f_disable(q, (const void *)2) < 0);
+
+    /* Single-sample flow: provider -> 104-byte ASensorEvent. */
+    TEST_CHECK(f_enable(q, s_acc) == 0);
+    TEST_CHECK(f_set_rate(q, s_acc, 10000) == 0);
+    TEST_CHECK(f_has_events(q) > 0);
+    std::memset(evs, 0, sizeof(evs));
+    ssize_t n = f_get_events(q, evs, 4);
+    TEST_CHECK(n == 1);
+    TEST_CHECK(evs[0].version == 104);
+    TEST_CHECK(evs[0].sensor == 1);
+    TEST_CHECK(evs[0].type == 1);
+    TEST_CHECK(evs[0].timestamp == 1234567890123LL);
+    TEST_CHECK(std::fabs(evs[0].data[0] - 0.25f) < 1e-6f);
+    TEST_CHECK(std::fabs(evs[0].data[1] - (-0.5f)) < 1e-6f);
+    TEST_CHECK(std::fabs(evs[0].data[2] - 9.75f) < 1e-6f);
+    TEST_CHECK(evs[0].flags == 0);
+
+    /* Raw-byte verification of the LP32 offsets (timestamp @0x10, data @0x18). */
+    alignas(8) uint8_t raw[104];
+    std::memset(raw, 0, sizeof(raw));
+    n = f_get_events(q, raw, 1);
+    TEST_CHECK(n == 1);
+    int64_t raw_ts = 0;
+    std::memcpy(&raw_ts, raw + 0x10, sizeof(raw_ts));
+    TEST_CHECK(raw_ts == 1234567890123LL + 1000LL);
+    uint32_t xbits = 0, ybits = 0;
+    std::memcpy(&xbits, raw + 0x18, 4);
+    std::memcpy(&ybits, raw + 0x1C, 4);
+    TEST_CHECK(std::fabs(u2f(xbits) - 0.25f) < 1e-6f);
+    TEST_CHECK(std::fabs(u2f(ybits) - (-0.5f)) < 1e-6f);
+    int32_t raw_type = 0;
+    std::memcpy(&raw_type, raw + 0x08, 4);
+    TEST_CHECK(raw_type == 1);
+
+    /* Provider reports "no sample": queue stays empty. */
+    g_sensor_state.available[0] = 0;
+    TEST_CHECK(f_has_events(q) == 0);
+    TEST_CHECK(f_get_events(q, evs, 4) == 0);
+    g_sensor_state.available[0] = 1;
+
+    /* Two enabled sensors yield two events ordered accel then gyro. */
+    g_sensor_state.available[1] = 1;
+    g_sensor_state.delivered = 0;
+    TEST_CHECK(f_enable(q, s_gyr) == 0);
+    TEST_CHECK(f_has_events(q) > 0);
+    std::memset(evs, 0, sizeof(evs));
+    n = f_get_events(q, evs, 4);
+    TEST_CHECK(n == 2);
+    TEST_CHECK(evs[0].type == 1 && evs[0].sensor == 1);
+    TEST_CHECK(evs[0].timestamp == 1234567890123LL);
+    TEST_CHECK(evs[1].type == 4 && evs[1].sensor == 4);
+    TEST_CHECK(evs[1].timestamp == 1234567890123LL + 1001LL);
+    TEST_CHECK(std::fabs(evs[1].data[0] - 1.25f) < 1e-6f);
+
+    /* Disabled sensors stop producing events. */
+    TEST_CHECK(f_disable(q, s_acc) == 0);
+    TEST_CHECK(f_disable(q, s_gyr) == 0);
+    TEST_CHECK(f_has_events(q) == 0);
+    TEST_CHECK(f_get_events(q, evs, 4) == 0);
+
+    /* registerSensor enables the sensor and queues samples. */
+    g_sensor_state.available[2] = 1;
+    g_sensor_state.delivered = 0;
+    TEST_CHECK(f_register(q, s_grav, 20000, 0) == 0);
+    TEST_CHECK(f_has_events(q) > 0);
+    std::memset(evs, 0, sizeof(evs));
+    n = f_get_events(q, evs, 4);
+    TEST_CHECK(n == 1);
+    TEST_CHECK(evs[0].type == 9 && evs[0].sensor == 9);
+    TEST_CHECK(std::fabs(evs[0].data[0] - 2.25f) < 1e-6f);
+    TEST_CHECK(f_disable(q, s_grav) == 0);
+
+    /* 64-event ring drops the oldest samples when saturated. */
+    g_sensor_state.delivered = 0;
+    TEST_CHECK(f_enable(q, s_acc) == 0);
+    for (int i = 0; i < 70; i++) {
+        TEST_CHECK(f_has_events(q) > 0);
+    }
+    TestASensorEvent many[70]{};
+    n = f_get_events(q, many, 70);
+    TEST_CHECK(n == 64);
+    TEST_CHECK(many[0].timestamp == 1234567890123LL + 6 * 1000LL);
+    TEST_CHECK(many[63].timestamp == 1234567890123LL + 69 * 1000LL);
+
+    /* Clearing the provider drops pending events and hides sentinels. */
+    TEST_CHECK(f_has_events(q) > 0); /* queues one pending accel sample */
+    ndk_sensor_set_provider(nullptr);
+    TEST_CHECK(f_has_events(q) == 0);
+    TEST_CHECK(f_get_events(q, evs, 4) == 0);
+    TEST_CHECK(f_get_default(mgr, M2_SENSOR_ACCELEROMETER) == nullptr);
+
+    TEST_CHECK(f_destroy_queue(mgr, q) == 0);
+    q = f_create_queue(mgr, nullptr, 0, nullptr, nullptr);
+    TEST_CHECK(q != nullptr && f_has_events(q) == 0);
+    TEST_CHECK(f_destroy_queue(mgr, q) == 0);
+}
+
 static void test_asset_manager_and_config(const char *tmp_dir) {
     typedef void *(*open_fn)(void *, const char *, int);
     typedef int (*read_fn)(void *, void *, size_t);
@@ -457,6 +729,7 @@ int main(void) {
 
     test_abi_and_path_additions(tmp_dir);
     test_alooper_and_input_queue();
+    test_sensor_event_queue();
     test_asset_manager_and_config(tmp_dir);
 
     cleanup_tmp_dirs();

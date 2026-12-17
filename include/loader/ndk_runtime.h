@@ -20,6 +20,12 @@ void *ndk_input_queue_create(void);
 void  ndk_input_queue_destroy(void *queue);
 int   ndk_input_queue_push(void *queue, const m2_input_event_t *ev);
 
+/* Synthetic sensor sample provider for the NDK ASensor* runtime (M5 -> NDK).
+ * Returns non-zero when a sample for sensor_type was produced; out_xyz and
+ * out_timestamp_ns are written only on success. */
+typedef int (*ndk_sensor_provider_fn)(int sensor_type, float out_xyz[3], int64_t *out_timestamp_ns);
+void ndk_sensor_set_provider(ndk_sensor_provider_fn fn);
+
 #ifdef __cplusplus
 }
 #endif
