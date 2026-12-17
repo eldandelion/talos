@@ -737,9 +737,12 @@ extern const talos_engine_desc_t g_cocos2dx_engine_desc = {
     APK_ENGINE_COCOS2DX,
     1,
     "org/cocos2dx/lib/Cocos2dxActivity",
+    nullptr,
+    0,
+    nullptr,
     cocos2dx_register_classes,
     cocos2dx_hook_classes,
     cocos2dx_instantiate,
     talos_boot_cocos2dx,
-    "[M2] PASS: Cocos2d-x boot and %d nativeRender() frame(s) succeeded!\n",
+    "[M2] PASS: Cocos2d-x boot and {frames} nativeRender() frame(s) succeeded!\n",
 };

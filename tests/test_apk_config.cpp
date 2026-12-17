@@ -3100,7 +3100,8 @@ static void test_prepare_apk_engine_routing(void) {
         talos_runtime_shutdown(&ctx);
     }
 
-    /* (c) Cocos2d-x detection overrides an explicit non-cocos mode (auto_select=1). */
+    /* (c) Cocos2d-x detection overrides an explicit non-cocos mode (auto_select=1)
+     * and logs an [APK] notice about the override. */
     {
         std::string apk = tmp + "/cocos.apk";
         ManifestSpec ms;
@@ -3113,9 +3114,37 @@ static void test_prepare_apk_engine_routing(void) {
         opts.m2.apk_path = apk.c_str();
         opts.m2.data_dir = data.c_str();
         opts.m2.runtime_mode = M2_RUNTIME_NATIVE_ACTIVITY;
+        opts.runtime_mode_explicit = 1;
         talos_runtime_ctx_t ctx;
-        TEST_CHECK(talos_runtime_prepare(&ctx, &opts, nullptr) == 0);
+        int rc = -1;
+        std::string err = capture_stderr([&] {
+            rc = talos_runtime_prepare(&ctx, &opts, nullptr);
+        });
+        TEST_CHECK(rc == 0);
         TEST_CHECK(opts.m2.runtime_mode == M2_RUNTIME_COCOS2DX);
+        TEST_CHECK(err.find("[APK] WARN: engine detection auto-selected 'cocos2dx', "
+                            "overriding explicit runtime_mode 'native_activity'") !=
+                   std::string::npos);
+        talos_runtime_shutdown(&ctx);
+    }
+
+    /* (c2) Default Unity mode is not an explicit selection: Cocos2d-x detection
+     * auto-selects without printing the override notice. */
+    {
+        std::string apk = tmp + "/cocos.apk";
+        talos_cli_options_t opts;
+        talos_cli_options_init(&opts, nullptr);
+        opts.m2.apk_path = apk.c_str();
+        opts.m2.data_dir = data.c_str();
+        talos_runtime_ctx_t ctx;
+        int rc = -1;
+        std::string err = capture_stderr([&] {
+            rc = talos_runtime_prepare(&ctx, &opts, nullptr);
+        });
+        TEST_CHECK(rc == 0);
+        TEST_CHECK(opts.m2.runtime_mode == M2_RUNTIME_COCOS2DX);
+        TEST_CHECK(opts.runtime_mode_explicit == 0);
+        TEST_CHECK(err.find("auto-selected") == std::string::npos);
         talos_runtime_shutdown(&ctx);
     }
 
@@ -3135,6 +3164,63 @@ static void test_prepare_apk_engine_routing(void) {
         talos_runtime_ctx_t ctx;
         TEST_CHECK(talos_runtime_prepare(&ctx, &opts, nullptr) == 0);
         TEST_CHECK(opts.m2.runtime_mode == M2_RUNTIME_COCOS2DX);
+        talos_runtime_shutdown(&ctx);
+    }
+
+    /* (e) Explicit --engine sdl rejected before APK cache extraction: no
+     * lib_cache directory or discovered libs are created. */
+    {
+        std::string apk = tmp + "/sdl_explicit.apk";
+        ManifestSpec ms;
+        ms.package = "com.test.sdlexplicit";
+        ms.activity_name = "com.unity3d.player.UnityPlayerActivity";
+        write_test_zip(apk, {zip_store("AndroidManifest.xml", build_axml_manifest(ms)),
+                             zip_store("lib/armeabi-v7a/libunity.so", "unity")});
+        std::string sdl_data = tmp + "/sdl_savedata";
+        talos_cli_options_t opts;
+        talos_cli_options_init(&opts, nullptr);
+        char arg0[] = "talos-loader";
+        char arg1[] = "--engine";
+        char arg2[] = "sdl";
+        char *argv[] = {arg0, arg1, arg2};
+        TEST_CHECK(talos_cli_parse(&opts, 3, argv, nullptr) == TALOS_CLI_OK);
+        opts.m2.apk_path = apk.c_str();
+        opts.m2.data_dir = sdl_data.c_str();
+        talos_runtime_ctx_t ctx;
+        int rc = -1;
+        std::string err = capture_stderr([&] {
+            rc = talos_runtime_prepare(&ctx, &opts, nullptr);
+        });
+        TEST_CHECK(rc == 1);
+        TEST_CHECK(opts.m2.runtime_mode == M2_RUNTIME_SDL);
+        TEST_CHECK(err.find("[M2] FAIL: engine 'sdl' has no runtime boot implementation") !=
+                   std::string::npos);
+        TEST_CHECK(::access(sdl_data.c_str(), F_OK) != 0);
+        TEST_CHECK(ctx.discovered_lib_count == 0);
+        talos_runtime_shutdown(&ctx);
+    }
+
+    /* (f) Explicit INI runtime_mode overridden by Cocos detection logs the notice. */
+    {
+        std::string apk = tmp + "/cocos.apk";
+        std::string ini = tmp + "/cocos_explicit.ini";
+        write_file(ini, "[app]\nruntime_mode = native_activity\n");
+        talos_cli_options_t opts;
+        talos_cli_options_init(&opts, nullptr);
+        opts.m2.apk_path = apk.c_str();
+        opts.m2.data_dir = data.c_str();
+        opts.config_path = ini.c_str();
+        talos_runtime_ctx_t ctx;
+        int rc = -1;
+        std::string err = capture_stderr([&] {
+            rc = talos_runtime_prepare(&ctx, &opts, nullptr);
+        });
+        TEST_CHECK(rc == 0);
+        TEST_CHECK(opts.m2.runtime_mode == M2_RUNTIME_COCOS2DX);
+        TEST_CHECK(opts.runtime_mode_explicit == 1);
+        TEST_CHECK(err.find("[APK] WARN: engine detection auto-selected 'cocos2dx', "
+                            "overriding explicit runtime_mode 'native_activity'") !=
+                   std::string::npos);
         talos_runtime_shutdown(&ctx);
     }
 

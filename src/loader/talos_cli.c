@@ -257,10 +257,13 @@ talos_cli_status_t talos_cli_parse(talos_cli_options_t *opts,
                 return TALOS_CLI_ERROR;
             }
             cfg->runtime_mode = engine->mode;
+            opts->runtime_mode_explicit = 1;
         } else if (strcmp(argv[i], "--native-activity") == 0) {
             cfg->runtime_mode = M2_RUNTIME_NATIVE_ACTIVITY;
+            opts->runtime_mode_explicit = 1;
         } else if (strcmp(argv[i], "--cocos2dx") == 0) {
             cfg->runtime_mode = M2_RUNTIME_COCOS2DX;
+            opts->runtime_mode_explicit = 1;
         } else if (strcmp(argv[i], "--data-dir") == 0 && i + 1 < argc) {
             cfg->data_dir = argv[++i];
         } else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {

@@ -318,8 +318,11 @@ extern const talos_engine_desc_t g_native_activity_engine_desc = {
     1,
     "android/app/NativeActivity",
     nullptr,
+    0,
+    nullptr,
+    nullptr,
     nullptr,
     native_activity_instantiate,
     talos_boot_native_activity,
-    "[M2] PASS: NativeActivity boot and %d frame(s) succeeded!\n",
+    "[M2] PASS: NativeActivity boot and {frames} frame(s) succeeded!\n",
 };

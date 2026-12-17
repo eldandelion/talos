@@ -124,6 +124,34 @@ static void test_prepare_default_libs_from_libdir(void) {
         talos_runtime_shutdown(&ctx);
     }
 
+    /* Non-Unity engine with no descriptor default libs: no Unity fallback. */
+    {
+        talos_cli_options_t opts;
+        talos_cli_options_init(&opts, nullptr);
+        opts.m2.lib_dir = dir.c_str();
+        opts.m2.runtime_mode = M2_RUNTIME_COCOS2DX;
+        opts.runtime_mode_explicit = 1;
+
+        talos_runtime_ctx_t ctx;
+        TEST_CHECK(talos_runtime_prepare(&ctx, &opts, nullptr) == 0);
+        TEST_CHECK(ctx.lib_count == 0);
+        talos_runtime_shutdown(&ctx);
+    }
+
+    /* NativeActivity descriptor also declares no default libs. */
+    {
+        talos_cli_options_t opts;
+        talos_cli_options_init(&opts, nullptr);
+        opts.m2.lib_dir = dir.c_str();
+        opts.m2.runtime_mode = M2_RUNTIME_NATIVE_ACTIVITY;
+        opts.runtime_mode_explicit = 1;
+
+        talos_runtime_ctx_t ctx;
+        TEST_CHECK(talos_runtime_prepare(&ctx, &opts, nullptr) == 0);
+        TEST_CHECK(ctx.lib_count == 0);
+        talos_runtime_shutdown(&ctx);
+    }
+
     rm_rf_dir(dir.c_str());
     std::printf("[PASS] test_prepare_default_libs_from_libdir\n");
 }
@@ -424,15 +452,52 @@ static void test_prepare_ini_runtime_mode_registry(void) {
     std::string ini_unknown = dir + "/unknown.ini";
     write_file(ini_unknown, "[app]\nruntime_mode = no_such_engine\n");
 
-    talos_cli_options_t opts;
-    talos_cli_options_init(&opts, nullptr);
-    opts.m2.lib_dir = dir.c_str();
-    opts.config_path = ini_sdl.c_str();
-    talos_runtime_ctx_t ctx;
-    TEST_CHECK(talos_runtime_prepare(&ctx, &opts, nullptr) == 0);
-    TEST_CHECK(opts.m2.runtime_mode == M2_RUNTIME_SDL);
-    talos_runtime_shutdown(&ctx);
+    /* INI runtime_mode = sdl selects a boot-NULL descriptor: rejected early
+     * during preparation, before any module load or cache side effect. */
+    {
+        talos_cli_options_t opts;
+        talos_cli_options_init(&opts, nullptr);
+        opts.m2.lib_dir = dir.c_str();
+        opts.config_path = ini_sdl.c_str();
+        talos_runtime_ctx_t ctx;
+        int rc = -1;
+        std::string err = capture_stderr([&] {
+            rc = talos_runtime_prepare(&ctx, &opts, nullptr);
+        });
+        TEST_CHECK(rc == 1);
+        TEST_CHECK(opts.m2.runtime_mode == M2_RUNTIME_SDL);
+        TEST_CHECK(opts.runtime_mode_explicit == 1);
+        TEST_CHECK(ctx.tcfg_loaded == 0);
+        TEST_CHECK(err.find("[M2] FAIL: engine 'sdl' has no runtime boot implementation") !=
+                   std::string::npos);
+        talos_runtime_shutdown(&ctx);
+    }
 
+    /* Explicit --engine sdl is likewise rejected before any side effect. */
+    {
+        talos_cli_options_t opts;
+        talos_cli_options_init(&opts, nullptr);
+        char arg0[] = "talos-loader";
+        char arg1[] = "--engine";
+        char arg2[] = "sdl";
+        char *argv[] = {arg0, arg1, arg2};
+        TEST_CHECK(talos_cli_parse(&opts, 3, argv, nullptr) == TALOS_CLI_OK);
+        TEST_CHECK(opts.runtime_mode_explicit == 1);
+        opts.m2.lib_dir = dir.c_str();
+        talos_runtime_ctx_t ctx;
+        int rc = -1;
+        std::string err = capture_stderr([&] {
+            rc = talos_runtime_prepare(&ctx, &opts, nullptr);
+        });
+        TEST_CHECK(rc == 1);
+        TEST_CHECK(err.find("[M2] FAIL: engine 'sdl' has no runtime boot implementation") !=
+                   std::string::npos);
+        TEST_CHECK(ctx.lib_count == 0);
+        talos_runtime_shutdown(&ctx);
+    }
+
+    /* Unknown INI runtime_mode is ignored with a warning; mode stays untouched. */
+    talos_cli_options_t opts;
     talos_cli_options_init(&opts, nullptr);
     opts.m2.lib_dir = dir.c_str();
     opts.m2.runtime_mode = M2_RUNTIME_NATIVE_ACTIVITY;

@@ -278,16 +278,20 @@ static void test_mode_transitions(void) {
 
     /* --cocos2dx selects Cocos2d-x runtime mode; last mode flag wins. */
     talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(opts.runtime_mode_explicit == 0);
     TEST_CHECK(parse_args(&opts, nullptr, {"--cocos2dx"}) == TALOS_CLI_OK);
     TEST_CHECK(opts.m2.runtime_mode == M2_RUNTIME_COCOS2DX);
+    TEST_CHECK(opts.runtime_mode_explicit == 1);
 
     talos_cli_options_init(&opts, nullptr);
     TEST_CHECK(parse_args(&opts, nullptr, {"--native-activity", "--cocos2dx"}) == TALOS_CLI_OK);
     TEST_CHECK(opts.m2.runtime_mode == M2_RUNTIME_COCOS2DX);
+    TEST_CHECK(opts.runtime_mode_explicit == 1);
 
     talos_cli_options_init(&opts, nullptr);
     TEST_CHECK(parse_args(&opts, nullptr, {"--cocos2dx", "--native-activity"}) == TALOS_CLI_OK);
     TEST_CHECK(opts.m2.runtime_mode == M2_RUNTIME_NATIVE_ACTIVITY);
+    TEST_CHECK(opts.runtime_mode_explicit == 1);
 
     std::printf("[PASS] test_mode_transitions\n");
 }
@@ -295,21 +299,26 @@ static void test_mode_transitions(void) {
 static void test_engine_flag(void) {
     talos_cli_options_t opts;
     talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(opts.runtime_mode_explicit == 0);
     TEST_CHECK(parse_args(&opts, nullptr, {"--engine", "cocos2dx"}) == TALOS_CLI_OK);
     TEST_CHECK(opts.m2.runtime_mode == M2_RUNTIME_COCOS2DX);
+    TEST_CHECK(opts.runtime_mode_explicit == 1);
 
     talos_cli_options_init(&opts, nullptr);
     TEST_CHECK(parse_args(&opts, nullptr, {"--engine", "native_activity"}) == TALOS_CLI_OK);
     TEST_CHECK(opts.m2.runtime_mode == M2_RUNTIME_NATIVE_ACTIVITY);
+    TEST_CHECK(opts.runtime_mode_explicit == 1);
 
     /* Last engine/mode flag wins. */
     talos_cli_options_init(&opts, nullptr);
     TEST_CHECK(parse_args(&opts, nullptr, {"--cocos2dx", "--engine", "unity"}) == TALOS_CLI_OK);
     TEST_CHECK(opts.m2.runtime_mode == M2_RUNTIME_UNITY);
+    TEST_CHECK(opts.runtime_mode_explicit == 1);
 
     talos_cli_options_init(&opts, nullptr);
     TEST_CHECK(parse_args(&opts, nullptr, {"--engine", "sdl"}) == TALOS_CLI_OK);
     TEST_CHECK(opts.m2.runtime_mode == M2_RUNTIME_SDL);
+    TEST_CHECK(opts.runtime_mode_explicit == 1);
 
     /* Unknown id is rejected with a diagnostic; missing value reports "Missing value for --engine". */
     talos_cli_options_init(&opts, nullptr);

@@ -15,11 +15,24 @@
 #include <ucontext.h>
 #include <unistd.h>
 
-static const char *const k_default_unity_libs[] = {
-    "libmain.so",
-    "libunity.so",
-    "libil2cpp.so",
-};
+static int reject_unbootable_engine(const talos_engine_desc_t *eng) {
+    if (eng && !eng->boot) {
+        fprintf(stderr, "[M2] FAIL: engine '%s' has no runtime boot implementation\n", eng->id);
+        return 1;
+    }
+    return 0;
+}
+
+/* Descriptor-owned PASS lines are plain text with a "{frames}" placeholder;
+ * never pass them through printf as a format string. */
+static void print_engine_pass_message(const char *message, int rendered) {
+    const char *ph = strstr(message, "{frames}");
+    if (ph) {
+        printf("%.*s%d%s", (int)(ph - message), message, rendered, ph + 8);
+    } else {
+        fputs(message, stdout);
+    }
+}
 
 /* ------------------------------------------------------------------ */
 /* Watchdog snapshot                                                   */
@@ -197,6 +210,7 @@ int talos_runtime_prepare(talos_runtime_ctx_t *ctx, talos_cli_options_t *opts,
                 const talos_engine_desc_t *eng = talos_engine_find(tcfg->runtime_mode);
                 if (eng) {
                     opts->m2.runtime_mode = eng->mode;
+                    opts->runtime_mode_explicit = 1;
                 } else {
                     fprintf(stderr, "[CFG] WARN: unknown runtime_mode '%s' ignored\n",
                             tcfg->runtime_mode);
@@ -293,7 +307,19 @@ int talos_runtime_prepare(talos_runtime_ctx_t *ctx, talos_cli_options_t *opts,
             return 1;
         }
         if (detected && detected->auto_select && opts->m2.runtime_mode != detected->mode) {
+            if (opts->runtime_mode_explicit) {
+                const talos_engine_desc_t *prev =
+                    talos_engine_find_mode(opts->m2.runtime_mode);
+                fprintf(stderr, "[APK] WARN: engine detection auto-selected '%s', "
+                        "overriding explicit runtime_mode '%s'\n",
+                        detected->id, prev ? prev->id : "unknown");
+            }
             opts->m2.runtime_mode = detected->mode;
+        }
+
+        if (reject_unbootable_engine(talos_engine_find_mode(opts->m2.runtime_mode))) {
+            free_loaded_config(ctx);
+            return 1;
         }
 
         if (apk_extract_libs_cached(opts->m2.apk_path, opts->m2.data_dir, &ctx->manifest,
@@ -321,11 +347,22 @@ int talos_runtime_prepare(talos_runtime_ctx_t *ctx, talos_cli_options_t *opts,
             if (!opts->disable_input) opts->use_m5 = 1;
             if (opts->m2.frames == 5) opts->m2.frames = 0;
         }
+    } else if (reject_unbootable_engine(talos_engine_find_mode(opts->m2.runtime_mode))) {
+        free_loaded_config(ctx);
+        return 1;
     }
 
     if (!opts->m2.lib_dir && opts->use_m2 && profile && profile->default_lib_dir &&
         access(profile->default_lib_dir, R_OK) == 0) {
         opts->m2.lib_dir = profile->default_lib_dir;
+    }
+    if (!opts->m2.lib_dir && opts->use_m2) {
+        const talos_engine_desc_t *mode_eng =
+            talos_engine_find_mode(opts->m2.runtime_mode);
+        if (mode_eng && mode_eng->default_lib_dir &&
+            access(mode_eng->default_lib_dir, R_OK) == 0) {
+            opts->m2.lib_dir = mode_eng->default_lib_dir;
+        }
     }
     if (!opts->m2.lib_dir) {
         ctx->want_usage = 1;
@@ -360,8 +397,10 @@ int talos_runtime_prepare(talos_runtime_ctx_t *ctx, talos_cli_options_t *opts,
                                 ctx->discovered_lib_count);
     }
 
-    const char *const *names = k_default_unity_libs;
-    size_t lib_count = sizeof(k_default_unity_libs) / sizeof(k_default_unity_libs[0]);
+    const talos_engine_desc_t *mode_eng =
+        talos_engine_find_mode(opts->m2.runtime_mode);
+    const char *const *names = NULL;
+    size_t lib_count = 0;
     int names_in_ctx = 0;
     if (opts->cli_lib_count > 0) {
         names = opts->cli_libs;
@@ -379,6 +418,9 @@ int talos_runtime_prepare(talos_runtime_ctx_t *ctx, talos_cli_options_t *opts,
     } else if (profile && profile->default_libs && profile->default_lib_count > 0) {
         names = profile->default_libs;
         lib_count = profile->default_lib_count;
+    } else if (mode_eng && mode_eng->default_libs && mode_eng->default_lib_count > 0) {
+        names = mode_eng->default_libs;
+        lib_count = mode_eng->default_lib_count;
     }
     if (lib_count > TALOS_MAX_MODULES) lib_count = TALOS_MAX_MODULES;
     if (!names_in_ctx) {
@@ -631,8 +673,7 @@ int talos_runtime_run(talos_runtime_ctx_t *ctx) {
                        m3_graphics_get_renderer_string(),
                        m3_graphics_get_swap_count(), m3_graphics_get_draw_count());
             } else if (mode_eng && mode_eng->m2_pass_message) {
-                /* Descriptor-owned format string with exactly one %d (frame count). */
-                printf(mode_eng->m2_pass_message, rendered);
+                print_engine_pass_message(mode_eng->m2_pass_message, rendered);
             } else {
                 printf("[M2] PASS: %s boot and %d frame(s) succeeded!\n",
                        mode_label, rendered);

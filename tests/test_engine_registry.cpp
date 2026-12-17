@@ -21,6 +21,23 @@ static bool class_has_method(const std::shared_ptr<jnivm::Class> &cl, const char
     return false;
 }
 
+static bool has_single_frames_token(const char *msg) {
+    if (!msg || std::strchr(msg, '%') != nullptr) return false;
+    const char *first = std::strstr(msg, "{frames}");
+    if (!first) return false;
+    return std::strstr(first + 8, "{frames}") == nullptr;
+}
+
+/* Rewrites a plain-text pass message back into printf form to pin the exact
+ * output bytes the runtime produced before the format-string removal. */
+static std::string pass_message_printf_form(const char *msg) {
+    std::string s(msg ? msg : "");
+    size_t pos = s.find("{frames}");
+    TEST_CHECK(pos != std::string::npos);
+    s.replace(pos, 8, "%d");
+    return s;
+}
+
 static void test_engine_lookup_by_id(void) {
     const talos_engine_desc_t *unity = talos_engine_find("unity");
     const talos_engine_desc_t *native = talos_engine_find("native_activity");
@@ -35,6 +52,15 @@ static void test_engine_lookup_by_id(void) {
                std::strcmp(unity->default_activity, "com/unity3d/player/UnityPlayerActivity") == 0);
     TEST_CHECK(unity->auto_select == 0);
     TEST_CHECK(unity->register_classes && unity->hook_classes && unity->instantiate && unity->boot);
+    TEST_CHECK(unity->default_libs != nullptr && unity->default_lib_count == 3);
+    TEST_CHECK(std::strcmp(unity->default_libs[0], "libmain.so") == 0);
+    TEST_CHECK(std::strcmp(unity->default_libs[1], "libunity.so") == 0);
+    TEST_CHECK(std::strcmp(unity->default_libs[2], "libil2cpp.so") == 0);
+    TEST_CHECK(unity->default_lib_dir == nullptr);
+    TEST_CHECK(has_single_frames_token(unity->m2_pass_message));
+    TEST_CHECK(pass_message_printf_form(unity->m2_pass_message) ==
+               "[M2] PASS: UnityPlayer boot, IL2CPP + metadata init, Boehm GC cycle, "
+               "and %d nativeRender() frame(s) succeeded!\n");
 
     TEST_CHECK(native->mode == M2_RUNTIME_NATIVE_ACTIVITY);
     TEST_CHECK(native->apk_kind == APK_ENGINE_NATIVE_ACTIVITY);
@@ -44,6 +70,11 @@ static void test_engine_lookup_by_id(void) {
     TEST_CHECK(native->auto_select == 1);
     TEST_CHECK(native->register_classes == nullptr && native->hook_classes == nullptr);
     TEST_CHECK(native->instantiate && native->boot);
+    TEST_CHECK(native->default_libs == nullptr && native->default_lib_count == 0);
+    TEST_CHECK(native->default_lib_dir == nullptr);
+    TEST_CHECK(has_single_frames_token(native->m2_pass_message));
+    TEST_CHECK(pass_message_printf_form(native->m2_pass_message) ==
+               "[M2] PASS: NativeActivity boot and %d frame(s) succeeded!\n");
 
     TEST_CHECK(cocos->mode == M2_RUNTIME_COCOS2DX);
     TEST_CHECK(cocos->apk_kind == APK_ENGINE_COCOS2DX);
@@ -52,6 +83,11 @@ static void test_engine_lookup_by_id(void) {
                std::strcmp(cocos->default_activity, "org/cocos2dx/lib/Cocos2dxActivity") == 0);
     TEST_CHECK(cocos->auto_select == 1);
     TEST_CHECK(cocos->register_classes && cocos->hook_classes && cocos->instantiate && cocos->boot);
+    TEST_CHECK(cocos->default_libs == nullptr && cocos->default_lib_count == 0);
+    TEST_CHECK(cocos->default_lib_dir == nullptr);
+    TEST_CHECK(has_single_frames_token(cocos->m2_pass_message));
+    TEST_CHECK(pass_message_printf_form(cocos->m2_pass_message) ==
+               "[M2] PASS: Cocos2d-x boot and %d nativeRender() frame(s) succeeded!\n");
 
     TEST_CHECK(sdl->mode == M2_RUNTIME_SDL);
     TEST_CHECK(sdl->apk_kind == APK_ENGINE_SDL);
@@ -61,6 +97,9 @@ static void test_engine_lookup_by_id(void) {
     TEST_CHECK(sdl->auto_select == 0);
     TEST_CHECK(sdl->register_classes == nullptr && sdl->hook_classes == nullptr);
     TEST_CHECK(sdl->instantiate == nullptr && sdl->boot == nullptr);
+    TEST_CHECK(sdl->default_libs == nullptr && sdl->default_lib_count == 0);
+    TEST_CHECK(sdl->default_lib_dir == nullptr);
+    TEST_CHECK(sdl->m2_pass_message == nullptr);
 
     TEST_CHECK(talos_engine_find("bogus") == nullptr);
     TEST_CHECK(talos_engine_find("") == nullptr);
@@ -95,6 +134,9 @@ static void test_engine_table_integrity(void) {
         const talos_engine_desc_t *e = talos_engine_at(i);
         TEST_CHECK(e != nullptr);
         TEST_CHECK(e->id != nullptr && e->label != nullptr && e->default_activity != nullptr);
+        TEST_CHECK(e->default_lib_count == 0 || e->default_libs != nullptr);
+        TEST_CHECK(e->m2_pass_message == nullptr ||
+                   has_single_frames_token(e->m2_pass_message));
         for (size_t j = i + 1; j < n; j++) {
             const talos_engine_desc_t *o = talos_engine_at(j);
             TEST_CHECK(o != nullptr);

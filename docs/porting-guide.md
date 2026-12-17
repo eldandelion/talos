@@ -74,7 +74,7 @@ package = "com.vendor.game"
 activity = "com.vendor.game.MainActivity"
 version_code = 100
 version_name = "1.0.0"
-runtime_mode = "unity"          # "unity", "native_activity", or "cocos2dx"
+runtime_mode = "unity"          # "unity", "native_activity", "cocos2dx", or "sdl" (recognized, boot not implemented)
 width = 960
 height = 544
 dpi = 240
@@ -124,7 +124,7 @@ Sections and keys:
 | `[jni.settings]` | Extra `UnityPlayer.getSettings()` entries; `true`/`false` parse as bool, integer literals (`strtol` base 0) as int, everything else as string. |
 | `[jni.hooks]` | Config-driven JNI stubs; see section 3. |
 
-For Cocos2d-x APKs, set `runtime_mode = "cocos2dx"` in `[app]` (also selected automatically when engine detection reports `cocos2dx`). Game-specific Java members (`MainActivity` helpers, ad/IAP/cloud SDKs, etc.) are not implemented in Talos; trace them with `--generate-config` and fill `[jni.hooks]`/`[jni.deny]`, or add C++ hooks via a wrapper's `on_register_jni`.
+For Cocos2d-x APKs, set `runtime_mode = "cocos2dx"` in `[app]` (also selected automatically when engine detection reports `cocos2dx`; if that auto-selection overrides an explicit runtime mode, a `[APK] WARN: engine detection auto-selected ...` notice is printed). An engine without a runtime boot implementation (currently `sdl`) is rejected during preparation with `[M2] FAIL: engine '<id>' has no runtime boot implementation` before any APK cache extraction or other side effects. Game-specific Java members (`MainActivity` helpers, ad/IAP/cloud SDKs, etc.) are not implemented in Talos; trace them with `--generate-config` and fill `[jni.hooks]`/`[jni.deny]`, or add C++ hooks via a wrapper's `on_register_jni`.
 
 Limits: 16 `[libraries] order` entries, 32 `[jni.deny]` prefixes, 64 `[jni.hooks]` entries, 32 `[jni.settings]` entries, 256 generic key/value entries, and 512-byte string values.
 
@@ -132,6 +132,7 @@ Precedence notes:
 
 - `--apk`, `--obb`, `--package`, `--activity`, and `--lib` on the command line override the corresponding INI values (`[paths] apk/obb`, `[app] package/activity`, `[libraries] order`).
 - Other values from a loaded INI (`width`, `height`, `dpi`, `gles`, `frames`, `runtime_mode`, `version_code`/`version_name`, device profile, `data_dir`, `assets_dir`, `il2cpp_lib`) are applied during preparation and take precedence over CLI flags and profile defaults.
+- `runtime_mode` (from `--engine`, `--native-activity`, `--cocos2dx`, or INI `[app] runtime_mode`) is explicit: APK engine detection with auto-select (currently `cocos2dx`) may still override it, logging `[APK] WARN: engine detection auto-selected '<detected>', overriding explicit runtime_mode '<previous>'`, whereas the default Unity mode is switched silently. Explicit selection of an engine with no boot implementation (currently `sdl`) fails during preparation before any side effects. When no `[libraries] order`, `--lib`, or APK-discovered libs are present, default `.so` names come from the active engine descriptor (Unity: `libmain.so`, `libunity.so`, `libil2cpp.so`).
 - Keys parsed by the INI loader but not applied to the runtime yet: `[app] name`, `[app] vsync`, `[app] fullscreen`. Use `--title`, `--no-vsync`, and `--fullscreen`/`--windowed` on the command line instead.
 - Anything not set is inherited from the APK manifest (package/activity/version) and built-in defaults (`480x320`, `160` dpi, `./savedata`).
 

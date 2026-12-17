@@ -40,6 +40,9 @@ typedef struct {
     /* Set by talos_cli_parse() when the caller should print usage after an error
      * (unknown option paths), matching the historical inline parser behavior. */
     int                  want_usage;
+    /* Set when runtime_mode came from an explicit --engine/--native-activity/
+     * --cocos2dx flag or INI runtime_mode, rather than the default/profile. */
+    int                  runtime_mode_explicit;
 } talos_cli_options_t;
 
 /* Populate opts with the default configuration plus profile overrides. */

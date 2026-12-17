@@ -470,6 +470,12 @@ static void unity_instantiate(void *env_raw) {
     if (env) m2_instantiate_unity(env);
 }
 
+static const char *const k_unity_default_libs[] = {
+    "libmain.so",
+    "libunity.so",
+    "libil2cpp.so",
+};
+
 extern const talos_engine_desc_t g_unity_engine_desc = {
     "unity",
     "UnityPlayer",
@@ -477,10 +483,13 @@ extern const talos_engine_desc_t g_unity_engine_desc = {
     APK_ENGINE_UNITY,
     0,                                   /* Unity is the default mode: detection never overrides an explicit mode */
     "com/unity3d/player/UnityPlayerActivity",
+    k_unity_default_libs,
+    3,
+    nullptr,
     unity_register_classes,
     unity_hook_classes,
     unity_instantiate,
     unity_engine_boot,
     "[M2] PASS: UnityPlayer boot, IL2CPP + metadata init, Boehm GC cycle, "
-    "and %d nativeRender() frame(s) succeeded!\n",
+    "and {frames} nativeRender() frame(s) succeeded!\n",
 };

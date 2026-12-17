@@ -1,6 +1,8 @@
 # Talos Roadmap — Planned Work & Design Notes
 
-Status: planning draft (2026-12-16). Nothing in this document is implemented yet.
+Status: planning draft (2026-12-16). Section 2's engine descriptor table and engine
+packs under `src/engines/` are implemented (SDL remains a metadata-only descriptor);
+the rest of this document is not implemented yet.
 It captures three design discussions: a game-recipe/wrapper hub, engine modularization,
 and version-tolerant game identification with optimal config resolution.
 
