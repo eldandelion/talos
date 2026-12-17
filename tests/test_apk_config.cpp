@@ -511,6 +511,47 @@ static std::string build_axml_manifest(const ManifestSpec &spec) {
     return w.finalize();
 }
 
+static uint16_t get_u16(const std::string &s, size_t off) {
+    return (uint16_t)((uint8_t)s[off] | ((uint16_t)(uint8_t)s[off + 1] << 8));
+}
+
+static uint32_t get_u32(const std::string &s, size_t off) {
+    return (uint32_t)(uint8_t)s[off] |
+           ((uint32_t)(uint8_t)s[off + 1] << 8) |
+           ((uint32_t)(uint8_t)s[off + 2] << 16) |
+           ((uint32_t)(uint8_t)s[off + 3] << 24);
+}
+
+/* Offset of the nth AXML chunk of the given type (walks valid chunk headers). */
+static size_t axml_nth_chunk(const std::string &m, uint16_t ctype, int nth) {
+    size_t off = 8;
+    while (off + 8 <= m.size()) {
+        uint16_t t = get_u16(m, off);
+        uint32_t sz = get_u32(m, off + 4);
+        if (t == ctype && nth-- == 0) return off;
+        if (sz < 8) break;
+        off += sz;
+    }
+    TEST_CHECK(false);
+    return 0;
+}
+
+/* String-pool index whose string data starts at str_pos within the manifest. */
+static size_t axml_pool_find_index(const std::string &m, size_t str_pos) {
+    size_t pool = axml_nth_chunk(m, 0x0001u, 0);
+    uint16_t hdr_sz = get_u16(m, pool + 2);
+    uint32_t cnt = get_u32(m, pool + 8);
+    uint32_t str_start = get_u32(m, pool + 20);
+    for (uint32_t i = 0; i < cnt; i++) {
+        size_t entry = pool + str_start + get_u32(m, pool + (size_t)hdr_sz + (size_t)i * 4);
+        size_t data = entry + (((uint8_t)m[entry] & 0x80u) ? 2 : 1);
+        data += (((uint8_t)m[data] & 0x80u) ? 2 : 1);
+        if (data == str_pos) return i;
+    }
+    TEST_CHECK(false);
+    return 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* Synthetic ELF32 ARM shared object builder (DT_NEEDED only)          */
 /* ------------------------------------------------------------------ */
@@ -964,6 +1005,172 @@ static void test_axml_utf8_and_utf16_manifest(void) {
 
     rm_rf_dir(tmp.c_str());
     std::printf("[PASS] test_axml_utf8_and_utf16_manifest\n");
+}
+
+/* ------------------------------------------------------------------ */
+/* Test 2b: malformed AXML manifests are rejected cleanly              */
+/* ------------------------------------------------------------------ */
+
+static void test_axml_malformed_manifests(void) {
+    std::string tmp = make_temp_dir("talos_axml_bad_test");
+
+    /* (a) Chunk size 0xFFFFFFF8 wraps 32-bit off + csize; walk must stop. */
+    {
+        std::string apk = tmp + "/wrap.apk";
+        ManifestSpec ms;
+        ms.package = "com.malformed.wrap";
+        std::string m = build_axml_manifest(ms);
+        size_t manifest_chunk = axml_nth_chunk(m, 0x0102u, 0);
+        set_u32(m, manifest_chunk + 4, 0xFFFFFFF8u);
+        write_test_zip(apk, {zip_store("AndroidManifest.xml", m)});
+        apk_manifest_info_t info{};
+        std::string err = capture_stderr([&]() {
+            TEST_CHECK(apk_inspect_archive(apk.c_str(), &info) == 0);
+        });
+        TEST_CHECK(info.package_name[0] == '\0');
+        TEST_CHECK(info.version_code == 0);
+        TEST_CHECK(info.activity_class[0] == '\0');
+    }
+
+    /* (b) attr_size 0 and 19 must reject the element. "package" is the first
+     * attribute so a misaligned stride cannot hide behind pool lookups. */
+    for (uint16_t bad_size : {(uint16_t)0, (uint16_t)19}) {
+        std::string apk = tmp + "/attr_size_" + std::to_string(bad_size) + ".apk";
+        AxmlWriter w(false);
+        w.start("manifest", {axml_str("package", "com.malformed.attrsize"),
+                             axml_str("versionName", "9.9")});
+        w.start("application", {axml_bool("hasCode", true)});
+        w.start("activity", {axml_str("name", ".Main")});
+        w.end("activity");
+        w.end("application");
+        w.end("manifest");
+        std::string m = w.finalize();
+        size_t manifest_chunk = axml_nth_chunk(m, 0x0102u, 0);
+        set_u16(m, manifest_chunk + 16 + 10, bad_size); /* attrSize */
+        write_test_zip(apk, {zip_store("AndroidManifest.xml", m)});
+        apk_manifest_info_t info{};
+        std::string err = capture_stderr([&]() {
+            TEST_CHECK(apk_inspect_archive(apk.c_str(), &info) == 0);
+        });
+        TEST_CHECK(info.package_name[0] == '\0');
+    }
+
+    /* (c) UTF-16 string with 31-bit length 0x7FFFFFFF must be rejected. */
+    {
+        std::string apk = tmp + "/utf16_len.apk";
+        ManifestSpec ms;
+        ms.utf16 = true;
+        ms.package = "com.malformed.len";
+        std::string m = build_axml_manifest(ms);
+        std::string needle;
+        for (uint16_t u : utf8_to_utf16_units(ms.package)) put_u16(needle, u);
+        size_t pos = m.find(needle);
+        TEST_CHECK(pos != std::string::npos && pos >= 2);
+        set_u32(m, pos - 2, 0xFFFFFFFFu); /* length unit 0xFFFF + next unit 0xFFFF */
+        write_test_zip(apk, {zip_store("AndroidManifest.xml", m)});
+        apk_manifest_info_t info{};
+        std::string err = capture_stderr([&]() {
+            TEST_CHECK(apk_inspect_archive(apk.c_str(), &info) == 0);
+        });
+        TEST_CHECK(info.package_name[0] == '\0');
+    }
+
+    /* (d) attr_count * attr_size overflow attempt must reject the element. */
+    {
+        std::string apk = tmp + "/attr_count.apk";
+        ManifestSpec ms;
+        ms.package = "com.malformed.count";
+        std::string m = build_axml_manifest(ms);
+        size_t manifest_chunk = axml_nth_chunk(m, 0x0102u, 0);
+        set_u16(m, manifest_chunk + 16 + 10, 0xFFFF); /* attrSize */
+        set_u16(m, manifest_chunk + 16 + 12, 0xFFFF); /* attrCount */
+        write_test_zip(apk, {zip_store("AndroidManifest.xml", m)});
+        apk_manifest_info_t info{};
+        std::string err = capture_stderr([&]() {
+            TEST_CHECK(apk_inspect_archive(apk.c_str(), &info) == 0);
+        });
+        TEST_CHECK(info.package_name[0] == '\0');
+    }
+
+    /* (e) Truncated chunk header and truncated final chunk stop cleanly. */
+    {
+        std::string apk = tmp + "/truncated_header.apk";
+        ManifestSpec ms;
+        ms.package = "com.malformed.trunc";
+        std::string m = build_axml_manifest(ms);
+        m += std::string("\x02\x01\x10\x00\xff", 5);
+        write_test_zip(apk, {zip_store("AndroidManifest.xml", m)});
+        apk_manifest_info_t info{};
+        std::string err = capture_stderr([&]() {
+            TEST_CHECK(apk_inspect_archive(apk.c_str(), &info) == 0);
+        });
+        TEST_CHECK(std::strcmp(info.package_name, "com.malformed.trunc") == 0);
+
+        std::string apk2 = tmp + "/truncated_body.apk";
+        std::string m2 = build_axml_manifest(ms);
+        m2.resize(m2.size() - 4);
+        write_test_zip(apk2, {zip_store("AndroidManifest.xml", m2)});
+        apk_manifest_info_t info2{};
+        err = capture_stderr([&]() {
+            TEST_CHECK(apk_inspect_archive(apk2.c_str(), &info2) == 0);
+        });
+        TEST_CHECK(std::strcmp(info2.package_name, "com.malformed.trunc") == 0);
+    }
+
+    /* (f) UTF-8 pool string pointed at the last 2 bytes with a high-bit
+     * second length byte: the 2-byte length read must stay in bounds. */
+    {
+        std::string apk = tmp + "/utf8_pool_edge.apk";
+        ManifestSpec ms;
+        ms.package = "com.malformed.utf8";
+        std::string m = build_axml_manifest(ms);
+        size_t pool = axml_nth_chunk(m, 0x0001u, 0);
+        uint16_t hdr_sz = get_u16(m, pool + 2);
+        uint32_t csize = get_u32(m, pool + 4);
+        uint32_t str_start = get_u32(m, pool + 20);
+        size_t val_pos = m.find(ms.package);
+        TEST_CHECK(val_pos != std::string::npos);
+        size_t val_idx = axml_pool_find_index(m, val_pos);
+        uint32_t base_sz = csize - str_start;
+        set_u32(m, pool + hdr_sz + val_idx * 4, base_sz - 2);
+        m[pool + csize - 2] = 0x01;
+        m[pool + csize - 1] = (char)0x80;
+        write_test_zip(apk, {zip_store("AndroidManifest.xml", m)});
+        apk_manifest_info_t info{};
+        std::string err = capture_stderr([&]() {
+            TEST_CHECK(apk_inspect_archive(apk.c_str(), &info) == 0);
+        });
+        TEST_CHECK(info.package_name[0] == '\0');
+    }
+
+    /* (g) START/END_ELEMENT chunks shorter than their ext structs must be
+     * skipped before reading ext+4/ext+8..13. */
+    {
+        ManifestSpec ms;
+        ms.package = "com.malformed.short";
+        std::string orig = build_axml_manifest(ms);
+        size_t pool = axml_nth_chunk(orig, 0x0001u, 0);
+        uint32_t pool_size = get_u32(orig, pool + 4);
+        std::string head = orig.substr(0, pool + pool_size);
+
+        for (uint16_t elem_type : {(uint16_t)0x0102u, (uint16_t)0x0103u}) {
+            size_t chunk_off = axml_nth_chunk(orig, elem_type, 0);
+            std::string chunk = orig.substr(chunk_off, 20);
+            set_u32(chunk, 4, 20); /* node_hdr(16) + 4, no ext+4 name field */
+            std::string m = head + chunk;
+            set_u32(m, 4, (uint32_t)m.size());
+            std::string apk = tmp + "/short_elem_" + std::to_string(elem_type) + ".apk";
+            write_test_zip(apk, {zip_store("AndroidManifest.xml", m)});
+            apk_manifest_info_t info{};
+            std::string err = capture_stderr([&]() {
+                TEST_CHECK(apk_inspect_archive(apk.c_str(), &info) == 0);
+            });
+            TEST_CHECK(info.package_name[0] == '\0');
+        }
+    }
+
+    rm_rf_dir(tmp.c_str());
+    std::printf("[PASS] test_axml_malformed_manifests\n");
 }
 
 /* ------------------------------------------------------------------ */
@@ -2041,6 +2248,7 @@ static void test_prepare_apk_engine_routing(void) {
 int main(void) {
     test_talos_zip_and_ndk_asset();
     test_axml_utf8_and_utf16_manifest();
+    test_axml_malformed_manifests();
     test_so_cache_stamp_and_invalidation();
     test_obb_autodiscovery();
     test_dt_needed_topological_sort();
@@ -2048,6 +2256,6 @@ int main(void) {
     test_dynamic_jni_hooks_and_trace_gen();
     test_arg_passthrough_return_specs();
     test_prepare_apk_engine_routing();
-    std::printf("[PASS] test_apk_config: all 9 tests passed\n");
+    std::printf("[PASS] test_apk_config: all 10 tests passed\n");
     return 0;
 }

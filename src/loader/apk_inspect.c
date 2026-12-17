@@ -134,6 +134,7 @@ static int axml_parse_pool(const uint8_t *chunk, size_t chunk_sz, axml_pool_t *p
             if (idx >= rem) continue;
             size_t blen;
             if (p[idx] & 0x80u) {
+                if (idx + 2 > rem) continue;
                 blen = ((size_t)(p[idx] & 0x7Fu) << 8) | (size_t)p[idx + 1];
                 idx += 2;
             } else {
@@ -144,6 +145,7 @@ static int axml_parse_pool(const uint8_t *chunk, size_t chunk_sz, axml_pool_t *p
             memcpy(buf, p + idx, blen);
             buf[blen] = '\0';
         } else {
+            if (rem < 4) continue;
             size_t nchars;
             if (talos_read_le16(p) & 0x8000u) {
                 nchars = ((size_t)(talos_read_le16(p) & 0x7FFFu) << 16) | (size_t)talos_read_le16(p + 2);
@@ -152,7 +154,7 @@ static int axml_parse_pool(const uint8_t *chunk, size_t chunk_sz, axml_pool_t *p
                 nchars = (size_t)talos_read_le16(p);
                 idx = 2;
             }
-            if (idx + nchars * 2 > rem) continue;
+            if (nchars > (rem - idx) / 2) continue;
             utf16le_to_utf8(p + idx, nchars, buf, sizeof(buf));
         }
         pool->strings[i] = talos_strdup(buf);
@@ -248,7 +250,7 @@ static int axml_parse_manifest(const uint8_t *data, size_t len,
         uint16_t ctype = talos_read_le16(data + off);
         uint16_t chdr = talos_read_le16(data + off + 2);
         uint32_t csize = talos_read_le32(data + off + 4);
-        if (csize < 8 || off + csize > len) break;
+        if (csize < 8 || csize > len - off) break;
         if (chdr < 8 || chdr > csize) break;
 
         if (ctype == RES_STRING_POOL_TYPE && !pool.strings) {
@@ -267,14 +269,15 @@ static int axml_parse_manifest(const uint8_t *data, size_t len,
             }
         } else if (ctype == RES_XML_START_ELEMENT_TYPE ||
                    ctype == RES_XML_END_ELEMENT_TYPE) {
-            /* ResXMLTree_node: header + lineNumber(u32) + comment(u32), then attrExt */
+            /* ResXMLTree_node: header + lineNumber(u32) + comment(u32), then ext */
             size_t node_hdr = (size_t)chdr; /* typically 16 */
-            if (node_hdr + 4 > csize) goto next;
-            const uint8_t *ext = data + off + node_hdr;
-            uint32_t name_idx = talos_read_le32(ext + 4);
-            const char *el = pool_str(&pool, name_idx);
+            if (node_hdr > csize) goto next;
+            size_t ext_sz = csize - node_hdr;
 
             if (ctype == RES_XML_END_ELEMENT_TYPE) {
+                if (ext_sz < 8) goto next;
+                const uint8_t *ext = data + off + node_hdr;
+                const char *el = pool_str(&pool, talos_read_le32(ext + 4));
                 if (strcmp(el, "activity") == 0 || strcmp(el, "activity-alias") == 0) {
                     if (pending_main && pending_launcher && info->activity_class[0] == '\0')
                         resolve_activity_name(info->package_name, pending_activity,
@@ -289,11 +292,17 @@ static int axml_parse_manifest(const uint8_t *data, size_t len,
                 goto next;
             }
 
+            if (ext_sz < 14) goto next;
+            const uint8_t *ext = data + off + node_hdr;
+            uint32_t name_idx = talos_read_le32(ext + 4);
+            const char *el = pool_str(&pool, name_idx);
+
             uint16_t attr_start = talos_read_le16(ext + 8);
             uint16_t attr_size  = talos_read_le16(ext + 10);
             uint16_t attr_count = talos_read_le16(ext + 12);
-            if (attr_size == 0) attr_size = 20;
-            if ((size_t)node_hdr + attr_start + (size_t)attr_count * attr_size > csize)
+            if (attr_size < 20) goto next;
+            if (attr_start > ext_sz ||
+                (size_t)attr_count > (ext_sz - attr_start) / attr_size)
                 goto next;
             const uint8_t *attrs = ext + attr_start;
 
