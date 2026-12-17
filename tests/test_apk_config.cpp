@@ -1,9 +1,11 @@
 #include "loader/abi_bionic.h"
 #include "loader/apk_inspect.h"
 #include "loader/m2_runtime.h"
+#include "loader/m5_input.h"
 #include "loader/ndk_runtime.h"
 #include "loader/so_util.h"
 #include "loader/talos_config.h"
+#include "loader/talos_input_config.h"
 #include "loader/talos_jni_ext.hpp"
 #include "loader/talos_jni_runtime.hpp"
 #include "loader/talos_runtime_internal.h"
@@ -3189,6 +3191,574 @@ static void test_prepare_apk_engine_routing(void) {
     std::printf("[PASS] test_prepare_apk_engine_routing\n");
 }
 
+/* ------------------------------------------------------------------ */
+/* [input.*] control-mapping INI schema parser                          */
+/* ------------------------------------------------------------------ */
+
+static bool input_nearf(float a, float b) {
+    return std::fabs(a - b) < 1e-5f;
+}
+
+static void input_load_ini(const std::string &tmp, const std::string &text,
+                           talos_config_t *cfg, std::string *err_out) {
+    std::string path = tmp + "/game.ini";
+    write_file(path, text);
+    std::memset(cfg, 0, sizeof(*cfg));
+    *err_out = capture_stderr([&]() {
+        TEST_CHECK(talos_config_load(path.c_str(), cfg) == 0);
+    });
+}
+
+static bool input_has_warn(const std::string &err, const char *section_key) {
+    return err.find(std::string("[CFG] WARN: [input] ") + section_key + ": ") !=
+           std::string::npos;
+}
+
+static void test_input_config_schema(void) {
+    std::string tmp = make_temp_dir("talos_input_cfg");
+
+    /* profile_init defaults */
+    m5_control_profile_t def;
+    std::memset(&def, 0xAB, sizeof(def));
+    talos_input_config_profile_init(&def);
+    TEST_CHECK(def.layer_count == 1);
+    TEST_CHECK(def.layers[0].name[0] == '\0');
+    TEST_CHECK(def.layers[0].button_count == 0);
+    TEST_CHECK(def.layers[0].suppress_unmapped == 0);
+    TEST_CHECK(def.cursor.enabled == 0);
+    TEST_CHECK(def.cursor.start_active == 0);
+    TEST_CHECK(def.cursor.hotkey_btn == M5_BTN_NONE);
+    TEST_CHECK(def.cursor.hotkey_chord_btn == M5_BTN_NONE);
+    TEST_CHECK(def.cursor.stick == M5_STICK_LEFT);
+    TEST_CHECK(input_nearf(def.cursor.speed_px_per_sec, M5_DEFAULT_CURSOR_SPEED_PX));
+    TEST_CHECK(def.cursor.log_coords == 1);
+    TEST_CHECK(def.sensor.accel_enabled == 0);
+    TEST_CHECK(def.sensor.gyro_enabled == 0);
+    TEST_CHECK(def.sensor.smoothing == 0.0f);
+    for (int i = 0; i < M5_MAX_STICKS; i++) {
+        TEST_CHECK(def.sticks[i].mode == M5_STICK_PASSTHROUGH);
+        TEST_CHECK(input_nearf(def.sticks[i].max_tilt_g, M5_DEFAULT_MAX_TILT_G));
+        TEST_CHECK(input_nearf(def.sticks[i].max_rad_s, M5_DEFAULT_MAX_RAD_S));
+    }
+
+    /* Example game.ini from the plan contract, end-to-end. */
+    const std::string example =
+        "[input]\n"
+        "a = touch 0.85 0.80          # jump button in corner\n"
+        "b = touch 0.15 0.85\n"
+        "y = layer_hold aim\n"
+        "up = key dpad_up\n"
+        "\n"
+        "[input.layer.aim]\n"
+        "l1 = swipe 0.50 0.80 0.50 0.20 250\n"
+        "x = block\n"
+        "\n"
+        "[input.stick.left]\n"
+        "mode = touch_joystick\n"
+        "center = 0.20 0.75\n"
+        "radius = 0.12 0.12\n"
+        "recenter = true\n"
+        "\n"
+        "[input.stick.right]\n"
+        "mode = touch_drag\n"
+        "anchor = 0.60 0.50\n"
+        "sensitivity = 1.5\n"
+        "\n"
+        "[input.cursor]\n"
+        "hotkey = l3\n"
+        "stick = right\n"
+        "speed = 240\n"
+        "\n"
+        "[input.sensors]\n"
+        "accel = true\n"
+        "smoothing = 0.2\n";
+    talos_config_t cfg;
+    std::string cfg_err;
+    input_load_ini(tmp, example, &cfg, &cfg_err);
+    TEST_CHECK(cfg_err.empty());
+    TEST_CHECK(cfg.kv_count == 18);
+
+    m5_control_profile_t prof;
+    talos_input_config_profile_init(&prof);
+    int applied = -1;
+    std::string apply_err = capture_stderr([&]() {
+        applied = talos_input_config_apply(&cfg, &prof);
+    });
+    TEST_CHECK(apply_err.empty());
+    TEST_CHECK(applied == 18);
+
+    TEST_CHECK(prof.layer_count == 2);
+    const m5_layer_profile_t *base = &prof.layers[0];
+    TEST_CHECK(base->name[0] == '\0');
+    TEST_CHECK(base->suppress_unmapped == 0);
+    TEST_CHECK(base->button_count == 4);
+    TEST_CHECK(base->buttons[0].button == M5_BTN_A);
+    TEST_CHECK(base->buttons[0].action == M5_BIND_TOUCH);
+    TEST_CHECK(input_nearf(base->buttons[0].norm_x, 0.85f));
+    TEST_CHECK(input_nearf(base->buttons[0].norm_y, 0.80f));
+    TEST_CHECK(base->buttons[1].button == M5_BTN_B);
+    TEST_CHECK(base->buttons[1].action == M5_BIND_TOUCH);
+    TEST_CHECK(input_nearf(base->buttons[1].norm_x, 0.15f));
+    TEST_CHECK(input_nearf(base->buttons[1].norm_y, 0.85f));
+    TEST_CHECK(base->buttons[2].button == M5_BTN_Y);
+    TEST_CHECK(base->buttons[2].action == M5_BIND_LAYER_HOLD);
+    TEST_CHECK(base->buttons[2].target_layer == 1);
+    TEST_CHECK(base->buttons[3].button == M5_BTN_UP);
+    TEST_CHECK(base->buttons[3].action == M5_BIND_KEY);
+    TEST_CHECK(base->buttons[3].keycode == 19);
+
+    const m5_layer_profile_t *aim = &prof.layers[1];
+    TEST_CHECK(std::strcmp(aim->name, "aim") == 0);
+    TEST_CHECK(aim->button_count == 2);
+    TEST_CHECK(aim->buttons[0].button == M5_BTN_L1);
+    TEST_CHECK(aim->buttons[0].action == M5_BIND_SWIPE);
+    TEST_CHECK(input_nearf(aim->buttons[0].norm_x, 0.50f));
+    TEST_CHECK(input_nearf(aim->buttons[0].norm_y, 0.80f));
+    TEST_CHECK(input_nearf(aim->buttons[0].norm_x2, 0.50f));
+    TEST_CHECK(input_nearf(aim->buttons[0].norm_y2, 0.20f));
+    TEST_CHECK(aim->buttons[0].duration_ms == 250);
+    TEST_CHECK(aim->buttons[1].button == M5_BTN_X);
+    TEST_CHECK(aim->buttons[1].action == M5_BIND_BLOCK);
+
+    const m5_stick_profile_t *ls = &prof.sticks[M5_STICK_LEFT];
+    TEST_CHECK(ls->mode == M5_STICK_TOUCH_JOYSTICK);
+    TEST_CHECK(input_nearf(ls->center_x, 0.20f));
+    TEST_CHECK(input_nearf(ls->center_y, 0.75f));
+    TEST_CHECK(input_nearf(ls->radius_x, 0.12f));
+    TEST_CHECK(input_nearf(ls->radius_y, 0.12f));
+    TEST_CHECK(ls->recenter == 1);
+    TEST_CHECK(input_nearf(ls->max_tilt_g, M5_DEFAULT_MAX_TILT_G));
+    TEST_CHECK(input_nearf(ls->max_rad_s, M5_DEFAULT_MAX_RAD_S));
+
+    const m5_stick_profile_t *rs = &prof.sticks[M5_STICK_RIGHT];
+    TEST_CHECK(rs->mode == M5_STICK_TOUCH_DRAG);
+    TEST_CHECK(input_nearf(rs->anchor_x, 0.60f));
+    TEST_CHECK(input_nearf(rs->anchor_y, 0.50f));
+    TEST_CHECK(input_nearf(rs->sensitivity, 1.5f));
+    TEST_CHECK(rs->recenter == 0);
+    TEST_CHECK(prof.sticks[M5_STICK_DPAD].mode == M5_STICK_PASSTHROUGH);
+
+    TEST_CHECK(prof.cursor.enabled == 1);
+    TEST_CHECK(prof.cursor.start_active == 0);
+    TEST_CHECK(prof.cursor.hotkey_btn == M5_BTN_L3);
+    TEST_CHECK(prof.cursor.hotkey_chord_btn == M5_BTN_NONE);
+    TEST_CHECK(prof.cursor.stick == M5_STICK_RIGHT);
+    TEST_CHECK(input_nearf(prof.cursor.speed_px_per_sec, 240.0f));
+    TEST_CHECK(prof.cursor.log_coords == 1);
+
+    TEST_CHECK(prof.sensor.accel_enabled == 1);
+    TEST_CHECK(prof.sensor.gyro_enabled == 0);
+    TEST_CHECK(input_nearf(prof.sensor.smoothing, 0.2f));
+    talos_config_free(&cfg);
+
+    /* Duplicate keys last-wins (append order; the engine resolves reverse) and
+     * layer order follows first appearance even across interleaved sections. */
+    const std::string dup_ini =
+        "[input.layer.zeta]\n"
+        "a = block\n"
+        "[input]\n"
+        "a = touch 0.1 0.2\n"
+        "a = touch 0.5 0.6\n"
+        "[input.layer.alpha]\n"
+        "b = key 42\n"
+        "[input.layer.zeta]\n"
+        "x = passthrough\n"
+        "[input.cursor]\n"
+        "hotkey = select+x\n"
+        "speed = 300\n"
+        "[input]\n"
+        "a = touch 0.9 0.8\n";
+    input_load_ini(tmp, dup_ini, &cfg, &cfg_err);
+    TEST_CHECK(cfg_err.empty());
+    talos_input_config_profile_init(&prof);
+    apply_err = capture_stderr([&]() {
+        applied = talos_input_config_apply(&cfg, &prof);
+    });
+    TEST_CHECK(apply_err.empty());
+    TEST_CHECK(applied == 8);
+    TEST_CHECK(prof.layer_count == 3);
+    TEST_CHECK(std::strcmp(prof.layers[1].name, "zeta") == 0);
+    TEST_CHECK(std::strcmp(prof.layers[2].name, "alpha") == 0);
+    TEST_CHECK(prof.layers[0].button_count == 3);
+    TEST_CHECK(prof.layers[0].buttons[2].action == M5_BIND_TOUCH);
+    TEST_CHECK(input_nearf(prof.layers[0].buttons[2].norm_x, 0.9f));
+    TEST_CHECK(input_nearf(prof.layers[0].buttons[2].norm_y, 0.8f));
+    TEST_CHECK(prof.layers[1].button_count == 2);
+    TEST_CHECK(prof.layers[1].buttons[0].action == M5_BIND_BLOCK);
+    TEST_CHECK(prof.layers[1].buttons[1].action == M5_BIND_PASSTHROUGH);
+    TEST_CHECK(prof.layers[2].button_count == 1);
+    TEST_CHECK(prof.layers[2].buttons[0].button == M5_BTN_B);
+    TEST_CHECK(prof.layers[2].buttons[0].action == M5_BIND_KEY);
+    TEST_CHECK(prof.layers[2].buttons[0].keycode == 42);
+    TEST_CHECK(prof.cursor.enabled == 1);
+    TEST_CHECK(prof.cursor.hotkey_btn == M5_BTN_SELECT);
+    TEST_CHECK(prof.cursor.hotkey_chord_btn == M5_BTN_X);
+    TEST_CHECK(input_nearf(prof.cursor.speed_px_per_sec, 300.0f));
+    TEST_CHECK(prof.cursor.stick == M5_STICK_LEFT);
+    TEST_CHECK(prof.cursor.log_coords == 1);
+    talos_config_free(&cfg);
+
+    /* Full option coverage: suppress_unmapped, key aliases, cursor action,
+     * layer_toggle target resolution, all stick fields, sensor flags. */
+    const std::string full_ini =
+        "[input]\n"
+        "suppress_unmapped = true\n"
+        "guide = cursor\n"
+        "back = passthrough\n"
+        "start = key back\n"
+        "select = key home\n"
+        "l2 = layer_toggle extra\n"
+        "[input.layer.extra]\n"
+        "suppress_unmapped = false\n"
+        "a = passthrough\n"
+        "[input.stick.right]\n"
+        "mode = sensor_accel\n"
+        "max_tilt_g = 0.75\n"
+        "invert_x = true\n"
+        "invert_y = true\n"
+        "recenter = false\n"
+        "sensitivity = 0.5\n"
+        "anchor = 0.4 0.6\n"
+        "center = 0.1 0.2\n"
+        "radius = 0.3 0.4\n"
+        "[input.stick.dpad]\n"
+        "mode = sensor_gyro\n"
+        "max_rad_s = 3.5\n"
+        "invert_x = true\n"
+        "[input.stick.left]\n"
+        "mode = passthrough\n"
+        "recenter = true\n"
+        "[input.cursor]\n"
+        "hotkey = select+x\n"
+        "stick = right\n"
+        "start_active = true\n"
+        "speed = 2000\n"
+        "log_coords = false\n"
+        "[input.sensors]\n"
+        "accel = true\n"
+        "gyro = true\n"
+        "smoothing = 1.0\n";
+    input_load_ini(tmp, full_ini, &cfg, &cfg_err);
+    TEST_CHECK(cfg_err.empty());
+    talos_input_config_profile_init(&prof);
+    apply_err = capture_stderr([&]() {
+        applied = talos_input_config_apply(&cfg, &prof);
+    });
+    TEST_CHECK(apply_err.empty());
+    TEST_CHECK(applied == 30);
+    TEST_CHECK(prof.layer_count == 2);
+    TEST_CHECK(prof.layers[0].suppress_unmapped == 1);
+    TEST_CHECK(prof.layers[0].button_count == 5);
+    TEST_CHECK(prof.layers[0].buttons[0].button == M5_BTN_GUIDE);
+    TEST_CHECK(prof.layers[0].buttons[0].action == M5_BIND_CURSOR);
+    TEST_CHECK(prof.layers[0].buttons[1].button == M5_BTN_BACK);
+    TEST_CHECK(prof.layers[0].buttons[1].action == M5_BIND_PASSTHROUGH);
+    TEST_CHECK(prof.layers[0].buttons[2].button == M5_BTN_START);
+    TEST_CHECK(prof.layers[0].buttons[2].action == M5_BIND_KEY);
+    TEST_CHECK(prof.layers[0].buttons[2].keycode == 4);
+    TEST_CHECK(prof.layers[0].buttons[3].button == M5_BTN_SELECT);
+    TEST_CHECK(prof.layers[0].buttons[3].action == M5_BIND_KEY);
+    TEST_CHECK(prof.layers[0].buttons[3].keycode == 3);
+    TEST_CHECK(prof.layers[0].buttons[4].button == M5_BTN_L2);
+    TEST_CHECK(prof.layers[0].buttons[4].action == M5_BIND_LAYER_TOGGLE);
+    TEST_CHECK(prof.layers[0].buttons[4].target_layer == 1);
+    TEST_CHECK(std::strcmp(prof.layers[1].name, "extra") == 0);
+    TEST_CHECK(prof.layers[1].suppress_unmapped == 0);
+    TEST_CHECK(prof.layers[1].button_count == 1);
+    TEST_CHECK(prof.layers[1].buttons[0].button == M5_BTN_A);
+    TEST_CHECK(prof.layers[1].buttons[0].action == M5_BIND_PASSTHROUGH);
+
+    const m5_stick_profile_t *rs2 = &prof.sticks[M5_STICK_RIGHT];
+    TEST_CHECK(rs2->mode == M5_STICK_SENSOR_ACCEL);
+    TEST_CHECK(input_nearf(rs2->max_tilt_g, 0.75f));
+    TEST_CHECK(rs2->invert_x == 1);
+    TEST_CHECK(rs2->invert_y == 1);
+    TEST_CHECK(rs2->recenter == 0);
+    TEST_CHECK(input_nearf(rs2->sensitivity, 0.5f));
+    TEST_CHECK(input_nearf(rs2->anchor_x, 0.4f));
+    TEST_CHECK(input_nearf(rs2->anchor_y, 0.6f));
+    TEST_CHECK(input_nearf(rs2->center_x, 0.1f));
+    TEST_CHECK(input_nearf(rs2->center_y, 0.2f));
+    TEST_CHECK(input_nearf(rs2->radius_x, 0.3f));
+    TEST_CHECK(input_nearf(rs2->radius_y, 0.4f));
+    const m5_stick_profile_t *ds = &prof.sticks[M5_STICK_DPAD];
+    TEST_CHECK(ds->mode == M5_STICK_SENSOR_GYRO);
+    TEST_CHECK(input_nearf(ds->max_rad_s, 3.5f));
+    TEST_CHECK(ds->invert_x == 1);
+    TEST_CHECK(ds->invert_y == 0);
+    TEST_CHECK(prof.sticks[M5_STICK_LEFT].mode == M5_STICK_PASSTHROUGH);
+    TEST_CHECK(prof.sticks[M5_STICK_LEFT].recenter == 1);
+    TEST_CHECK(input_nearf(prof.sticks[M5_STICK_LEFT].max_rad_s, M5_DEFAULT_MAX_RAD_S));
+
+    TEST_CHECK(prof.cursor.enabled == 1);
+    TEST_CHECK(prof.cursor.start_active == 1);
+    TEST_CHECK(prof.cursor.hotkey_btn == M5_BTN_SELECT);
+    TEST_CHECK(prof.cursor.hotkey_chord_btn == M5_BTN_X);
+    TEST_CHECK(prof.cursor.stick == M5_STICK_RIGHT);
+    TEST_CHECK(input_nearf(prof.cursor.speed_px_per_sec, 2000.0f));
+    TEST_CHECK(prof.cursor.log_coords == 0);
+    TEST_CHECK(prof.sensor.accel_enabled == 1);
+    TEST_CHECK(prof.sensor.gyro_enabled == 1);
+    TEST_CHECK(input_nearf(prof.sensor.smoothing, 1.0f));
+    talos_config_free(&cfg);
+
+    rm_rf_dir(tmp.c_str());
+    std::printf("[PASS] test_input_config_schema\n");
+}
+
+static void test_input_config_validation(void) {
+    std::string tmp = make_temp_dir("talos_input_cfg_bad");
+    talos_config_t cfg;
+    std::string cfg_err;
+
+    const std::string bad_ini =
+        "[input]\n"
+        "a = banana\n"
+        "b = touch 0.5\n"
+        "c = block\n"
+        "up = touch 1.5 0.5\n"
+        "down = touch 0.2 nan\n"
+        "left = key 70000\n"
+        "right = key run\n"
+        "x = swipe 0 0 1 1 0\n"
+        "y = layer_hold missing\n"
+        "l1 = swipe 0 0 1 1 -5\n"
+        "l2 = key 65535\n"
+        "l3 = key 0\n"
+        "suppress_unmapped = maybe\n"
+        "[input.layer.bad name!]\n"
+        "a = block\n"
+        "[input.stick.left]\n"
+        "mode = bogus\n"
+        "center = 0.2 1.5\n"
+        "sensitivity = nan\n"
+        "recenter = maybe\n"
+        "[input.stick.weird]\n"
+        "mode = touch_joystick\n"
+        "[input.cursor]\n"
+        "hotkey = banana\n"
+        "hotkey = a+a\n"
+        "speed = 0\n"
+        "speed = 2001\n"
+        "stick = dpad\n"
+        "start_active = yes\n"
+        "log_coords = false\n"
+        "[input.sensors]\n"
+        "accel = maybe\n"
+        "gyro = true\n"
+        "smoothing = 1.5\n"
+        "[input.unknown]\n"
+        "foo = bar\n"
+        "[other]\n"
+        "z = 1\n";
+    input_load_ini(tmp, bad_ini, &cfg, &cfg_err);
+    TEST_CHECK(cfg_err.empty());
+    m5_control_profile_t prof;
+    talos_input_config_profile_init(&prof);
+    int applied = -1;
+    std::string err = capture_stderr([&]() {
+        applied = talos_input_config_apply(&cfg, &prof);
+    });
+    TEST_CHECK(applied == 5);
+    TEST_CHECK(prof.layer_count == 1);
+    TEST_CHECK(prof.layers[0].button_count == 3);
+    TEST_CHECK(prof.layers[0].suppress_unmapped == 0);
+    TEST_CHECK(prof.layers[0].buttons[0].button == M5_BTN_X);
+    TEST_CHECK(prof.layers[0].buttons[0].action == M5_BIND_SWIPE);
+    TEST_CHECK(prof.layers[0].buttons[0].duration_ms == 1);
+    TEST_CHECK(prof.layers[0].buttons[1].button == M5_BTN_L2);
+    TEST_CHECK(prof.layers[0].buttons[1].action == M5_BIND_KEY);
+    TEST_CHECK(prof.layers[0].buttons[1].keycode == 65535);
+    TEST_CHECK(prof.layers[0].buttons[2].button == M5_BTN_L3);
+    TEST_CHECK(prof.layers[0].buttons[2].action == M5_BIND_KEY);
+    TEST_CHECK(prof.layers[0].buttons[2].keycode == 0);
+    TEST_CHECK(prof.sticks[M5_STICK_LEFT].mode == M5_STICK_PASSTHROUGH);
+    TEST_CHECK(prof.sticks[M5_STICK_LEFT].center_x == 0.0f);
+    TEST_CHECK(prof.sticks[M5_STICK_LEFT].sensitivity == 0.0f);
+    TEST_CHECK(prof.sticks[M5_STICK_LEFT].recenter == 0);
+    TEST_CHECK(prof.cursor.enabled == 1);
+    TEST_CHECK(prof.cursor.log_coords == 0);
+    TEST_CHECK(prof.cursor.hotkey_btn == M5_BTN_NONE);
+    TEST_CHECK(prof.cursor.hotkey_chord_btn == M5_BTN_NONE);
+    TEST_CHECK(prof.cursor.stick == M5_STICK_LEFT);
+    TEST_CHECK(input_nearf(prof.cursor.speed_px_per_sec, M5_DEFAULT_CURSOR_SPEED_PX));
+    TEST_CHECK(prof.cursor.start_active == 0);
+    TEST_CHECK(prof.sensor.accel_enabled == 0);
+    TEST_CHECK(prof.sensor.gyro_enabled == 1);
+    TEST_CHECK(prof.sensor.smoothing == 0.0f);
+
+    TEST_CHECK(input_has_warn(err, "input.a"));
+    TEST_CHECK(input_has_warn(err, "input.b"));
+    TEST_CHECK(input_has_warn(err, "input.c"));
+    TEST_CHECK(input_has_warn(err, "input.up"));
+    TEST_CHECK(input_has_warn(err, "input.down"));
+    TEST_CHECK(input_has_warn(err, "input.left"));
+    TEST_CHECK(input_has_warn(err, "input.right"));
+    TEST_CHECK(input_has_warn(err, "input.x"));
+    TEST_CHECK(input_has_warn(err, "input.y"));
+    TEST_CHECK(input_has_warn(err, "input.l1"));
+    TEST_CHECK(!input_has_warn(err, "input.l2"));
+    TEST_CHECK(!input_has_warn(err, "input.l3"));
+    TEST_CHECK(input_has_warn(err, "input.suppress_unmapped"));
+    TEST_CHECK(input_has_warn(err, "input.layer.bad name!.a"));
+    TEST_CHECK(input_has_warn(err, "input.stick.left.mode"));
+    TEST_CHECK(input_has_warn(err, "input.stick.left.center"));
+    TEST_CHECK(input_has_warn(err, "input.stick.left.sensitivity"));
+    TEST_CHECK(input_has_warn(err, "input.stick.left.recenter"));
+    TEST_CHECK(input_has_warn(err, "input.stick.weird.mode"));
+    TEST_CHECK(input_has_warn(err, "input.cursor.hotkey"));
+    TEST_CHECK(input_has_warn(err, "input.cursor.speed"));
+    TEST_CHECK(input_has_warn(err, "input.cursor.stick"));
+    TEST_CHECK(input_has_warn(err, "input.cursor.start_active"));
+    TEST_CHECK(!input_has_warn(err, "input.cursor.log_coords"));
+    TEST_CHECK(input_has_warn(err, "input.sensors.accel"));
+    TEST_CHECK(!input_has_warn(err, "input.sensors.gyro"));
+    TEST_CHECK(input_has_warn(err, "input.sensors.smoothing"));
+    TEST_CHECK(input_has_warn(err, "input.unknown.foo"));
+    TEST_CHECK(err.find("other.z") == std::string::npos);
+    TEST_CHECK(err.find("input.l2") == std::string::npos);
+    talos_config_free(&cfg);
+
+    /* Invalid layer names rejected; 31-char name accepted. */
+    const std::string name_ini =
+        "[input.layer.abcdefghijklmnopqrstuvwxyz01234]\n"
+        "a = block\n"
+        "[input.layer.abcdefghijklmnopqrstuvwxyz012345]\n"
+        "a = block\n"
+        "[input.layer.]\n"
+        "a = block\n"
+        "[input.layer.bad.name]\n"
+        "a = block\n"
+        "[input.layer.bad name]\n"
+        "a = block\n";
+    input_load_ini(tmp, name_ini, &cfg, &cfg_err);
+    TEST_CHECK(cfg_err.empty());
+    talos_input_config_profile_init(&prof);
+    err = capture_stderr([&]() {
+        applied = talos_input_config_apply(&cfg, &prof);
+    });
+    TEST_CHECK(applied == 1);
+    TEST_CHECK(prof.layer_count == 2);
+    TEST_CHECK(std::strcmp(prof.layers[1].name, "abcdefghijklmnopqrstuvwxyz01234") == 0);
+    TEST_CHECK(input_has_warn(err, "input.layer.abcdefghijklmnopqrstuvwxyz012345.a"));
+    TEST_CHECK(input_has_warn(err, "input.layer..a"));
+    TEST_CHECK(input_has_warn(err, "input.layer.bad.name.a"));
+    TEST_CHECK(input_has_warn(err, "input.layer.bad name.a"));
+    talos_config_free(&cfg);
+
+    /* More than 8 layers: base + 7 named accepted, extras warn and skip. */
+    std::string nine_ini;
+    for (int i = 1; i <= 9; i++) {
+        nine_ini += "[input.layer.l" + std::to_string(i) + "]\n";
+        nine_ini += "a = block\n";
+    }
+    input_load_ini(tmp, nine_ini, &cfg, &cfg_err);
+    TEST_CHECK(cfg_err.empty());
+    talos_input_config_profile_init(&prof);
+    err = capture_stderr([&]() {
+        applied = talos_input_config_apply(&cfg, &prof);
+    });
+    TEST_CHECK(applied == 7);
+    TEST_CHECK(prof.layer_count == M5_MAX_LAYERS);
+    TEST_CHECK(std::strcmp(prof.layers[1].name, "l1") == 0);
+    TEST_CHECK(std::strcmp(prof.layers[7].name, "l7") == 0);
+    TEST_CHECK(input_has_warn(err, "input.layer.l8.a"));
+    TEST_CHECK(input_has_warn(err, "input.layer.l9.a"));
+    talos_config_free(&cfg);
+
+    /* 32 bindings per layer cap: 33rd warns and is skipped. */
+    std::string cap_ini = "[input]\n";
+    for (int i = 0; i < 32; i++) cap_ini += "a = block\n";
+    cap_ini += "a = touch 0.9 0.9\n";
+    input_load_ini(tmp, cap_ini, &cfg, &cfg_err);
+    TEST_CHECK(cfg_err.empty());
+    talos_input_config_profile_init(&prof);
+    err = capture_stderr([&]() {
+        applied = talos_input_config_apply(&cfg, &prof);
+    });
+    TEST_CHECK(applied == 32);
+    TEST_CHECK(prof.layers[0].button_count == M5_MAX_BINDINGS_PER_LAYER);
+    TEST_CHECK(prof.layers[0].buttons[31].action == M5_BIND_BLOCK);
+    TEST_CHECK(input_has_warn(err, "input.a"));
+    TEST_CHECK(err.find("too many bindings") != std::string::npos);
+    talos_config_free(&cfg);
+
+    rm_rf_dir(tmp.c_str());
+    std::printf("[PASS] test_input_config_validation\n");
+}
+
+static void test_input_config_limits(void) {
+    std::string tmp = make_temp_dir("talos_input_cfg_limits");
+    talos_config_t cfg;
+    std::string cfg_err;
+
+    TEST_CHECK(TALOS_CFG_MAX_KV == 512);
+
+    /* 512 KV entries fill the store; input entries past the old 256 cap apply. */
+    std::string ini512 = "[notes]\n";
+    for (int i = 0; i < 510; i++) {
+        ini512 += "k" + std::to_string(i) + " = v\n";
+    }
+    ini512 += "[input]\na = block\nb = key 4\n";
+    input_load_ini(tmp, ini512, &cfg, &cfg_err);
+    TEST_CHECK(cfg_err.empty());
+    TEST_CHECK(cfg.kv_count == 512);
+    m5_control_profile_t prof;
+    talos_input_config_profile_init(&prof);
+    int applied = -1;
+    std::string err = capture_stderr([&]() {
+        applied = talos_input_config_apply(&cfg, &prof);
+    });
+    TEST_CHECK(err.empty());
+    TEST_CHECK(applied == 2);
+    TEST_CHECK(prof.layers[0].button_count == 2);
+    TEST_CHECK(prof.layers[0].buttons[0].button == M5_BTN_A);
+    TEST_CHECK(prof.layers[0].buttons[1].button == M5_BTN_B);
+    TEST_CHECK(prof.layers[0].buttons[1].action == M5_BIND_KEY);
+    TEST_CHECK(prof.layers[0].buttons[1].keycode == 4);
+    talos_config_free(&cfg);
+
+    /* Entry 513 is still silently dropped by cfg_store_kv. */
+    std::string ini513 = "[notes]\n";
+    for (int i = 0; i < 511; i++) {
+        ini513 += "k" + std::to_string(i) + " = v\n";
+    }
+    ini513 += "[input]\na = block\n";
+    input_load_ini(tmp, ini513, &cfg, &cfg_err);
+    TEST_CHECK(cfg_err.empty());
+    TEST_CHECK(cfg.kv_count == 512);
+    talos_config_free(&cfg);
+
+    /* Non-input config: applied count 0, profile byte-identical, no warnings. */
+    const std::string other_ini =
+        "[notes]\n"
+        "foo = bar\n"
+        "[other]\n"
+        "a = b\n";
+    input_load_ini(tmp, other_ini, &cfg, &cfg_err);
+    TEST_CHECK(cfg_err.empty());
+    talos_input_config_profile_init(&prof);
+    m5_control_profile_t before = prof;
+    err = capture_stderr([&]() {
+        applied = talos_input_config_apply(&cfg, &prof);
+    });
+    TEST_CHECK(applied == 0);
+    TEST_CHECK(err.empty());
+    TEST_CHECK(std::memcmp(&before, &prof, sizeof(prof)) == 0);
+    TEST_CHECK(talos_input_config_apply(nullptr, &prof) == 0);
+    TEST_CHECK(talos_input_config_apply(&cfg, nullptr) == 0);
+    TEST_CHECK(std::memcmp(&before, &prof, sizeof(prof)) == 0);
+
+    talos_config_t empty_cfg;
+    std::memset(&empty_cfg, 0, sizeof(empty_cfg));
+    TEST_CHECK(talos_input_config_apply(&empty_cfg, &prof) == 0);
+    TEST_CHECK(std::memcmp(&before, &prof, sizeof(prof)) == 0);
+    talos_config_free(&cfg);
+
+    rm_rf_dir(tmp.c_str());
+    std::printf("[PASS] test_input_config_limits\n");
+}
+
 int main(void) {
     test_talos_zip_and_ndk_asset();
     test_zip_bounds_and_crc();
@@ -3205,6 +3775,9 @@ int main(void) {
     test_hook_replace_native_warns();
     test_arg_passthrough_return_specs();
     test_prepare_apk_engine_routing();
-    std::printf("[PASS] test_apk_config: all 15 tests passed\n");
+    test_input_config_schema();
+    test_input_config_validation();
+    test_input_config_limits();
+    std::printf("[PASS] test_apk_config: all 18 tests passed\n");
     return 0;
 }

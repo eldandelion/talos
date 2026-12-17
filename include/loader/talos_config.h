@@ -12,7 +12,7 @@ extern "C" {
 #define TALOS_CFG_MAX_DENY     32
 #define TALOS_CFG_MAX_HOOKS    64
 #define TALOS_CFG_MAX_SETTINGS 32
-#define TALOS_CFG_MAX_KV       256
+#define TALOS_CFG_MAX_KV       512
 
 typedef enum {
     TALOS_HOOK_METHOD        = 0,

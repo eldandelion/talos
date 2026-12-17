@@ -179,6 +179,7 @@ add_library(talos_app STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src/loader/talos_cli.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/loader/talos_runtime.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/loader/talos_app.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/loader/talos_input_config.c
 )
 target_include_directories(talos_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_options(talos_app PRIVATE
