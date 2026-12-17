@@ -17,10 +17,11 @@ Talos loads unmodified 32-bit Android ARMv7 (`armeabi-v7a`, EABI soft-float ABI)
 
 ## Repository Layout
 
-- `include/loader/` — Public headers (`so_util.h`, `abi_bionic.h`, `m2_runtime.h`, `m3_graphics.h`, `m4_audio.h`, `m4_sound.h`, `m5_input.h`, `talos_app.h`, `talos_jni_ext.hpp`)
+- `include/loader/` — Public headers (`so_util.h`, `abi_bionic.h`, `m2_runtime.h`, `talos_engine.h`, `m3_graphics.h`, `m4_audio.h`, `m4_sound.h`, `m5_input.h`, `talos_app.h`, `talos_jni_ext.hpp`)
 - `src/abi/` — Bionic-to-glibc ABI wrappers and ARM assembly helpers (`-fvisibility=hidden`)
 - `src/loader/` — ELF loader, dynamic symbol registry (`dynlib_table.c`), Boehm GC bridge, runtime orchestration (`talos_runtime.c`), APK/INI auto-configuration (`apk_inspect.c`, `talos_config.c`), CLI parser (`talos_cli.c`), and `talos_app.c`
-- `src/jni/` — `libjnivm` Android/Unity class hierarchy, Cocos2d-x proxies and Java bridge hooks (`android_cocos2dx_m2.cpp`), bitmap-text rasterizer (`cocos_text_m2.cpp`), `softfp` JNI wrappers, and boot orchestrator
+- `src/jni/` — `libjnivm` Android/Unity class hierarchy, Java framework bridge hooks, `softfp` JNI wrappers, and JNI runtime bridge (`jni_bridge_m2.cpp`)
+- `src/engines/` — static engine descriptor registry (`talos_engine_registry.cpp`) and per-engine packs under `unity/`, `cocos2dx/`, `native_activity/`, `sdl/` (engine descriptors, JNI class registration/hooks, and boot loops)
 - `src/graphics/`, `src/audio/`, `src/input/` — SDL2 EGL/GLES, OpenSL ES (`opensl_sdl2_m4.c`), and input backends, plus the host OGG file mixer (`m4_sound_m4.c`)
 - `src/stubs/` — M1 NDK/EGL diagnostic stubs
 - `third_party/stb/` — Vendored single-header `stb_truetype` (bitmap text) and `stb_vorbis` (OGG decoding)
@@ -60,7 +61,7 @@ See [docs/porting-guide.md](docs/porting-guide.md) for the INI reference, `[jni.
 
 ## Testing & Coverage
 
-The asset-free CTest suite (ABI shims, config/APK/ZIP, loader lifetime, CLI parser, runtime preparation, M2 runtime/boot incl. Cocos2d-x state/boot, bitmap-text rasterization, M2 state/audio hooks, M3/M4/M5 backends, NDK runtime, and `[jni.hooks]` `argN` pass-through) must run inside the 32-bit `armhf` Docker image; the host cannot execute the produced ARM binaries. All 13 CTest cases (11 unit suites plus `talos_cli_help` / `talos_cli_bad_flag` smoke tests) run in both configurations, and Release builds keep the `tests/test_m1_abi.c` assertions active:
+The asset-free CTest suite (ABI shims, config/APK/ZIP, loader lifetime, CLI parser, runtime preparation, engine registry dispatch, M2 runtime/boot incl. Cocos2d-x state/boot, bitmap-text rasterization, M2 state/audio hooks, M3/M4/M5 backends, NDK runtime, and `[jni.hooks]` `argN` pass-through) must run inside the 32-bit `armhf` Docker image; the host cannot execute the produced ARM binaries. All 14 CTest cases (12 unit suites plus `talos_cli_help` / `talos_cli_bad_flag` smoke tests) run in both configurations, and Release builds keep the `tests/test_m1_abi.c` assertions active:
 
 ```sh
 # Release

@@ -24,7 +24,7 @@ docker run --rm --platform linux/arm/v7 -v "$PWD":/workspace -w /workspace talos
   bash -lc 'cd build-armhf && ctest --output-on-failure'
 ```
 
-Registered CTest targets when `TALOS_BUILD_TESTS=ON` (13 cases total):
+Registered CTest targets when `TALOS_BUILD_TESTS=ON` (14 cases total):
 - `talos_abi_tests` (Bionic ABI shims, ARM softfp, ABI struct sizes)
 - `talos_runtime_tests` (M2 UnityPlayer / IL2CPP boot)
 - `talos_graphics_tests` (uses Mesa surfaceless offscreen EGL/GLESv2)
@@ -36,6 +36,7 @@ Registered CTest targets when `TALOS_BUILD_TESTS=ON` (13 cases total):
 - `talos_runtime_prepare_tests` (INI merge, sidecar detection, library ordering)
 - `talos_loader_lifetime_tests` (unload/finalizers/atexit purge)
 - `talos_m2_state_tests` (M2 state reset and defaults)
+- `talos_engine_tests` (static engine descriptor registry: lookups, table integrity, per-mode init defaults, registration gating, SDL metadata-only descriptor)
 - `talos_cli_help`, `talos_cli_bad_flag` (CLI smoke tests, registered when `TALOS_BUILD_CLI=ON`)
 
 See the README's "Testing & Coverage" section for exact Release/Debug Docker commands and the gcov coverage runner (`bash tools/coverage.sh`, summary in `build-cov/coverage/summary.txt`).
