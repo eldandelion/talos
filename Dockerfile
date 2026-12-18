@@ -26,4 +26,10 @@ RUN printf '%s\n' \
       binutils && \
     rm -rf /var/lib/apt/lists/*
 
+# Compiler cache for wrapper/port builds. Kept in its own layer so the base
+# toolchain layer above stays cached when only this changes.
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends -o Acquire::Retries=3 ccache && \
+    rm -rf /var/lib/apt/lists/*
+
 WORKDIR /workspace

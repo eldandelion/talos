@@ -85,7 +85,7 @@ docker run --rm --platform linux/arm/v7 -v "$PWD":/src -w /src talos-armhf-buste
 
 ## Integrating a Game Wrapper Repository (Advanced)
 
-A separate wrapper repository is only needed for game-specific behavior that cannot be expressed in an INI (custom C++ Java hooks, binary patches, input filters, custom flags). Downstream game ports consume Talos via CMake (`add_subdirectory` or `FetchContent`):
+A separate wrapper repository is only needed for game-specific behavior that cannot be expressed in an INI (custom C++ Java hooks, binary patches, input filters, custom flags). Published wrappers are collected in the [talos-ports](https://github.com/eldandelion/talos-ports) monorepo (one directory per game: Hill Climb Racing, Hotline Miami, Shadowgun), which shares the build tooling and CI; a new game can start from `templates/wrapper/` there. Downstream game ports consume Talos via CMake (`add_subdirectory` or `FetchContent`):
 
 ```cmake
 set(TALOS_BUILD_CLI OFF CACHE BOOL "" FORCE)
@@ -104,6 +104,7 @@ See [docs/porting-guide.md](docs/porting-guide.md) for configuring `talos_game_p
 - [Bionic ABI & Softfp Strategy](docs/bionic-abi.md)
 - [ARMhf Cross-Build Guide](docs/build-armhf.md)
 - [Game Porting Guide](docs/porting-guide.md)
+- [Port Catalog (talos-ports)](https://github.com/eldandelion/talos-ports)
 
 ## License
 
