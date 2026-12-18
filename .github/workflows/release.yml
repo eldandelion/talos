@@ -1,0 +1,83 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release tag to create (e.g. v0.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  armhf-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up QEMU (armhf containers)
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build armhf Docker image (cached layers)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/arm/v7
+          load: true
+          tags: talos-armhf-buster:latest
+          cache-from: type=gha,scope=talos-armhf
+          cache-to: type=gha,scope=talos-armhf,mode=max
+
+      - name: Restore compiler cache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-core-${{ github.run_id }}
+          restore-keys: |
+            ccache-core-
+
+      - name: Build loader and run the test suite
+        run: |
+          mkdir -p .ccache
+          docker run --rm \
+            -v "$PWD":/src -w /src \
+            -v "$PWD/.ccache":/ccache \
+            -e CCACHE_DIR=/ccache -e CCACHE_MAXSIZE=1G \
+            talos-armhf-buster bash -lc '
+              cmake -S . -B build-armhf \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DTALOS_BUILD_CLI=ON -DTALOS_BUILD_TESTS=ON \
+                -DCMAKE_C_COMPILER=/usr/lib/ccache/cc \
+                -DCMAKE_CXX_COMPILER=/usr/lib/ccache/c++ \
+              && cmake --build build-armhf --parallel 4 \
+              && (cd build-armhf && ctest --output-on-failure)'
+
+      - name: Determine version
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "version=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Package release tarball
+        run: tools/package-release.sh --version "${{ steps.ver.outputs.version }}"
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ steps.ver.outputs.version }}" \
+            --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" \
+            --title "${{ steps.ver.outputs.version }}" \
+            --generate-notes \
+            dist/*.tar.gz dist/SHA256SUMS

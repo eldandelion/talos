@@ -1,4 +1,6 @@
 build*/
+dist/
+.ccache/
 Testing/
 runtime/
 savedata/

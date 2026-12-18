@@ -46,6 +46,12 @@ docker run --rm --platform linux/arm/v7 -v "$PWD":/workspace -w /workspace talos
 ./build-armhf/talos-loader game.apk
 ```
 
+**No compiler needed:** prebuilt `armhf` loader tarballs (binary + quickstart + starter
+`game.ini.example` + porting guide) are attached to each
+[release](https://github.com/eldandelion/talos/releases). Extract and run
+`./talos-loader game.apk` on an `armhf` device with SDL2. Games needing game-specific C++
+hooks live in the [talos-ports](https://github.com/eldandelion/talos-ports) catalog.
+
 It parses `AndroidManifest.xml` automatically (package, activity, version, engine, ABI), extracts `armeabi-v7a` libraries into a stamped cache under `<data-dir>/lib_cache/<package>/` (default `./savedata`), discovers a matching OBB next to the APK or in `obb/<package>/`, sorts libraries by `DT_NEEDED`, and boots the full M3/M4/M5 runtime (frame limit defaults to continuous). Unity, Cocos2d-x (a `libcocos2d*` library or an `org/cocos2dx/lib/` marker in a root `.dex`), and NativeActivity APKs are routed automatically; SDLActivity APKs are rejected for now. `--cocos2dx` forces the Cocos2d-x Java/JNI bridge, whose boot accepts guest `JNI_OnLoad` versions `1.1`, `1.2`, `1.4`, and `1.6` (Cocos2d-x libraries commonly return `1.4`).
 
 For per-game tuning, drop a `game.ini` next to `game.apk` (or `talos.ini` in the APK directory); it is auto-loaded and can set the display/device profile, library order, JNI hooks (including `argN` pass-through return specs), denied class prefixes, Unity settings, and `[input.*]` control mappings (button/stick bindings, virtual cursor, synthetic sensors). When a game needs unimplemented JNI members, trace them into a starter INI:
