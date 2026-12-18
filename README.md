@@ -14,6 +14,7 @@ Talos loads unmodified 32-bit Android ARMv7 (`armeabi-v7a`, EABI soft-float ABI)
   - OpenSL ES 1.0.1 PCM output over SDL2 (`AUDIO_S16LSB`) with dummy/null mode (`TALOS_AUDIO_DUMMY=1`).
   - SDL2 GameController, keyboard, and touch translation to Android `KeyEvent`/`MotionEvent` (up to 8 simultaneous touch pointers; `M5_RSTICK_Z_RZ` or `M5_RSTICK_RX_RY`), plus declarative control profiles (`[input.*]` INI / `--cursor-hotkey`, `--accel-stick`): button → key/touch/swipe/layer bindings, stick → touch joystick/drag/synthetic tilt, GLES2 virtual cursor overlay, and synthetic accelerometer/gyroscope/gravity via NDK `ASensorEvent` and Java `SensorManager`.
   - Drop-in `talos-loader` runner: pass `game.apk` (or `game.ini`) and it auto-configures from the APK manifest (package, activity, engine, ABI), extracts libraries into a stamped cache, discovers OBBs, applies sidecar INI settings (`[app]`, `[libraries]`, `[paths]`, `[jni.deny]`, `[jni.settings]`, `[jni.hooks]`, `[input.*]`), traces unimplemented JNI members with `--generate-config`, and boots the full M5 runtime; `talos_run_cli(..., const talos_game_profile_t *)` embeds the same runner in wrapper repositories.
+- **Diagnostics (`talos::runtime`):** default-on fatal-signal crash reporter (`SIGSEGV`/`SIGBUS`/`SIGABRT`/`SIGILL`/`SIGFPE`) printing `[CRASH]` PC/LR/SP, fault address, `module + offset` matches and a stack scan before re-raising (`TALOS_CRASH_REPORT=0` opts out), sharing the async-signal-safe loaded-module snapshot dump with the `SO_WATCHDOG` / `SO_WATCHDOG_MAPS` SIGALRM watchdog; `--m2-gl` boots the M2 JNI path on the real M3 EGL/GLES backend without audio/input.
 
 ## Repository Layout
 
@@ -25,7 +26,7 @@ Talos loads unmodified 32-bit Android ARMv7 (`armeabi-v7a`, EABI soft-float ABI)
 - `src/graphics/`, `src/audio/`, `src/input/` — SDL2 EGL/GLES, OpenSL ES (`opensl_sdl2_m4.c`), and input backends, plus the host OGG file mixer (`m4_sound_m4.c`)
 - `src/stubs/` — M1 NDK/EGL diagnostic stubs
 - `third_party/stb/` — Vendored single-header `stb_truetype` (bitmap text) and `stb_vorbis` (OGG decoding)
-- `tools/` — APK/ELF/IL inspection scripts (`inspect_apk.sh`, `audit_android_unity.py`) and the gcov coverage runner (`coverage.sh`)
+- `tools/` — APK/ELF/IL inspection scripts (`inspect_apk.sh`, `audit_android_unity.py`), the headless mode-matrix smoke runner (`smoke_matrix.sh`), and the gcov coverage runner (`coverage.sh`)
 - `tests/` — CTest unit and synthetic integration suite; self-contained fixtures under `tests/fixtures/` (Lato OFL font, generated 440 Hz OGG)
 - `docs/` — Architecture, Bionic ABI, ARMhf cross-build, and game porting documentation
 
@@ -55,13 +56,19 @@ For per-game tuning, drop a `game.ini` next to `game.apk` (or `talos.ini` in the
 
 # Headless smoke test
 TALOS_OFFSCREEN=1 ./build-armhf/talos-loader --offscreen --audio dummy --frames 10 game.apk
+
+# M2 JNI boot on the real EGL/GLES backend (Mesa offscreen, no audio/input)
+./build-armhf/talos-loader --m2-gl --offscreen --frames 10 game.apk
+
+# Headless mode matrix (m2, m2-gl, m5) with per-mode PASS/FAIL
+./tools/smoke_matrix.sh --apk game.apk
 ```
 
 See [docs/porting-guide.md](docs/porting-guide.md) for the INI reference, `[input.*]` control-mapping schema (including `--cursor-hotkey` / `--accel-stick`), `[jni.hooks]` return-spec syntax, and the troubleshooting flow.
 
 ## Testing & Coverage
 
-The asset-free CTest suite (ABI shims, config/APK/ZIP, loader lifetime, CLI parser, runtime preparation, engine registry dispatch, M2 runtime/boot incl. Cocos2d-x state/boot, bitmap-text rasterization, M2 state/audio hooks, M3/M4/M5 backends, NDK runtime, and `[jni.hooks]` `argN` pass-through) must run inside the 32-bit `armhf` Docker image; the host cannot execute the produced ARM binaries. All 14 CTest cases (12 unit suites plus `talos_cli_help` / `talos_cli_bad_flag` smoke tests) run in both configurations, and Release builds keep the `tests/test_m1_abi.c` assertions active:
+The asset-free CTest suite (ABI shims, config/APK/ZIP, loader lifetime, CLI parser, runtime preparation, engine registry dispatch, M2 runtime/boot incl. Cocos2d-x state/boot, bitmap-text rasterization, M2 state/audio hooks, M3/M4/M5 backends, NDK runtime, fatal-signal crash reporter diagnostics, and `[jni.hooks]` `argN` pass-through) must run inside the 32-bit `armhf` Docker image; the host cannot execute the produced ARM binaries. All 15 CTest cases (13 unit suites plus `talos_cli_help` / `talos_cli_bad_flag` smoke tests) run in both configurations, and Release builds keep the `tests/test_m1_abi.c` assertions active:
 
 ```sh
 # Release
