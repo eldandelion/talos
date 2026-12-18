@@ -2783,6 +2783,7 @@ static void test_dynamic_jni_hooks_and_trace_gen(void) {
     TEST_CHECK(unc != nullptr);
     TEST_CHECK(jenv->GetMethodID(unc, "doThing", "(II)V") != nullptr);
     TEST_CHECK(jenv->GetMethodID(unc, "doThing", "(II)V") != nullptr);
+    TEST_CHECK(jenv->GetMethodID(unc, "matchRet", "(Ljava/lang/String;I)I") != nullptr);
     TEST_CHECK(jenv->GetStaticMethodID(unc, "staticProbe", "()I") != nullptr);
     TEST_CHECK(jenv->GetFieldID(unc, "probeField", "I") != nullptr);
     TEST_CHECK(jenv->GetStaticFieldID(unc, "probeStaticField", "Z") != nullptr);
@@ -2807,6 +2808,12 @@ static void test_dynamic_jni_hooks_and_trace_gen(void) {
                std::string::npos);
     TEST_CHECK(count_substr(generated, "Unimplemented#doThing(II)V = log") == 1);
 
+    /* Return/param type match adds an argN hint; void-return probes get none. */
+    TEST_CHECK(generated.find(
+                   "# com/example/Unimplemented#matchRet(Ljava/lang/String;I)I = log ; "
+                   "return matches param 2 (arg2)") != std::string::npos);
+    TEST_CHECK(generated.find("doThing(II)V = log ;") == std::string::npos);
+
     /* Generated INI parses back cleanly. */
     talos_config_t gcfg;
     std::memset(&gcfg, 0, sizeof(gcfg));
@@ -2819,6 +2826,7 @@ static void test_dynamic_jni_hooks_and_trace_gen(void) {
     talos_config_free(&gcfg);
 
     /* Uncommenting one probe yields a valid hook entry. */
+    const std::string pristine = generated;
     const std::string commented = "# com/example/Unimplemented#doThing(II)V = log";
     const std::string uncommented = "com/example/Unimplemented#doThing(II)V = log";
     size_t pos = generated.find(commented);
@@ -2836,6 +2844,30 @@ static void test_dynamic_jni_hooks_and_trace_gen(void) {
     TEST_CHECK(std::strcmp(mcfg.hooks[0].signature, "(II)V") == 0);
     TEST_CHECK(std::strcmp(mcfg.hooks[0].return_spec, "log") == 0);
     talos_config_free(&mcfg);
+
+    /* Uncommenting a hinted probe still parses; the hint is a value comment. */
+    const std::string hinted_commented =
+        "# com/example/Unimplemented#matchRet(Ljava/lang/String;I)I = log ; "
+        "return matches param 2 (arg2)";
+    const std::string hinted_uncommented =
+        "com/example/Unimplemented#matchRet(Ljava/lang/String;I)I = log ; "
+        "return matches param 2 (arg2)";
+    std::string hinted = pristine;
+    size_t hpos = hinted.find(hinted_commented);
+    TEST_CHECK(hpos != std::string::npos);
+    hinted.replace(hpos, hinted_commented.size(), hinted_uncommented);
+    std::string hinted_ini = tmp + "/gen_hinted.ini";
+    write_file(hinted_ini, hinted);
+    talos_config_t hcfg;
+    std::memset(&hcfg, 0, sizeof(hcfg));
+    TEST_CHECK(talos_config_load(hinted_ini.c_str(), &hcfg) == 0);
+    TEST_CHECK(hcfg.hook_count == 1);
+    TEST_CHECK(hcfg.hooks[0].kind == TALOS_HOOK_METHOD);
+    TEST_CHECK(std::strcmp(hcfg.hooks[0].class_name, "com/example/Unimplemented") == 0);
+    TEST_CHECK(std::strcmp(hcfg.hooks[0].member_name, "matchRet") == 0);
+    TEST_CHECK(std::strcmp(hcfg.hooks[0].signature, "(Ljava/lang/String;I)I") == 0);
+    TEST_CHECK(std::strcmp(hcfg.hooks[0].return_spec, "log") == 0);
+    talos_config_free(&hcfg);
 
     jni_m2_shutdown();
     talos_jni_trace_reset();

@@ -548,6 +548,47 @@ int talos_jni_trace_is_enabled(void) {
     return g_trace_enabled.load(std::memory_order_acquire) ? 1 : 0;
 }
 
+/*
+ * When a method's return type equals one of its parameter types, argN is a
+ * valid pass-through return spec. Return a trailing comment hint naming the
+ * matching parameter positions, e.g. " ; return matches param 2 (arg2)".
+ */
+static std::string talos_jni_return_arg_hint(const std::string &sig) {
+    if (sig.empty() || sig[0] != '(') return "";
+    const char *s = sig.c_str();
+    const char *p = s + 1;
+    const char *close = std::strchr(p, ')');
+    if (!close) return "";
+    const char *ret = close + 1;
+    size_t ret_len = sig.size() - static_cast<size_t>(ret - s);
+    if (ret_len == 0 || (ret_len == 1 && ret[0] == 'V')) return "";
+
+    std::string matches;
+    int arg_index = 0;
+    while (p < close) {
+        const char *start = p;
+        while (p < close && *p == '[') p++;
+        if (p >= close) return "";
+        if (*p == 'L') {
+            const char *semi = static_cast<const char *>(
+                std::memchr(p, ';', static_cast<size_t>(close - p)));
+            if (!semi) return "";
+            p = semi + 1;
+        } else {
+            p++;
+        }
+        arg_index++;
+        size_t len = static_cast<size_t>(p - start);
+        if (len == ret_len && std::memcmp(start, ret, len) == 0) {
+            if (!matches.empty()) matches += ", ";
+            matches += "param " + std::to_string(arg_index) + " (arg" +
+                       std::to_string(arg_index) + ")";
+        }
+    }
+    if (matches.empty()) return "";
+    return " ; return matches " + matches;
+}
+
 int talos_jni_trace_flush_to_file(void) {
     std::lock_guard<std::mutex> lock(g_trace_mtx);
     if (!g_trace_enabled.load(std::memory_order_acquire) || g_trace_output_path.empty()) return 0;
@@ -582,10 +623,13 @@ int talos_jni_trace_flush_to_file(void) {
     }
     for (const auto &p : g_trace_probes) {
         switch (p.kind) {
-        case TALOS_HOOK_STATIC_METHOD:
-            std::fprintf(f, "# static %s#%s%s = log\n",
-                         p.class_name.c_str(), p.member_name.c_str(), p.signature.c_str());
+        case TALOS_HOOK_STATIC_METHOD: {
+            std::string hint = talos_jni_return_arg_hint(p.signature);
+            std::fprintf(f, "# static %s#%s%s = log%s\n",
+                         p.class_name.c_str(), p.member_name.c_str(), p.signature.c_str(),
+                         hint.c_str());
             break;
+        }
         case TALOS_HOOK_FIELD:
             std::fprintf(f, "# field %s#%s:%s = log\n",
                          p.class_name.c_str(), p.member_name.c_str(), p.signature.c_str());
@@ -595,10 +639,13 @@ int talos_jni_trace_flush_to_file(void) {
                          p.class_name.c_str(), p.member_name.c_str(), p.signature.c_str());
             break;
         case TALOS_HOOK_METHOD:
-        default:
-            std::fprintf(f, "# %s#%s%s = log\n",
-                         p.class_name.c_str(), p.member_name.c_str(), p.signature.c_str());
+        default: {
+            std::string hint = talos_jni_return_arg_hint(p.signature);
+            std::fprintf(f, "# %s#%s%s = log%s\n",
+                         p.class_name.c_str(), p.member_name.c_str(), p.signature.c_str(),
+                         hint.c_str());
             break;
+        }
         }
     }
 
