@@ -56,7 +56,6 @@ static void write_str_async(const char *s) {
     (void)write(STDERR_FILENO, s, len);
 }
 
-#if defined(__arm__)
 static void write_hex_async(uintptr_t v) {
     char buf[2 + sizeof(uintptr_t) * 2 + 1];
     static const char hex[] = "0123456789abcdef";
@@ -69,12 +68,50 @@ static void write_hex_async(uintptr_t v) {
     buf[pos] = '\0';
     write_str_async(buf);
 }
+
+typedef struct {
+    int         sig;
+    const char *name;
+} talos_diag_signal_name_t;
+
+static const talos_diag_signal_name_t g_diag_signal_names[] = {
+    { SIGALRM, "SIGALRM" },
+    { SIGSEGV, "SIGSEGV" },
+    { SIGBUS,  "SIGBUS" },
+    { SIGABRT, "SIGABRT" },
+    { SIGILL,  "SIGILL" },
+    { SIGFPE,  "SIGFPE" },
+};
+
+static const char *diag_signal_name(int sig) {
+    for (size_t i = 0; i < sizeof(g_diag_signal_names) / sizeof(g_diag_signal_names[0]); i++) {
+        if (g_diag_signal_names[i].sig == sig) return g_diag_signal_names[i].name;
+    }
+    return "SIGUNKNOWN";
+}
+
+static void write_diag_tag_async(const char *tag) {
+    write_str_async("[");
+    write_str_async(tag);
+    write_str_async("] ");
+}
+
+#if defined(__arm__)
+static void write_diag_match_async(const char *tag, const char *label,
+                                   const talos_watchdog_range_t *r, uintptr_t addr) {
+    write_diag_tag_async(tag);
+    write_str_async(label);
+    write_str_async(r->name);
+    write_str_async(" +");
+    write_hex_async(addr - r->load_base);
+    write_str_async("\n");
+}
 #endif
 
-/* Reads only immutable snapshot data; never dereferences the runtime context. */
-static void alarm_diag_handler(int sig, siginfo_t *info, void *uctx) {
-    (void)sig;
-    (void)info;
+/* Shared by the watchdog and fatal-signal handlers: reads only immutable
+ * snapshot data and never dereferences the runtime context. */
+static void diag_dump_context(const char *tag, int sig, const siginfo_t *info,
+                              const void *uctx, int include_fault) {
 #if defined(__arm__)
     const ucontext_t *uc = (const ucontext_t *)uctx;
     uintptr_t pc = (uintptr_t)uc->uc_mcontext.arm_pc;
@@ -83,43 +120,35 @@ static void alarm_diag_handler(int sig, siginfo_t *info, void *uctx) {
     int n_ranges = (int)__atomic_load_n(&g_wd_range_count, __ATOMIC_ACQUIRE);
     if (n_ranges > TALOS_MAX_MODULES) n_ranges = TALOS_MAX_MODULES;
 
-    write_str_async("\n[WATCHDOG] SIGALRM PC=");
+    write_str_async("\n");
+    write_diag_tag_async(tag);
+    write_str_async(diag_signal_name(sig));
+    write_str_async(" PC=");
     write_hex_async(pc);
     write_str_async(" LR=");
     write_hex_async(lr);
     write_str_async(" SP=");
     write_hex_async(sp);
+    if (include_fault && info && info->si_code > 0 && info->si_addr) {
+        write_str_async(" fault=");
+        write_hex_async((uintptr_t)info->si_addr);
+    }
     write_str_async("\n");
 
     for (int i = 0; i < n_ranges; i++) {
         const talos_watchdog_range_t *r = &g_wd_ranges[i];
-        if (pc >= r->base && pc < r->end) {
-            write_str_async("[WATCHDOG] PC inside ");
-            write_str_async(r->name);
-            write_str_async(" +");
-            write_hex_async(pc - r->load_base);
-            write_str_async("\n");
-        }
-        if (lr >= r->base && lr < r->end) {
-            write_str_async("[WATCHDOG] LR inside ");
-            write_str_async(r->name);
-            write_str_async(" +");
-            write_hex_async(lr - r->load_base);
-            write_str_async("\n");
-        }
+        if (pc >= r->base && pc < r->end)
+            write_diag_match_async(tag, "PC inside ", r, pc);
+        if (lr >= r->base && lr < r->end)
+            write_diag_match_async(tag, "LR inside ", r, lr);
     }
     const uintptr_t *stk = (const uintptr_t *)sp;
     for (int w = 0; w < 96; w++) {
         uintptr_t val = stk[w];
         for (int i = 0; i < n_ranges; i++) {
             const talos_watchdog_range_t *r = &g_wd_ranges[i];
-            if (val >= r->base && val < r->end) {
-                write_str_async("[WATCHDOG] STK ");
-                write_str_async(r->name);
-                write_str_async(" +");
-                write_hex_async(val - r->load_base);
-                write_str_async("\n");
-            }
+            if (val >= r->base && val < r->end)
+                write_diag_match_async(tag, "STK ", r, val);
         }
     }
     if (g_watchdog_maps) {
@@ -127,7 +156,8 @@ static void alarm_diag_handler(int sig, siginfo_t *info, void *uctx) {
         if (mfd >= 0) {
             char mbuf[2048];
             ssize_t n;
-            write_str_async("[WATCHDOG] --- maps ---\n");
+            write_diag_tag_async(tag);
+            write_str_async("--- maps ---\n");
             while ((n = read(mfd, mbuf, sizeof(mbuf))) > 0) {
                 (void)write(STDERR_FILENO, mbuf, (size_t)n);
             }
@@ -136,9 +166,96 @@ static void alarm_diag_handler(int sig, siginfo_t *info, void *uctx) {
     }
 #else
     (void)uctx;
-    write_str_async("\n[WATCHDOG] SIGALRM\n");
+    write_str_async("\n");
+    write_diag_tag_async(tag);
+    write_str_async(diag_signal_name(sig));
+    if (include_fault && info && info->si_code > 0 && info->si_addr) {
+        write_str_async(" fault=");
+        write_hex_async((uintptr_t)info->si_addr);
+    }
+    write_str_async("\n");
 #endif
+}
+
+/* Reads only immutable snapshot data; never dereferences the runtime context. */
+static void alarm_diag_handler(int sig, siginfo_t *info, void *uctx) {
+    diag_dump_context("WATCHDOG", sig, info, uctx, 0);
     _exit(124);
+}
+
+#define TALOS_DIAG_ALTSTACK_SIZE (64u * 1024u)
+static uint64_t g_diag_altstack[TALOS_DIAG_ALTSTACK_SIZE / sizeof(uint64_t)];
+
+static void crash_diag_handler(int sig, siginfo_t *info, void *uctx) {
+    diag_dump_context("CRASH", sig, info, uctx, 1);
+
+    /* Restore the default action, unblock, and re-raise so the process still
+     * dies by signal and core dumps stay intact. */
+    struct sigaction dfl;
+    memset(&dfl, 0, sizeof(dfl));
+    dfl.sa_handler = SIG_DFL;
+    sigemptyset(&dfl.sa_mask);
+    sigaction(sig, &dfl, NULL);
+    sigset_t unblock;
+    sigemptyset(&unblock);
+    sigaddset(&unblock, sig);
+    sigprocmask(SIG_UNBLOCK, &unblock, NULL);
+    kill(getpid(), sig);
+    _exit(128 + sig);
+}
+
+int talos_runtime_diag_install(void) {
+    const char *opt_out = getenv("TALOS_CRASH_REPORT");
+    if (opt_out && strcmp(opt_out, "0") == 0) return 0;
+
+    /* The alternate stack covers the calling (main) thread only; guest threads
+     * fall back to their normal stacks. Installed before guest init, so guest
+     * abi_sigaction handlers override these naturally. */
+    stack_t ss;
+    ss.ss_sp = (void *)g_diag_altstack;
+    ss.ss_size = sizeof(g_diag_altstack);
+    ss.ss_flags = 0;
+    if (sigaltstack(&ss, NULL) != 0) return -1;
+
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = crash_diag_handler;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    static const int fatal_signals[] = { SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE };
+    struct sigaction old[sizeof(fatal_signals) / sizeof(fatal_signals[0])];
+    size_t installed = 0;
+    for (; installed < sizeof(fatal_signals) / sizeof(fatal_signals[0]); installed++) {
+        if (sigaction(fatal_signals[installed], &sa, &old[installed]) != 0) {
+            for (size_t j = 0; j < installed; j++)
+                sigaction(fatal_signals[j], &old[j], NULL);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+int talos_runtime_diag_install_watchdog(int secs) {
+    if (secs <= 0) return -1;
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = alarm_diag_handler;
+    sa.sa_flags = SA_SIGINFO;
+    sigemptyset(&sa.sa_mask);
+    if (sigaction(SIGALRM, &sa, NULL) != 0) return -1;
+    alarm((unsigned int)secs);
+    return 0;
+}
+
+void talos_runtime_diag_publish_range(size_t index, uintptr_t base, uintptr_t end,
+                                      uintptr_t load_base, const char *name) {
+    if (index >= TALOS_MAX_MODULES) return;
+    g_wd_ranges[index].base = base;
+    g_wd_ranges[index].end = end;
+    g_wd_ranges[index].load_base = load_base;
+    snprintf(g_wd_ranges[index].name, sizeof(g_wd_ranges[index].name), "%s",
+             name ? name : "");
+    __atomic_store_n(&g_wd_range_count, (sig_atomic_t)(index + 1), __ATOMIC_RELEASE);
 }
 
 /* ------------------------------------------------------------------ */
@@ -670,16 +787,14 @@ int talos_runtime_run(talos_runtime_ctx_t *ctx) {
     g_watchdog_maps = getenv("SO_WATCHDOG_MAPS") ? 1 : 0;
     if (wd_env) {
         int secs = atoi(wd_env);
-        if (secs > 0) {
-            struct sigaction sa;
-            memset(&sa, 0, sizeof(sa));
-            sa.sa_sigaction = alarm_diag_handler;
-            sa.sa_flags = SA_SIGINFO;
-            sigaction(SIGALRM, &sa, NULL);
-            alarm((unsigned int)secs);
+        if (secs > 0 && talos_runtime_diag_install_watchdog(secs) == 0) {
             ctx->wd_armed = 1;
         }
     }
+
+    /* Fatal-signal crash reporter: default-on, TALOS_CRASH_REPORT=0 opts out. */
+    if (talos_runtime_diag_install() != 0)
+        fprintf(stderr, "[TALOS] WARN: failed to install fatal-signal crash reporter\n");
 
     const char *tag = opts->use_m5 ? "M5" : (opts->use_m4 ? "M4" : (opts->use_m3 ? "M3" : (opts->use_m2 ? "M2" : "M1")));
     if (opts->use_m2) {
@@ -698,11 +813,12 @@ int talos_runtime_run(talos_runtime_ctx_t *ctx) {
             return 2;
         }
         /* Publish the loaded range: fill the entry first, release-store the count last. */
-        g_wd_ranges[i].base = ctx->mods[i].load_base + ctx->mods[i].min_vaddr;
-        g_wd_ranges[i].end = g_wd_ranges[i].base + ctx->mods[i].map_size;
-        g_wd_ranges[i].load_base = ctx->mods[i].load_base;
-        snprintf(g_wd_ranges[i].name, sizeof(g_wd_ranges[i].name), "%s", ctx->mods[i].name);
-        __atomic_store_n(&g_wd_range_count, (sig_atomic_t)(i + 1), __ATOMIC_RELEASE);
+        talos_runtime_diag_publish_range(
+            i,
+            ctx->mods[i].load_base + ctx->mods[i].min_vaddr,
+            ctx->mods[i].load_base + ctx->mods[i].min_vaddr + ctx->mods[i].map_size,
+            ctx->mods[i].load_base,
+            ctx->mods[i].name);
         printf("[%s] OK: base=0x%lx size=%zu rel_dyn=%zu rel_plt=%zu init_arr=%zu exidx=%d\n",
                tag,
                (unsigned long)ctx->mods[i].load_base, ctx->mods[i].map_size,

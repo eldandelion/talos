@@ -286,4 +286,7 @@ if(TALOS_BUILD_TESTS)
         LIBS talos_runtime INCLUDES ${TALOS_TEST_INTERNAL_INCLUDE})
     talos_add_test(talos_engine_tests test_engine_registry.cpp
         LIBS talos_runtime INCLUDES ${TALOS_TEST_INTERNAL_INCLUDE})
+    talos_add_test(talos_diag_tests test_runtime_diag.cpp
+        LIBS talos_app INCLUDES ${TALOS_TEST_INTERNAL_INCLUDE})
+    set_tests_properties(talos_diag_tests PROPERTIES TIMEOUT 60)
 endif()

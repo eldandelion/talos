@@ -8,6 +8,7 @@
 #include "loader/talos_config.h"
 
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -85,6 +86,27 @@ int  talos_runtime_run(talos_runtime_ctx_t *ctx);
  * Idempotent.
  */
 void talos_runtime_shutdown(talos_runtime_ctx_t *ctx);
+
+/*
+ * Publish one module mapping range into the shared async-safe watchdog/crash
+ * snapshot: fills the entry first, then release-stores count = index + 1.
+ * Exposed for tests to install synthetic ranges.
+ */
+void talos_runtime_diag_publish_range(size_t index, uintptr_t base, uintptr_t end,
+                                      uintptr_t load_base, const char *name);
+
+/*
+ * Install fatal-signal handlers (SIGSEGV/SIGBUS/SIGABRT/SIGILL/SIGFPE) with a
+ * static 64 KiB alternate signal stack. No-op when TALOS_CRASH_REPORT=0.
+ * Returns 0 on success, -1 on failure.
+ */
+int  talos_runtime_diag_install(void);
+
+/*
+ * Install the SIGALRM watchdog handler and arm alarm(secs).
+ * Returns 0 on success, -1 on failure.
+ */
+int  talos_runtime_diag_install_watchdog(int secs);
 
 #ifdef __cplusplus
 }
