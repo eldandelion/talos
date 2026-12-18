@@ -37,7 +37,12 @@ static void init_compat_cpuinfo(void) {
         close(fd);
         if (n > 0) {
             raw[n] = '\0';
-            if (strstr(raw, "vfp") != NULL && strstr(raw, "neon") != NULL) {
+            /* Only pass through a cpuinfo that already describes ARMv7. QEMU
+             * user-mode exposes an ARM-style cpuinfo with vfp/neon but no
+             * "CPU architecture" line, and aarch64 hosts use different feature
+             * names; both must get the synthesized ARMv7 description below. */
+            if (strstr(raw, "vfp") != NULL && strstr(raw, "neon") != NULL &&
+                strstr(raw, "CPU architecture: 7") != NULL) {
                 return;
             }
         }
