@@ -106,6 +106,11 @@ talos_cli_status_t talos_cli_parse(talos_cli_options_t *opts,
             opts->use_m3 = 0;
             opts->use_m4 = 0;
             opts->use_m5 = 0;
+        } else if (strcmp(argv[i], "--m2-gl") == 0) {
+            opts->use_m2 = 1;
+            opts->use_m3 = 1;
+            opts->use_m4 = 0;
+            opts->use_m5 = 0;
         } else if (strcmp(argv[i], "--m3") == 0 ||
                    strcmp(argv[i], "--m4") == 0 ||
                    strcmp(argv[i], "--m5") == 0) {

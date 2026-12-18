@@ -37,6 +37,7 @@ static void print_usage(const char *prog, const talos_game_profile_t *profile) {
             "                        graphics/audio/input runtime; .so dir: M1 load check\n"
             "  --m1-only             Force M1 verification only\n"
             "  --m2                  Headless M2 JNI runtime boot check (selected engine)\n"
+            "  --m2-gl               M2 JNI boot on the real M3 EGL/GLES backend (no audio/input)\n"
             "  --m3 | --m4 | --m5    Full graphics/audio/input runtime\n"
             "\n"
             "APK / Config:\n"

@@ -735,6 +735,62 @@ static void test_usage_lists_control_flags(void) {
     std::printf("[PASS] test_usage_lists_control_flags\n");
 }
 
+static void test_m2_gl_flag(void) {
+    talos_cli_options_t opts;
+
+    /* --m2-gl alone: M2 + M3 only, M4/M5 off, backend left to the graphics flags. */
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"--m2-gl"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.use_m2 == 1 && opts.use_m3 == 1 && opts.use_m4 == 0 && opts.use_m5 == 0);
+    TEST_CHECK(opts.m3.backend == M3_BACKEND_AUTO);
+
+    /* --m2 alone stays stub-only. */
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"--m2"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.use_m2 == 1 && opts.use_m3 == 0 && opts.use_m4 == 0 && opts.use_m5 == 0);
+
+    /* --offscreen / --sdl2 select the M3 backend; --m2-gl never overwrites it. */
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"--m2-gl", "--offscreen"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.use_m2 == 1 && opts.use_m3 == 1 && opts.use_m4 == 0 && opts.use_m5 == 0);
+    TEST_CHECK(opts.m3.backend == M3_BACKEND_MESA_SURFACELESS);
+
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"--sdl2", "--m2-gl"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.use_m2 == 1 && opts.use_m3 == 1 && opts.use_m4 == 0 && opts.use_m5 == 0);
+    TEST_CHECK(opts.m3.backend == M3_BACKEND_SDL2);
+
+    /* Order-sensitive: a later --m2 resets to stub-only M2. */
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"--m2-gl", "--m2"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.use_m2 == 1 && opts.use_m3 == 0 && opts.use_m4 == 0 && opts.use_m5 == 0);
+
+    /* --m2-gl after --m3 clears M4/M5 while keeping M3. */
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"--m3", "--m2-gl"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.use_m2 == 1 && opts.use_m3 == 1 && opts.use_m4 == 0 && opts.use_m5 == 0);
+
+    /* A later --m3 restores the full runtime (order-sensitive). */
+    talos_cli_options_init(&opts, nullptr);
+    TEST_CHECK(parse_args(&opts, nullptr, {"--m2-gl", "--m3"}) == TALOS_CLI_OK);
+    TEST_CHECK(opts.use_m2 == 1 && opts.use_m3 == 1 && opts.use_m4 == 1 && opts.use_m5 == 1);
+
+    /* Usage lists --m2-gl with its description. */
+    int rc = -1;
+    std::string err = capture_stderr([&] {
+        char a0[] = "talos-loader";
+        char a1[] = "--help";
+        char *argv[] = {a0, a1, nullptr};
+        rc = talos_run_cli(2, argv, nullptr);
+    });
+    TEST_CHECK(rc == 0);
+    TEST_CHECK(err.find("--m2-gl") != std::string::npos);
+    TEST_CHECK(err.find("M2 JNI boot on the real M3 EGL/GLES backend (no audio/input)") !=
+               std::string::npos);
+
+    std::printf("[PASS] test_m2_gl_flag\n");
+}
+
 int main(void) {
     test_defaults();
     test_profile_defaults_and_hooks();
@@ -748,6 +804,7 @@ int main(void) {
     test_help_lists_engine_ids();
     test_control_flags();
     test_usage_lists_control_flags();
-    std::printf("[PASS] test_cli: all 12 tests passed\n");
+    test_m2_gl_flag();
+    std::printf("[PASS] test_cli: all 13 tests passed\n");
     return 0;
 }

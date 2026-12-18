@@ -765,6 +765,29 @@ static void test_prepare_control_profile_wiring(void) {
     std::printf("[PASS] test_prepare_control_profile_wiring\n");
 }
 
+static void test_prepare_m2_gl_mode(void) {
+    std::string dir = make_temp_dir("talos_rt_prep_m2gl");
+
+    /* --m2-gl through the CLI keeps M2+M3 on and M4/M5 off through prepare,
+     * leaving the M3 backend untouched. */
+    talos_cli_options_t opts;
+    talos_cli_options_init(&opts, nullptr);
+    char a0[] = "talos-loader";
+    char a1[] = "--m2-gl";
+    char *argv[] = {a0, a1};
+    TEST_CHECK(talos_cli_parse(&opts, 2, argv, nullptr) == TALOS_CLI_OK);
+    opts.m2.lib_dir = dir.c_str();
+
+    talos_runtime_ctx_t ctx;
+    TEST_CHECK(talos_runtime_prepare(&ctx, &opts, nullptr) == 0);
+    TEST_CHECK(opts.use_m2 == 1 && opts.use_m3 == 1 && opts.use_m4 == 0 && opts.use_m5 == 0);
+    TEST_CHECK(opts.m3.backend == M3_BACKEND_AUTO);
+    talos_runtime_shutdown(&ctx);
+
+    rm_rf_dir(dir.c_str());
+    std::printf("[PASS] test_prepare_m2_gl_mode\n");
+}
+
 int main(void) {
     test_prepare_default_libs_from_libdir();
     test_prepare_ini_merge_and_order();
@@ -775,6 +798,7 @@ int main(void) {
     test_runtime_lifecycle_stages();
     test_prepare_ini_runtime_mode_registry();
     test_prepare_control_profile_wiring();
+    test_prepare_m2_gl_mode();
     std::printf("ALL TALOS RUNTIME PREPARE TESTS PASSED\n");
     return 0;
 }
