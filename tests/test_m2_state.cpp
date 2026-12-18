@@ -3,6 +3,7 @@
 #include "engines/cocos2dx/cocos_text_m2.hpp"
 #include "loader/m4_audio.h"
 #include "loader/m4_sound.h"
+#include "loader/talos_jni_ext.hpp"
 #include "test_util.h"
 
 #include <cstdio>
@@ -175,6 +176,48 @@ static void test_reset_state_restores_all_fields(void) {
     m2_runtime_reset_state();
     check_state_defaults(s);
     std::printf("[PASS] test_reset_state_restores_all_fields\n");
+}
+
+/* The wrapper-facing quit API must flip the shared state flag and be cleared
+ * by the standard state reset (used by game wrappers' terminate hooks). */
+static void test_request_quit_public_api(void) {
+    m2_runtime_reset_state();
+    TEST_CHECK(jni_m2_is_quit_requested() == 0);
+
+    jni_m2_request_quit();
+    TEST_CHECK(jni_m2_is_quit_requested() == 1);
+    TEST_CHECK(m2_runtime_state().quit_requested.load());
+
+    m2_runtime_reset_state();
+    TEST_CHECK(jni_m2_is_quit_requested() == 0);
+    check_state_defaults(m2_runtime_state());
+    std::printf("[PASS] test_request_quit_public_api\n");
+}
+
+/* Game ports (talos-ports) link against this public helper surface. Keep it
+ * exercised here so a dead-code sweep cannot silently break published wrappers:
+ * these symbols were once removed as unused and broke two ports at compile time. */
+static void test_wrapper_ext_api_surface(void) {
+    m2_runtime_reset_state();
+
+    TEST_CHECK(talos_jni_env(nullptr) == nullptr);
+
+    TEST_CHECK(talos_jni_str_or(nullptr) == "");
+    TEST_CHECK(talos_jni_str_or(nullptr, "fallback") == "fallback");
+    auto str = talos_jni_make_string(nullptr, "value");
+    TEST_CHECK(str != nullptr);
+    TEST_CHECK(talos_jni_str_or(str) == "value");
+    TEST_CHECK(talos_jni_str_or(nullptr, nullptr) == "");
+
+    TEST_CHECK(talos_jni_find_registered_native(nullptr, "m", "()V") == nullptr);
+    TEST_CHECK(talos_jni_get_activity() == nullptr);
+
+    /* NULL env must be a safe no-op (ports call this from terminate hooks). */
+    talos_jni_send_unity_message(nullptr, "GameObject", "Method", "arg");
+
+    m2_runtime_reset_state();
+    check_state_defaults(m2_runtime_state());
+    std::printf("[PASS] test_wrapper_ext_api_surface\n");
 }
 
 static void test_sdk_int_hook_tracks_state(void) {
@@ -937,6 +980,8 @@ static void test_sensor_callback_copy_and_reset(void) {
 int main(void) {
     test_reset_before_init_is_safe();
     test_reset_state_restores_all_fields();
+    test_request_quit_public_api();
+    test_wrapper_ext_api_surface();
     test_reset_m2_class_globals_audit();
     test_sdk_int_hook_tracks_state();
     test_sensor_callback_copy_and_reset();

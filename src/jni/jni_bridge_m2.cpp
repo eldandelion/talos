@@ -331,6 +331,12 @@ void m2_set_rendered_frames(int count) {
     g_m2_rendered_frames = count;
 }
 
+/* Request the M2 frame loop to stop; used by game wrappers that expose an
+ * explicit quit/terminate Java hook. */
+void jni_m2_request_quit(void) {
+    m2_runtime_state().quit_requested.store(true);
+}
+
 int jni_m2_is_quit_requested(void) {
     return m2_runtime_state().quit_requested.load() ? 1 : 0;
 }

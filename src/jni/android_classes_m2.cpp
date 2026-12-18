@@ -108,6 +108,22 @@ std::shared_ptr<jnivm::Method> m2_find_registered_native(const std::shared_ptr<j
     return nullptr;
 }
 
+/* Public wrapper-facing bridges (see include/loader/talos_jni_ext.hpp); game
+ * ports call these from their on_register_jni hooks. */
+void talos_jni_send_unity_message(jnivm::ENV *env, const char *go, const char *method, const char *arg) {
+    m2_send_unity_message(env, go, method, arg);
+}
+
+std::shared_ptr<jnivm::Method> talos_jni_find_registered_native(const std::shared_ptr<jnivm::Class> &cl,
+                                                                const char *name,
+                                                                const char *sig) {
+    return m2_find_registered_native(cl, name, sig);
+}
+
+std::shared_ptr<jnivm::Object> talos_jni_get_activity(void) {
+    return m2_get_activity_obj();
+}
+
 void m2_register_all_classes(jnivm::ENV *env) {
     if (!env) return;
     init_static_strings(env);

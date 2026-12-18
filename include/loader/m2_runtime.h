@@ -148,6 +148,7 @@ int   jni_m2_boot_and_run(so_module *mods, size_t mod_count, const m2_config_t *
 int   talos_boot_native_activity(so_module *mods, size_t mod_count, const m2_config_t *cfg,
                                  void *jnivm_env, void *user_data);
 int   talos_native_activity_did_exit(void);
+void  jni_m2_request_quit(void);
 int   jni_m2_is_quit_requested(void);
 int   jni_m2_get_rendered_frames(void);
 void  jni_m2_dump_classes(const char *out_path);

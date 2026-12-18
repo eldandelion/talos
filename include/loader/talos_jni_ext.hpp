@@ -21,6 +21,17 @@ inline std::shared_ptr<jnivm::String> talos_jni_make_string(jnivm::ENV *env, con
     return s;
 }
 
+inline std::string talos_jni_str_or(const std::shared_ptr<jnivm::String> &s, const char *fallback = "") {
+    return s ? std::string(*s) : std::string(fallback ? fallback : "");
+}
+
 std::shared_ptr<jnivm::Object> talos_jni_get_unity_player(void);
+
+/* Wrapper-facing bridges to the M2 runtime (used by game ports' JNI hooks). */
+void talos_jni_send_unity_message(jnivm::ENV *env, const char *go, const char *method, const char *arg);
+std::shared_ptr<jnivm::Method> talos_jni_find_registered_native(const std::shared_ptr<jnivm::Class> &cl,
+                                                                const char *name,
+                                                                const char *sig);
+std::shared_ptr<jnivm::Object> talos_jni_get_activity(void);
 
 #endif /* TALOS_JNI_EXT_HPP */
